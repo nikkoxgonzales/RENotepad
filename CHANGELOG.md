@@ -2,7 +2,7 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
-- 2026-12-09 — Unreleased:
+- 2026-12-10 — 0.10.0:
   - The folder pane follows the file you open. When the tree shows a folder
     that the app picked from an open file, opening a file in another folder
     moves the tree to that folder and shows the file in bold. A folder you
