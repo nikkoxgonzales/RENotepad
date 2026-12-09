@@ -7,6 +7,7 @@
 //! [`Action`], which the app posts to itself and runs after the notification:
 //! opening a tab or showing a dialog inside the tree's own notification is not safe.
 
+use crate::settings::RootKind;
 use crate::{theme, wide};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -119,6 +120,8 @@ pub enum Action {
     Command(u16),
     Rename { id: isize, name: String },
     Drag(PathBuf),
+    /// A label edit ended: follow the active tab again (a move may have been skipped).
+    FollowTab,
     FocusEditor,
 }
 
@@ -406,7 +409,16 @@ impl Explorer {
         if l.gen != self.gen {
             return;
         }
-        let Some(id) = self.find(&l.path).filter(|i| self.nodes[i].want == l.seq) else { return };
+        let Some(id) = self.find(&l.path) else {
+            // Its folder left the tree (renamed or deleted): no rename can start.
+            if self.edit_after.as_ref().is_some_and(|(t, _)| t.parent() == Some(l.path.as_path())) {
+                self.edit_after = None;
+            }
+            return;
+        };
+        if self.nodes[&id].want != l.seq {
+            return; // a newer listing of the same folder will answer
+        }
         let item = self.nodes[&id].item;
         match l.result {
             Ok((entries, total)) => self.merge(id, &entries, total),
@@ -493,6 +505,11 @@ impl Explorer {
     }
 
     // ------------------------------------------------------------ follow the tab
+
+    /// A rename is open in the tree, or waits for its folder to list.
+    pub fn editing(&self) -> bool {
+        self.edit_after.is_some() || unsafe { SendMessageW(self.hwnd, TVM_GETEDITCONTROL, 0, 0) } != 0
+    }
 
     /// Show `path` in bold and scroll to it, expanding (and listing) its folders.
     pub fn reveal(&mut self, path: Option<&Path>) {
@@ -603,12 +620,13 @@ impl Explorer {
             TVN_ENDLABELEDITW => {
                 let nm = unsafe { &*(lparam as *const NMTVDISPINFOW) };
                 if nm.item.pszText.is_null() {
-                    return (0, None); // cancelled
+                    return (0, Some(Action::FollowTab)); // cancelled: retry a root move that the rename held back
                 }
                 let name = unsafe { pwstr(nm.item.pszText) };
                 match self.id_of(nm.item.hItem) {
                     Some(id) => (0, Some(Action::Rename { id, name })),
-                    None => (0, None),
+                    // The item went while its label was edited: retry a held root move.
+                    None => (0, Some(Action::FollowTab)),
                 }
             }
             TVN_BEGINDRAGW => {
@@ -749,15 +767,20 @@ impl Explorer {
         let path = if folder { unique_name(dir, "New folder", "") } else { unique_name(dir, "New Text Document", ".txt") };
         let made = if folder { std::fs::create_dir(&path) } else { std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()) };
         made.map_err(|e| format!("{}\n{e}", path.display()))?;
-        self.edit_after = Some((path.clone(), unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() }));
-        if let Some(id) = self.find(dir) {
-            if self.nodes[&id].load == Load::No {
-                self.load(id);
-            } else {
-                self.list(id);
-            }
-            unsafe { SendMessageW(self.hwnd, TVM_EXPAND, TVE_EXPAND as usize, self.nodes[&id].item) };
+        let Some(id) = self.find(dir) else { return Ok(path) };
+        // A junction or a link folder is shown but never listed: the new item
+        // cannot appear, so a pending rename would never clear and would block
+        // a root move for the rest of the session.
+        if !matches!(self.nodes[&id].kind, Kind::Root | Kind::Dir) {
+            return Ok(path);
         }
+        self.edit_after = Some((path.clone(), unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() }));
+        if self.nodes[&id].load == Load::No {
+            self.load(id);
+        } else {
+            self.list(id);
+        }
+        unsafe { SendMessageW(self.hwnd, TVM_EXPAND, TVE_EXPAND as usize, self.nodes[&id].item) };
         Ok(path)
     }
 
@@ -900,6 +923,22 @@ pub fn rel_components(root: &Path, path: &Path) -> Option<Vec<String>> {
     }
     let rest = rest.strip_prefix('\\')?;
     Some(rest.split('\\').filter(|s| !s.is_empty()).map(str::to_string).collect())
+}
+
+/// The root the pane should show for `file`, or None to keep the current one.
+/// A file inside the root keeps it. A file outside moves an automatic root to
+/// the file's folder; a chosen root stays where the user put it.
+pub fn follow_root(root: Option<&Path>, kind: RootKind, file: &Path) -> Option<(RootKind, PathBuf)> {
+    // A relative path (for example /P with a file name) has no folder to root.
+    if !file.is_absolute() {
+        return None;
+    }
+    if let Some(r) = root {
+        if rel_components(r, file).is_some() || kind == RootKind::Chosen {
+            return None;
+        }
+    }
+    Some((RootKind::Automatic, file.parent()?.to_path_buf()))
 }
 
 /// A typed name made valid like Explorer makes it (outer spaces and trailing dots
@@ -1093,6 +1132,39 @@ mod tests {
         assert_eq!(rel_components(root, Path::new(r"C:\NotesOld\x.txt")), None);
         assert_eq!(rel_components(root, Path::new(r"D:\x.txt")), None);
         assert_eq!(rel_components(Path::new(r"C:\"), Path::new(r"C:\x\y.txt")), Some(vec!["x".to_string(), "y.txt".to_string()]));
+    }
+
+    #[test]
+    fn an_automatic_root_moves_to_an_outside_files_folder() {
+        let root = Path::new(r"C:\Notes");
+        let file = Path::new(r"C:\Other\draft.txt");
+        assert_eq!(follow_root(Some(root), RootKind::Automatic, file), Some((RootKind::Automatic, PathBuf::from(r"C:\Other"))));
+    }
+
+    #[test]
+    fn a_chosen_root_stays_when_an_outside_file_opens() {
+        let root = Path::new(r"C:\Notes");
+        assert_eq!(follow_root(Some(root), RootKind::Chosen, Path::new(r"C:\Other\draft.txt")), None);
+    }
+
+    #[test]
+    fn a_file_inside_the_root_keeps_it_for_both_kinds() {
+        let root = Path::new(r"C:\Notes");
+        for kind in [RootKind::Automatic, RootKind::Chosen] {
+            assert_eq!(follow_root(Some(root), kind, Path::new(r"c:\notes\sub\a.txt")), None);
+        }
+    }
+
+    #[test]
+    fn a_relative_file_keeps_the_root() {
+        let root = Path::new(r"C:\Notes");
+        assert_eq!(follow_root(Some(root), RootKind::Automatic, Path::new("notes.txt")), None);
+        assert_eq!(follow_root(None, RootKind::Automatic, Path::new("notes.txt")), None);
+    }
+
+    #[test]
+    fn a_missing_root_takes_the_files_folder_as_automatic() {
+        assert_eq!(follow_root(None, RootKind::Chosen, Path::new(r"D:\work\a.txt")), Some((RootKind::Automatic, PathBuf::from(r"D:\work"))));
     }
 
     #[test]

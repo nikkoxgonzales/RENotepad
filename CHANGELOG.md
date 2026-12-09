@@ -2,6 +2,13 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-09 — Unreleased:
+  - The folder pane follows the file you open. When the tree shows a folder
+    that the app picked from an open file, opening a file in another folder
+    moves the tree to that folder and shows the file in bold. A folder you
+    picked yourself (*File › Open folder*, a folder on the command line,
+    *Set as root*) stays where it is. A saved root with no kind counts as
+    automatic.
 - 2026-11-28 — 0.9.0:
   - A minified `.json` file opens formatted, with a two-space indent. The tab
     is not marked as changed. A save writes the formatted text. Turn it off in

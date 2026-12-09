@@ -13,6 +13,20 @@ pub const RECENT_MAX: usize = 10;
 
 const KEY: &str = r"Software\RENotepad";
 
+/// Where the folder pane's root came from. An automatic root follows the file
+/// that opens; a chosen root stays where the user put it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RootKind {
+    #[default]
+    Automatic,
+    Chosen,
+}
+
+/// The saved kind: a version before the setting has no value, so automatic.
+fn root_kind(chosen: Option<i32>) -> RootKind {
+    if chosen.unwrap_or(0) == 0 { RootKind::Automatic } else { RootKind::Chosen }
+}
+
 /// Test hook: RENOTEPAD_KEY replaces the key, so the UI tests never touch the
 /// real settings or recent files.
 fn key_path() -> String {
@@ -47,6 +61,8 @@ pub struct Settings {
     /// Folder pane width at 96 DPI.
     pub folder_width: i32,
     pub folder_root: Option<String>,
+    /// The root was picked on purpose and does not move to opened files.
+    pub folder_root_kind: RootKind,
     /// The folder pane lists hidden and system items too.
     pub show_hidden: bool,
 }
@@ -75,6 +91,7 @@ impl Default for Settings {
             folder_pane: false,
             folder_width: 240,
             folder_root: None,
+            folder_root_kind: RootKind::Automatic,
             show_hidden: false,
         }
     }
@@ -197,6 +214,7 @@ impl Settings {
         s.folder_pane = flag("fFolderPane", s.folder_pane);
         s.folder_width = k.dword("iFolderPaneWidth").filter(|v| (100..=4000).contains(v)).unwrap_or(s.folder_width);
         s.folder_root = k.string("FolderRoot").filter(|r| !r.is_empty());
+        s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
         s
     }
@@ -231,6 +249,7 @@ impl Settings {
         k.set_dword("fFolderPane", self.folder_pane as i32);
         k.set_dword("iFolderPaneWidth", self.folder_width);
         k.set_string("FolderRoot", self.folder_root.as_deref().unwrap_or(""));
+        k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
     }
 }
@@ -304,5 +323,13 @@ mod tests {
         assert_eq!(got.len(), RECENT_MAX);
         assert_eq!(got[0], r"C:\new.txt");
         assert_eq!(got[1], r"C:\0.txt");
+    }
+
+    #[test]
+    fn a_root_with_no_saved_kind_is_automatic() {
+        assert_eq!(root_kind(None), RootKind::Automatic);
+        assert_eq!(root_kind(Some(0)), RootKind::Automatic);
+        assert_eq!(root_kind(Some(1)), RootKind::Chosen);
+        assert_eq!(Settings::default().folder_root_kind, RootKind::Automatic);
     }
 }

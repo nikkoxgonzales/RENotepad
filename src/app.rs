@@ -328,10 +328,14 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         a.status = Status::create(hwnd, a.dpi);
         a.explorer = Explorer::create(hwnd, TREE_ID, a.dpi, a.settings.show_hidden);
         if a.settings.folder_pane {
-            // The pane comes back only with a root that still exists.
+            // The pane comes back with a root that still exists. If the saved
+            // root is gone, the pane stays on and the first file opened roots it.
             match a.settings.folder_root.clone().map(std::path::PathBuf::from).filter(|r| r.is_dir()) {
                 Some(root) => a.explorer.set_root(Some(root)),
-                None => a.settings.folder_pane = false,
+                None => {
+                    a.settings.folder_root = None;
+                    a.settings.folder_root_kind = settings::RootKind::Automatic;
+                }
             }
         }
         a.make_font();
@@ -823,8 +827,23 @@ impl App {
     }
 
     /// The folder pane shows the active tab's file in bold (only when it changed).
+    /// An automatic root also moves to the file's folder, so a file opened from
+    /// another folder is in the tree. A chosen root stays. A rename in progress
+    /// in the tree keeps the root where it is.
     fn follow_tab(&mut self) {
         let path = self.docs.get(self.cur).and_then(|d| d.path.clone());
+        if self.settings.folder_pane && !self.explorer.editing() {
+            if let Some(file) = path.as_deref().map(std::path::Path::new) {
+                let kind = self.settings.folder_root_kind;
+                if let Some((kind, root)) = explorer::follow_root(self.explorer.root(), kind, file) {
+                    let pane_was = self.pane_on();
+                    self.assign_root(Some(root), kind);
+                    if self.pane_on() != pane_was {
+                        self.relayout();
+                    }
+                }
+            }
+        }
         if self.revealed.as_ref() != Some(&path) {
             self.revealed = Some(path.clone());
             self.explorer.reveal(path.as_deref().map(std::path::Path::new));
@@ -1391,18 +1410,25 @@ impl App {
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
 
-    /// A new root for the pane (None = no folder).
-    fn set_root(&mut self, root: Option<std::path::PathBuf>) {
-        self.settings.folder_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
-        self.explorer.set_root(root);
-        self.revealed = None;
+    /// A new root for the pane (None = no folder), with where it came from.
+    fn set_root(&mut self, root: Option<std::path::PathBuf>, kind: settings::RootKind) {
+        self.assign_root(root, kind);
         self.follow_tab();
     }
 
-    /// Open a folder in the pane and show it, or close the folder and hide the pane.
+    /// Store a root without revealing: the caller continues with follow_tab.
+    fn assign_root(&mut self, root: Option<std::path::PathBuf>, kind: settings::RootKind) {
+        self.settings.folder_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+        self.settings.folder_root_kind = kind;
+        self.explorer.set_root(root);
+        self.revealed = None;
+    }
+
+    /// Open a chosen folder in the pane and show it, or close it and hide the pane.
     fn set_folder(&mut self, root: Option<std::path::PathBuf>) {
         self.settings.folder_pane = root.is_some();
-        self.set_root(root);
+        let kind = if root.is_some() { settings::RootKind::Chosen } else { settings::RootKind::Automatic };
+        self.set_root(root, kind);
         self.relayout();
     }
 
@@ -1415,14 +1441,26 @@ impl App {
     }
 
     /// Show or hide the pane. Showing it with no root roots it at the active
-    /// file's folder, else asks for a folder. false = the user cancelled.
+    /// file's folder (automatic), else asks for a folder (chosen).
+    /// false = the user cancelled.
     fn show_pane(&mut self, on: bool) -> bool {
         if on && self.explorer.root().is_none() {
             let dir = self.doc().path.as_deref().and_then(|p| std::path::Path::new(p).parent()).filter(|d| d.is_dir()).map(|d| d.to_path_buf());
-            let Some(root) = dir.or_else(|| filedlg::pick_folder(self.hwnd, None).map(Into::into)) else { return false };
-            self.set_root(Some(root));
+            let (root, kind) = match dir {
+                Some(d) => (d, settings::RootKind::Automatic),
+                None => match filedlg::pick_folder(self.hwnd, None) {
+                    Some(d) => (std::path::PathBuf::from(d), settings::RootKind::Chosen),
+                    None => return false,
+                },
+            };
+            self.settings.folder_pane = true;
+            self.set_root(Some(root), kind);
+        } else {
+            self.settings.folder_pane = on;
+            if on {
+                self.follow_tab();
+            }
         }
-        self.settings.folder_pane = on;
         self.relayout();
         true
     }
@@ -1477,7 +1515,7 @@ impl App {
             }
             CMD_RENAME => self.explorer.start_rename(),
             CMD_DELETE if t.kind != Kind::Root => self.delete_path(&t.path),
-            CMD_SET_ROOT if t.kind != Kind::File => self.set_root(Some(t.path)),
+            CMD_SET_ROOT if t.kind != Kind::File => self.set_root(Some(t.path), settings::RootKind::Chosen),
             CMD_REFRESH => self.explorer.refresh_all(),
             CMD_COLLAPSE_ALL => self.explorer.collapse_all(),
             CMD_SHOW_HIDDEN => {
@@ -1523,6 +1561,7 @@ impl App {
             Action::FocusEditor => unsafe {
                 SetFocus(self.view());
             },
+            Action::FollowTab => self.follow_tab(),
             Action::Drag(p) => unsafe {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
                 if GetKeyState(VK_LBUTTON as i32) < 0 {
@@ -1544,8 +1583,11 @@ impl App {
                     self.update_title();
                     self.invalidate_chrome();
                 }
-                Ok(None) => {}
-                Err(e) => self.error(&e),
+                Ok(None) => self.follow_tab(),
+                Err(e) => {
+                    self.error(&e);
+                    self.follow_tab();
+                }
             },
         }
     }

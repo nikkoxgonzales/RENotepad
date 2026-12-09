@@ -80,6 +80,15 @@ function Names($under) {
   $out -join ','
 }
 function Wait-For([scriptblock]$cond) { for ($i = 0; $i -lt 40 -and -not (& $cond); $i++) { Start-Sleep -Milliseconds 100 } }
+function Count-Bold($under) {
+  $n = 0; $c = [T]::Next($tree, $under, $TVGN_CHILD)
+  while ($c -ne [IntPtr]::Zero) {
+    if (([T]::State($tree, $c) -band $TVIS_BOLD) -ne 0) { $n++ }
+    $n += Count-Bold $c
+    $c = [T]::Next($tree, $c, $TVGN_NEXT)
+  }
+  $n
+}
 function Key($h, $vk) { [Q]::PostMessageW($h, $WM_KEYDOWN, [IntPtr]$vk, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 400 }
 function Select-Item($item) { [Q]::SendMessageW($tree, 0x110B, [IntPtr]$TVGN_CARET, $item) | Out-Null } # TVM_SELECTITEM
 function Start-App([string]$arg) {
@@ -191,6 +200,7 @@ if ($ask -ne [IntPtr]::Zero) { [Q]::PostMessageW($ask, $WM_COMMAND, [IntPtr]7, [
 Check 'the window closes' ($p.WaitForExit(4000)) $true
 $k = Get-ItemProperty $TestKey
 Check 'the pane state is saved' ("$($k.fFolderPane) $($k.FolderRoot)") "1 $Root"
+Check 'a chosen root is saved as chosen' ($k.fFolderRootChosen) 1
 
 Start-App ''
 $rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
@@ -202,6 +212,42 @@ Check 'Close folder hides the pane' ([T]::Visible($tree)) $false
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes again' ($p.WaitForExit(4000)) $true
 Check 'the closed folder is saved' ((Get-ItemProperty $TestKey).fFolderPane) 0
+
+# The pane follows the file that opens when its root was not chosen by hand.
+# An automatic root (the saved one, with no kind) moves to the opened file's
+# folder. A chosen root stays where the user put it and nothing is bold.
+$Other = Join-Path $Dir 'other'
+New-Item -ItemType Directory -Force $Other | Out-Null
+Set-Content (Join-Path $Other 'b.txt') 'x'
+
+New-Item -Path $TestKey -Force | Out-Null
+Set-ItemProperty $TestKey -Name fFolderPane -Value 1 -Type DWord
+Set-ItemProperty $TestKey -Name FolderRoot -Value $Root -Type String
+Remove-ItemProperty $TestKey -Name fFolderRootChosen -ErrorAction SilentlyContinue
+Start-App (Join-Path $Other 'b.txt')
+$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
+Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
+Check 'an automatic root moves to the opened file folder' ([T]::Text($tree, $p.Id, $rootItem)) 'other'
+$b = Item 'b.txt' $rootItem
+Check 'and the opened file shows in bold' (($b -ne [IntPtr]::Zero) -and (([T]::State($tree, $b) -band $TVIS_BOLD) -ne 0)) $true
+Check 'and is selected' ([T]::Next($tree, [IntPtr]::Zero, $TVGN_CARET) -eq $b) $true
+Check 'the opened file has its tab' (Title $main) 'b.txt - RENotepad'
+[Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+Check 'the window closes' ($p.WaitForExit(4000)) $true
+Check 'the root kind is saved as automatic' ((Get-ItemProperty $TestKey).fFolderRootChosen) 0
+
+Set-ItemProperty $TestKey -Name fFolderPane -Value 1 -Type DWord
+Set-ItemProperty $TestKey -Name FolderRoot -Value $Root -Type String
+Set-ItemProperty $TestKey -Name fFolderRootChosen -Value 1 -Type DWord
+Start-App (Join-Path $Other 'b.txt')
+$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
+Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
+Check 'a chosen root stays at its folder' ([T]::Text($tree, $p.Id, $rootItem)) 'root'
+Check 'the outside file is not in the tree' (Item 'b.txt' $rootItem) ([IntPtr]::Zero)
+Check 'nothing in the chosen tree is bold' (Count-Bold $rootItem) 0
+Check 'the opened file still has its tab' (Title $main) 'b.txt - RENotepad'
+[Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+Check 'the window closes again' ($p.WaitForExit(4000)) $true
 
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill() }

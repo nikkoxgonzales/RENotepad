@@ -101,6 +101,10 @@ Ctrl+Shift+E. It shows one folder as a tree at the left of the window.
 
 - Double-click a file, or press Enter, to open it in a tab. The file of the
   active tab shows in bold, and the tree follows you from tab to tab.
+- The tree follows the file you open. If the app picked its folder from an
+  open file, opening a file in another folder moves the tree there, with the
+  file in bold. A folder you picked yourself (*File › Open folder*, a folder
+  on the command line, *Set as root*) stays where it is.
 - Folders load when you open them, and the tree keeps up with changes on disk
   by itself. Hidden files stay hidden unless you ask (right-click › *Show
   hidden items*).
