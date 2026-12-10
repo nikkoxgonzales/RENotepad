@@ -27,13 +27,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          # This version's CHANGELOG section ("- <date> — <version>:" and its
+          # indented lines) goes on top of the release page.
+          $log = Get-Content CHANGELOG.md -Encoding utf8
+          $at = [Array]::FindIndex($log, [Predicate[string]] { param($l) $l -match "^- \d{4}-\d{2}-\d{2} \S+ $([regex]::Escape($v)):\s*$" })
+          if ($at -lt 0) { throw "CHANGELOG.md has no section for $v" }
+          $what = @()
+          for ($i = $at + 1; $i -lt $log.Count -and $log[$i] -notmatch '^\S'; $i++) { $what += $log[$i] -replace '^  ', '' }
+          if (-not ($what -join '').Trim()) { throw "the CHANGELOG section for $v is empty" }
+          "## What's new`n" + ($what -join "`n") + "`n" | Set-Content "$env:RUNNER_TEMP/notes.md"
           @"
+          ## Download
+
           **Installer** (recommended): ``RENotepad-$v-setup.exe``. Installs for your user account, no admin needed, and adds RENotepad to *Open with* and *Settings › Default apps* for text files.
 
           **Portable**: ``RENotepad-$v-portable.zip``. Unzip anywhere and run ``RENotepad.exe``.
 
           The files aren't code-signed yet, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums.
-          "@ | Set-Content "$env:RUNNER_TEMP/notes.md"
+          "@ | Add-Content "$env:RUNNER_TEMP/notes.md"
           $assets = (Get-ChildItem dist -File).FullName
           if ($assets.Count -ne 3) { throw "expected 3 release files in dist, found $($assets.Count)" }
           gh release create $env:GITHUB_REF_NAME @assets --title "RENotepad $v" --notes-file "$env:RUNNER_TEMP/notes.md" --generate-notes

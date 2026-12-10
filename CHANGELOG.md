@@ -2,16 +2,25 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
-- Unreleased:
-  - Syntax colors for JSON. Keys, strings, numbers, `true` / `false` / `null`
-    and comments show in GitHub's dark or light colors, in `.json`, `.jsonc`,
-    `.json5`, `.jsonl`, `.ndjson`, `.geojson`, `.har`, `.webmanifest` and
-    `.babelrc`-style files. Only the lines on the screen are colored, so a big
-    file stays fast. Typing never shows a plain character for a moment. On by
-    default; turn it off with *View › Syntax colors*. Other files, high
-    contrast and printing stay plain.
-  - The 16 px text margin no longer disappears after a switch between dark
-    and light mode.
+- 2026-12-10 — 0.11.0:
+  - Colors for JSON files. Keys, text, numbers, `true` / `false` / `null`
+    and comments each get a color, in dark and light mode. This works for
+    `.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`, `.geojson`, `.har`,
+    `.webmanifest` and `.babelrc`-style files. Big files stay fast, because
+    only the lines on the screen get colors. Turn it off with
+    *View › Syntax colors*. Other files, Windows high contrast and printing
+    stay plain.
+  - The margin around the text no longer disappears after a switch between
+    dark and light mode.
+  - A file with a NUL (zero) byte no longer shows only the text before it.
+    Each NUL opens as a space, so a save no longer cuts the file short.
+  - When a save cannot write the file (for example, a full disk), the old file
+    stays as it was and you see the error.
+  - Two quick presses of Left or Right in the menu bar now move two menus.
+  - Find and Replace no longer changes the text of a tab that shows its
+    Markdown preview.
+  - In the Markdown preview, `&nbsp;` keeps its space, and a blank line in a
+    folded (`>`) front matter value no longer adds an extra line.
 - 2026-12-10 — 0.10.0:
   - The folder pane follows the file you open. When the tree shows a folder
     that the app picked from an open file, opening a file in another folder
