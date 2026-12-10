@@ -271,6 +271,8 @@ fn drive<S: Copy>(t: &[u16], from: usize, to: usize, init: S, opener: impl Fn(&[
     let mut ls = first;
     loop {
         let le = line_end(t, ls);
+        // A line over MAX_LINE stays plain and keeps the state of the line
+        // above: to lex it would cost a pass over a giant line at each paint.
         if le - ls <= MAX_LINE {
             state = lex(t, ls, le, state, &mut out, true);
         }
@@ -629,6 +631,12 @@ fn ini_line(o: &mut Out, t: &[u16], s: usize, le: usize) {
 fn toml_header(t: &[u16], s: usize, le: usize) -> Option<usize> {
     let dbl = s + 1 < le && t[s + 1] == ch(b'[');
     let mut j = s + 1 + usize::from(dbl);
+    // The last row of an array has no comma (`  [3]`): a table name that
+    // starts with a digit or a sign is a value. (`[2024]` is a legal but rare name.)
+    let k = skip_ws(t, j, le);
+    if k < le && ((ch(b'0')..=ch(b'9')).contains(&t[k]) || t[k] == ch(b'-') || t[k] == ch(b'+')) {
+        return None;
+    }
     while j < le {
         let c = t[j];
         if c == ch(b'"') || c == ch(b'\'') {
@@ -1096,6 +1104,12 @@ mod tests {
         let t = w(src);
         let at = src.find("one").unwrap();
         assert_eq!(spans(Kind::Toml, &t, at, at + 1), vec![(at, at + "one # not a comment".len(), STRING)]);
+    }
+
+    #[test]
+    fn toml_the_last_row_of_an_array_is_no_table() {
+        assert_eq!(all(Kind::Toml, "m = [\n  [1, 2],\n  [3]\n]\n[t]"), vec![r(KEY, "m"), r(CONSTANT, "1"), r(CONSTANT, "2"), r(CONSTANT, "3"), r(ENTITY, "[t]")]);
+        assert_eq!(all(Kind::Toml, "[ -1 ]\n[[ x ]]"), vec![r(CONSTANT, "-1"), r(ENTITY, "[[ x ]]")]);
     }
 
     #[test]

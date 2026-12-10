@@ -306,6 +306,19 @@ try {
   Check 'a .properties tab shows the comment color' ((Count $DARK_COMMENT) -ge 20) $true
   Quit
 
+  # A tab inside a line, and no line on the screen that starts with a tab:
+  # the control gives the x after each tab.
+  Launch 'tabs.ini' ((0..9 | ForEach-Object { "name_$_`t= value`r`nport_$_`t`t= 80" }) -join "`r`n")
+  Check 'an .ini tab with key<TAB>= value shows the key color' ((Count $DARK_KEY 'syntax-tabs.png') -ge 20) $true
+  Check 'an .ini tab with key<TAB>= value shows the constant color' ((Count $DARK_NUMBER) -ge 20) $true
+  Same 'an .ini tab with tabs: the first paint equals a full repaint'
+  Quit
+
+  Launch '.gitconfig' "[user]`r`n`tname = Nikko`r`n`temail = a@b.c`r`n[core]`r`n`tautocrlf = true`r`n"
+  Check 'a .gitconfig tab (lines start with a tab) shows the key color' ((Count $DARK_KEY) -ge 20) $true
+  Same 'a .gitconfig tab: the first paint equals a full repaint'
+  Quit
+
   Launch 'env.txt' $Env_
   Check 'a .txt tab with .env text shows no key color' (Count $DARK_KEY) 0
   Check 'a .txt tab with .env text shows no variable color' (Count $DARK_VARIABLE) 0

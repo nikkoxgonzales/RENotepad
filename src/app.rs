@@ -1497,36 +1497,49 @@ impl App {
                         let width = *tab.get_or_insert_with(|| {
                             (0..lines).find(|&j| t.get(vs[j]) == Some(&9)).and_then(|j| pos(vs[j] + 1)).map(|(x, _)| x - x0).filter(|w| *w > 0)
                         });
-                        match width {
-                            Some(tw) if le - ls <= 4096 => {
-                                // Each tab moves to the next stop from the line start.
-                                xs.clear();
-                                let mut x = x0;
-                                xs.push(x);
-                                let mut i = ls;
-                                while i < le {
-                                    if t[i] == 9 {
-                                        x = x0 + ((x - x0) / tw + 1) * tw;
-                                        xs.push(x);
-                                        i += 1;
-                                        continue;
-                                    }
-                                    let mut k = i;
-                                    while k < le && t[k] != 9 {
-                                        k += 1;
-                                    }
-                                    dx.resize(k - i, 0);
-                                    let mut sz = SIZE::default();
-                                    GetTextExtentExPointW(dc, t[i..].as_ptr(), (k - i) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
-                                    xs.extend(dx.iter().map(|d| x + d));
-                                    x += *dx.last().unwrap_or(&0);
-                                    i = k;
-                                }
-                                (ls, le)
-                            }
-                            // No stop to measure from, or a very long tabbed line: plain.
-                            _ => continue,
+                        // A very long tabbed line: plain.
+                        if le - ls > 4096 {
+                            continue;
                         }
+                        // Each tab moves to the next stop from the line start.
+                        // With no line that starts with a tab on the screen
+                        // (`key<TAB>= value`), the control gives the x after
+                        // each tab: one EM_POSFROMCHAR for each tab.
+                        xs.clear();
+                        let mut x = x0;
+                        xs.push(x);
+                        let mut i = ls;
+                        while i < le {
+                            if t[i] == 9 {
+                                x = match width {
+                                    Some(tw) => x0 + ((x - x0) / tw + 1) * tw,
+                                    // A tab at the row end: nothing is drawn after it.
+                                    None if i + 1 >= le => x,
+                                    None => match pos(i + 1) {
+                                        Some((px, _)) => px,
+                                        None => break,
+                                    },
+                                };
+                                xs.push(x);
+                                i += 1;
+                                continue;
+                            }
+                            let mut k = i;
+                            while k < le && t[k] != 9 {
+                                k += 1;
+                            }
+                            dx.resize(k - i, 0);
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[i..].as_ptr(), (k - i) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
+                            xs.extend(dx.iter().map(|d| x + d));
+                            x += *dx.last().unwrap_or(&0);
+                            i = k;
+                        }
+                        // The control gave no x for a tab: plain.
+                        if xs.len() != le - ls + 1 {
+                            continue;
+                        }
+                        (ls, le)
                     };
                     let mut q = j_span;
                     while q < spans.len() && spans[q].0 < le {
