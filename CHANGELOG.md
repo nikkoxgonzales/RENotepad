@@ -2,7 +2,7 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
-- Unreleased:
+- 2026-12-10 — 0.12.0:
   - Colors for `.env` and INI files. In `.env` files (`.env`, `.env.local`,
     `.env.production`, `prod.env`…), names, `export`, quoted values,
     `${VAR}` references and `#` comments each get a color. INI files (`.ini`,
@@ -13,6 +13,8 @@
     *View › Syntax colors* turns them off with the JSON colors.
   - Code blocks marked `ini`, `toml`, `env` or `properties` in the Markdown
     preview get the same colors as the editor.
+  - A colored line with a tab in the middle (for example `key<Tab>= value`)
+    no longer shows plain when no line on the screen starts with a tab.
 - 2026-12-10 — 0.11.0:
   - Colors for JSON files. Keys, text, numbers, `true` / `false` / `null`
     and comments each get a color, in dark and light mode. This works for
