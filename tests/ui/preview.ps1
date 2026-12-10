@@ -67,7 +67,19 @@ Snap $main (Join-Path $Dir 'preview-dark.png'); Crop-ToFrame $main (Join-Path $D
 
 Cmd $main 1 # New tab
 Check 'a new tab shows its editor' ("$([Z.Kids]::Preview($main) -eq [IntPtr]::Zero) $([Q]::VisibleEdit($main) -ne $edit)") 'True True'
+# A Replace box opened on the new tab stays open on the way back to the
+# previewed tab. Its buttons must not change the hidden text there, as the
+# greyed-out menu items do not.
+Cmd $main 24 # Replace
+$rep = Wait-Top $p.Id '#32770' 'Replace'
+[Q]::SendMessageW([Q]::GetDlgItem($rep, 1152), 0x0C, [IntPtr]::Zero, 'Title') | Out-Null
+[Q]::SendMessageW([Q]::GetDlgItem($rep, 1153), 0x0C, [IntPtr]::Zero, 'Changed') | Out-Null
 Cmd $main 13 # Previous tab
+Cmd $rep 1025 # Replace All
+Cmd $rep 1024 # Replace
+Check 'the Replace box changes nothing under the preview' ((Text $edit) -eq $before) $true
+Check 'and the previewed tab stays unmodified' (Title $main) 'README.md - RENotepad'
+Cmd $rep 2 # Cancel
 Check 'the Markdown tab keeps its preview' ([Z.Kids]::Preview($main)) $pv
 
 Cmd $main 44 # Dark mode off

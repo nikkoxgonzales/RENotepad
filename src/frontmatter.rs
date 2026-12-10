@@ -198,8 +198,11 @@ impl<'a> Parser<'a> {
         let mut s = if folded {
             let mut out = String::new();
             for (i, line) in body.iter().enumerate() {
-                if i > 0 {
-                    out.push(if line.is_empty() || body[i - 1].is_empty() { '\n' } else { ' ' });
+                // A blank line is one line break; the line after it joins with nothing.
+                if line.is_empty() {
+                    out.push('\n');
+                } else if i > 0 && !body[i - 1].is_empty() {
+                    out.push(' ');
                 }
                 out.push_str(line);
             }
@@ -449,6 +452,13 @@ mod tests {
 
     fn map(e: &[(&str, Value)]) -> Value {
         Value::Map(e.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn a_blank_line_in_a_folded_block_gives_one_line_break() {
+        assert_eq!(parse("d: >\n  one\n\n  two\n"), Some(map(&[("d", s("one\ntwo"))])));
+        assert_eq!(parse("d: >\n  one\n\n\n  two\n"), Some(map(&[("d", s("one\n\ntwo"))])));
+        assert_eq!(parse("d: >\n  one\n  two\n"), Some(map(&[("d", s("one two"))])));
     }
 
     #[test]

@@ -1016,10 +1016,10 @@ impl<'a> Writer<'a> {
             code.push_str(s);
             return;
         }
-        // Whitespace in HTML collapses to one space.
+        // Whitespace in HTML collapses to one space. A no-break space (&nbsp;) stays.
         let mut t = String::with_capacity(s.len());
         for ch in s.chars() {
-            if ch.is_whitespace() && !raw {
+            if ch.is_whitespace() && ch != '\u{A0}' && !raw {
                 if !t.ends_with(' ') {
                     t.push(' ');
                 }
@@ -1027,7 +1027,7 @@ impl<'a> Writer<'a> {
                 t.push(ch);
             }
         }
-        if t.trim().is_empty() {
+        if t.trim_matches(' ').is_empty() {
             if !t.is_empty() && (self.open || self.cell.is_some()) {
                 self.text(" ");
             }
@@ -1035,7 +1035,7 @@ impl<'a> Writer<'a> {
         }
         let start = !self.open && self.cell.is_none();
         self.ensure_para();
-        self.text(if start { t.trim_start() } else { &t });
+        self.text(if start { t.trim_start_matches(' ') } else { &t });
     }
 
     fn html_token(&mut self, t: Token) {
@@ -1787,6 +1787,15 @@ pub(crate) mod tests {
 
     fn rtf(md: &str) -> String {
         to_rtf(md, &C, &Options { width: 9000, toggled_details: &[], picture: &no_picture, code_char: 110.0 })
+    }
+
+    #[test]
+    fn a_non_breaking_space_in_html_does_not_collapse() {
+        let r = rtf("<p>a&nbsp;&nbsp;b</p>");
+        assert!(r.contains("a\\u160?\\u160?b"), "{r}");
+        // A common README spacer: the paragraph stays.
+        let r = rtf("<p>&nbsp;</p>");
+        assert!(r.contains("\\u160?"), "{r}");
     }
 
     #[test]

@@ -1683,6 +1683,7 @@ impl App {
         };
         let enc = forced.unwrap_or_else(|| encoding::detect(&bytes));
         let mut content = encoding::decode(&bytes, enc);
+        nul_to_space(&mut content);
         // A minified .json opens formatted, not marked as changed: a save
         // writes it formatted. Text that is not JSON opens as it is.
         let formatted = self.settings.format_json && json::is_json(path) && json::is_one_line(&content) && {
@@ -2415,22 +2416,46 @@ pub fn wait_shell_recent() {
 /// file's attributes, ACL and creation time. Falls back to writing in place, like
 /// Notepad, when the folder won't take the temp file or the swap fails (some
 /// network shares). Ceiling: the swap turns a hard-linked file into a separate copy.
+/// The EDIT control ends its text at the first U+0000, so a file with a NUL
+/// would show only its start, and a save would cut the file there. A space
+/// keeps the rest of the text and its offsets.
+fn nul_to_space(text: &mut [u16]) {
+    for c in text.iter_mut().filter(|c| **c == 0) {
+        *c = b' ' as u16;
+    }
+}
+
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    write_file_with(path, bytes, |tmp, bytes| {
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })
+}
+
+/// Save through a staged copy and ReplaceFileW, so a failed save leaves the old file.
+/// Only a folder that refuses the staged copy, or a refused replace, falls back
+/// to writing the file in place. A failed write of the copy (a full disk) must
+/// not: the write in place truncates the file first and then fails the same way.
+fn write_file_with(path: &str, bytes: &[u8], stage: impl FnOnce(&str, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
     if !std::path::Path::new(path).exists() {
         return std::fs::write(path, bytes);
     }
     let tmp = format!("{path}.{}.tmp", std::process::id());
-    let staged = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(bytes)?;
-        f.sync_all()
-    });
-    if staged.is_ok() {
-        let (target, staged) = (wide(path), wide(&tmp));
-        let null = std::ptr::null();
-        if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
-            return Ok(());
+    match stage(&tmp, bytes) {
+        Ok(()) => {
+            let (target, staged) = (wide(path), wide(&tmp));
+            let null = std::ptr::null();
+            if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
+                return Ok(());
+            }
         }
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Err(_) => {}
     }
     let _ = std::fs::remove_file(&tmp);
     std::fs::write(path, bytes)
@@ -2867,16 +2892,14 @@ unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM)
     if code == MSGF_MENU as i32 {
         if let Some(a) = try_app() {
             let msg = &*(lparam as *const MSG);
-            let n = MENU_COUNT;
             let state = nav();
             let target = match msg.message {
-                WM_KEYDOWN if msg.wParam as u16 == VK_LEFT && !state.in_submenu => Some(((state.current + n - 1) % n, true)),
-                WM_KEYDOWN if msg.wParam as u16 == VK_RIGHT && !state.on_popup_item => Some(((state.current + 1) % n, true)),
+                WM_KEYDOWN => nav_key_target(&state, msg.wParam as u16).map(|j| (j, true)),
                 WM_MOUSEMOVE => {
                     let mut pt = msg.pt;
                     ScreenToClient(a.hwnd, &mut pt);
                     match a.hit(pt.x, pt.y) {
-                        Hit::Menu(j) if j != state.current => Some((j, false)),
+                        Hit::Menu(j) if j != state.next.unwrap_or(state.current) => Some((j, false)),
                         _ => None,
                     }
                 }
@@ -2893,6 +2916,21 @@ unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM)
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+/// The menu-bar popup that Left/Right moves to, or None to leave the key to the menu.
+/// After EndMenu the closing menu loop can still see the next queued key (two
+/// quick presses): step from the popup that opens next, not the one that closes,
+/// or the second press is lost. The submenu flags belong to the closing popup.
+fn nav_key_target(state: &MenuNav, vk: u16) -> Option<usize> {
+    let n = MENU_COUNT;
+    let at = state.next.unwrap_or(state.current);
+    let switching = state.next.is_some();
+    match vk {
+        VK_LEFT if switching || !state.in_submenu => Some((at + n - 1) % n),
+        VK_RIGHT if switching || !state.on_popup_item => Some((at + 1) % n),
+        _ => None,
+    }
 }
 
 /// The edit control has no caret-moved notification; Notepad watches the
@@ -3050,6 +3088,12 @@ unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam:
             if dialogs::forward_label_click(dlg, id, code) {
                 return 1;
             }
+            // The box stays open when the tab shows its preview. Like the greyed-out
+            // menu items (EDITING_ONLY), it must not change or search the hidden text.
+            let searches = id == IDOK as u16 || id == IDC_REPLACE_ONE || id == IDC_REPLACE_ALL;
+            if searches && !app().preview().is_null() {
+                return 1;
+            }
             match id {
                 IDC_FIND_TEXT if code == EN_CHANGE => enable_find_buttons(dlg),
                 x if x == IDOK as u16 => {
@@ -3095,6 +3139,28 @@ fn open_url(hwnd: HWND, url: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::{nav_key_target, MenuNav, MENU_COUNT};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
+
+    #[test]
+    fn a_second_quick_left_steps_from_the_popup_that_opens_next() {
+        // View (2) is open; the first Left asked for Edit (1). The second Left
+        // reaches the closing loop and must ask for File (0), not Edit again.
+        let state = MenuNav { current: 2, next: Some(1), from_keyboard: true, ..Default::default() };
+        assert_eq!(nav_key_target(&state, VK_LEFT), Some(0));
+        let state = MenuNav { current: 0, next: Some(1), on_popup_item: true, ..Default::default() };
+        assert_eq!(nav_key_target(&state, VK_RIGHT), Some(2));
+    }
+
+    #[test]
+    fn left_and_right_wrap_and_respect_submenus() {
+        let first = MenuNav::default();
+        assert_eq!(nav_key_target(&first, VK_LEFT), Some(MENU_COUNT - 1));
+        assert_eq!(nav_key_target(&MenuNav { current: MENU_COUNT - 1, ..Default::default() }, VK_RIGHT), Some(0));
+        assert_eq!(nav_key_target(&MenuNav { in_submenu: true, ..Default::default() }, VK_LEFT), None);
+        assert_eq!(nav_key_target(&MenuNav { on_popup_item: true, ..Default::default() }, VK_RIGHT), None);
+    }
+
     #[test]
     fn group_inserts_thousands_separators() {
         assert_eq!(super::group(0), "0");
@@ -3129,6 +3195,33 @@ mod tests {
         super::write_file(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_ne!(std::fs::metadata(&path).unwrap().file_attributes() & HIDDEN, 0);
+    }
+
+    #[test]
+    fn a_failed_staged_write_leaves_the_old_file() {
+        let path = scratch("diskfull.txt");
+        std::fs::write(&path, b"precious").unwrap();
+        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
+        let r = super::write_file_with(&path, b"new", |tmp, _| {
+            std::fs::write(tmp, b"").unwrap(); // the copy was made, then the write failed
+            Err(full)
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious");
+        assert!(!std::path::Path::new(&format!("{path}.{}.tmp", std::process::id())).exists());
+    }
+
+    #[test]
+    fn a_nul_in_the_file_does_not_cut_the_text_in_the_editor() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, ES_MULTILINE, WS_POPUP};
+        let class = super::wide("Edit");
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP | ES_MULTILINE as u32, 0, 0, 100, 100, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        assert!(!e.is_null());
+        let mut text: Vec<u16> = "ab\0cd".encode_utf16().collect();
+        super::nul_to_space(&mut text);
+        super::set_edit_text(e, &text);
+        assert_eq!(super::get_edit_text(e), "ab cd".encode_utf16().collect::<Vec<_>>());
+        unsafe { DestroyWindow(e) };
     }
 
     #[test]
