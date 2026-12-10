@@ -1497,8 +1497,10 @@ impl App {
                         let width = *tab.get_or_insert_with(|| {
                             (0..lines).find(|&j| t.get(vs[j]) == Some(&9)).and_then(|j| pos(vs[j] + 1)).map(|(x, _)| x - x0).filter(|w| *w > 0)
                         });
-                        // A very long tabbed line: plain.
-                        if le - ls > 4096 {
+                        // A very long tabbed line: plain. With no tab stop to measure
+                        // from, each tab costs one EM_POSFROMCHAR (26 to 50 µs in a big
+                        // file): a row of more than 64 tabs stays plain.
+                        if le - ls > 4096 || (width.is_none() && t[ls..le].iter().filter(|&&c| c == 9).count() > 64) {
                             continue;
                         }
                         // Each tab moves to the next stop from the line start.
