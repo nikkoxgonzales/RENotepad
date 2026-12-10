@@ -3347,10 +3347,12 @@ unsafe fn char_at(e: HWND, x: i32, y: i32, ls: usize) -> usize {
 
 /// Messages after which the Edit control draws by itself at once, outside
 /// WM_PAINT: a change of the text or of the selection.
-fn draws_at_once(msg: u32, wparam: WPARAM) -> bool {
+fn draws_at_once(hwnd: HWND, msg: u32, wparam: WPARAM) -> bool {
     match msg {
         WM_CHAR | WM_KEYDOWN | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_TIMER | WM_PASTE | WM_CUT | WM_CLEAR | EM_REPLACESEL | EM_SETSEL | WM_SETTEXT | WM_IME_CHAR_ => true,
-        WM_MOUSEMOVE => wparam & MK_LBUTTON_ != 0,
+        // While the control holds the capture (a drag), a move extends the
+        // selection also without MK_LBUTTON: the system's own moves carry none.
+        WM_MOUSEMOVE => wparam & MK_LBUTTON_ != 0 || unsafe { GetCapture() } == hwnd,
         _ => false,
     }
 }
@@ -3463,7 +3465,15 @@ unsafe fn place_caret(hwnd: HWND, was: POINT) -> bool {
     if i > 0 && i == line_start && with_edit_text(hwnd, |t| t.get(i - 1).is_some_and(|&c| c != 10 && c != 13)) {
         return false;
     }
-    let (x, y) = ((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32);
+    let (mut x, mut y) = ((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32);
+    // A caret line outside the view: the control's paint parks the caret off
+    // the screen, and a caret below the view would show under the last line.
+    let mut view: RECT = std::mem::zeroed();
+    SendMessageW(hwnd, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+    let lh = try_app().map_or(16, |a| a.paint_line.0);
+    if y >= view.bottom || y + lh <= view.top {
+        (x, y) = (-20000, -20000);
+    }
     if (now.x, now.y) != (x, y) {
         SetCaretPos(x, y);
     }
@@ -3557,7 +3567,7 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             // Only these messages ask whether the tab gets colors: the paint and
             // the typing path send many queries to the control.
-            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.colors_on() {
+            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.colors_on() {
                 if msg == WM_PAINT {
                     return a.paint_colored(hwnd);
                 }
@@ -3570,7 +3580,7 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
                 }
-                if QUIET.with(|q| q.get()) == 0 && draws_at_once(msg, wparam) && IsWindowVisible(hwnd) != 0 {
+                if QUIET.with(|q| q.get()) == 0 && draws_at_once(hwnd, msg, wparam) && IsWindowVisible(hwnd) != 0 {
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }

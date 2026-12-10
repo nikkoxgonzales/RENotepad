@@ -189,6 +189,23 @@ try {
   $t = Text $e; $w = $t.IndexOf('lorem')
   Caret-Case 'End on a wrapped line (a wrap point)' { Caret-At ($w + 2); Key 0x23 }
   Caret-Case 'a click' { Send 0x201 1 ((($top + 2 * $lh + 4) -shl 16) -bor 300); Send 0x202 0 ((($top + 2 * $lh + 4) -shl 16) -bor 300) }
+  # A caret set on the line just below the view with no scroll: a full repaint parks it off the
+  # screen. Placed at its line, it showed under the last line of the view.
+  Caret-Case 'a move below the view with no scroll' { Caret-At 0; Caret-At ((Start-Of 10) + 3); $i = (Start-Of ((First) + $rows + 1)) + 5; Send 0xB1 $i $i }
+
+  # While the control holds the capture, the system's own mouse moves carry no
+  # MK_LBUTTON and still extend the selection. Unquieted, the control drew the
+  # change plain: the characters before the anchor lost their key color.
+  Caret-At 0
+  $k = (Text $e).IndexOf('"description"') + 3
+  $r = [long][Rp]::SendMessageW($e, 0xD6, [IntPtr]$k, [IntPtr]::Zero)
+  $kx = [int][int16]($r -band 0xFFFF); $ky = [int][int16](($r -shr 16) -band 0xFFFF) + 4
+  Send 0x201 1 (($ky -shl 16) -bor $kx); Settle
+  Send 0x200 0 ((($ky + 5 * $lh) -shl 16) -bor 200); Settle
+  $s = Sel $e
+  Check 'a move with no button flag during a drag extends the selection' ($s -ne "$k-$k") $true
+  Same 'a drag from inside a key with a move that has no button flag, then the pixels equal a full repaint'
+  Send 0x202 0 ((($ky + 5 * $lh) -shl 16) -bor 200); Settle
 
   # A paint that was pending when a key came in still happens: the key
   # paints all of it, so no marked pixel is left.
