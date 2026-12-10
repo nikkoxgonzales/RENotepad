@@ -34,6 +34,11 @@ public static class Rp {
   [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
   [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop);
   [DllImport("gdi32.dll")] static extern bool GdiFlush();
+  // The caret rectangle of the window's thread, as the system shows it.
+  [StructLayout(LayoutKind.Sequential)] struct GTI { public int cb, flags; public IntPtr act, foc, cap, menu, move, caret; public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GTI g);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public static string Caret(IntPtr e) { uint p; var g = new GTI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(GetWindowThreadProcessId(e, out p), ref g); return g.l + "," + g.t; }
   public const int MarkColor = 0xFF00FF;
   public static int Width;
   public static void Mark(IntPtr e) {
@@ -168,6 +173,22 @@ try {
     Caret-At 0; Caret-At (Start-Of ((First) + $rows - 1)); $script:f0 = First
   } { Key 0x28; Key 0x28; Key 0x28; $script:scrolled = (First) -gt $script:f0 }
   Check 'the view scrolled' $script:scrolled $true
+
+  # The caret ends where the control puts it in a full repaint: with redraw
+  # off the control does not move it, so the app places it.
+  function Caret-Case($label, [scriptblock]$act) {
+    & $act; Start-Sleep -Milliseconds 150
+    $a = [Rp]::Caret($e)
+    [void][Rp]::InvalidateRect($e, [IntPtr]::Zero, $true); Settle
+    Check "the caret after $label is where a full repaint puts it" $a ([Rp]::Caret($e))
+  }
+  $len = [int][Rp]::SendMessageW($e, 0x0E, [IntPtr]0, [IntPtr]::Zero)
+  Caret-Case 'a move to the end of the text' { Send 0xB1 $len $len }
+  Caret-Case 'a move into the text' { Send 0xB1 40 40 }
+  Caret-Case 'a right-to-left selection' { Send 0xB1 90 50 }
+  $t = Text $e; $w = $t.IndexOf('lorem')
+  Caret-Case 'End on a wrapped line (a wrap point)' { Caret-At ($w + 2); Key 0x23 }
+  Caret-Case 'a click' { Send 0x201 1 ((($top + 2 * $lh + 4) -shl 16) -bor 300); Send 0x202 0 ((($top + 2 * $lh + 4) -shl 16) -bor 300) }
 
   # A paint that was pending when a key came in still happens: the key
   # paints all of it, so no marked pixel is left.

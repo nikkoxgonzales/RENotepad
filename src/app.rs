@@ -3379,6 +3379,8 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     // With redraw off the window counts as hidden: a caret that moves leaves
     // its old image on the screen. The caret stays hidden for the message.
     HideCaret(hwnd);
+    let mut caret_was = POINT { x: 0, y: 0 };
+    GetCaretPos(&mut caret_was);
     // Redraw on invalidates the whole editor: each keystroke would repaint the
     // full view. Keep only the region that was pending before the message.
     // (With redraw off the window counts as hidden and reports no region.)
@@ -3416,13 +3418,18 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     }
     // With redraw off the control does not move its caret: it moves it at its
     // next paint. A caret move that paints nothing puts the caret here.
-    if after.2 != before.2 && !place_caret(hwnd) {
-        let line = SendMessageW(hwnd, EM_LINEFROMCHAR, usize::MAX, 0);
+    if after.2 != before.2 && !place_caret(hwnd, caret_was) {
+        // The caret's line and the next: at a wrap point the caret can end
+        // either line, and the control's paint knows which.
+        let line = SendMessageW(hwnd, EM_LINEFROMCHAR, SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize, 0);
         let (lh, top) = try_app().map_or((16, 0), |a| a.paint_line);
         let y = top + (line - after.0 .0) as i32 * lh;
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
-        InvalidateRect(hwnd, &RECT { left: 0, top: y.max(0), right: rc.right, bottom: (y + lh).min(rc.bottom) }, 0);
+        InvalidateRect(hwnd, &RECT { left: 0, top: (y - lh).max(0), right: rc.right, bottom: (y + 2 * lh).min(rc.bottom) }, 0);
+        // The old caret place too: a new place off the screen paints nothing,
+        // and only a paint makes the control move (or hide) its caret.
+        InvalidateRect(hwnd, &RECT { left: caret_was.x - 2, top: caret_was.y, right: caret_was.x + 4, bottom: caret_was.y + lh }, 0);
     }
     // The outline invalidations of EN_CHANGE ran with redraw off and were lost:
     // the old and new outlines can lie outside the band (a far partner).
@@ -3439,16 +3446,25 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 }
 
 /// Put the caret at the caret index, where the control puts it when it
-/// paints. False when the control gives no position (the end of the text).
-unsafe fn place_caret(hwnd: HWND) -> bool {
+/// paints. A caret that the control moved itself (EM_SCROLLCARET does) stays.
+/// False when the place is not known: the end of the text (no position), or
+/// a wrap point, where the same index ends one visual line and starts the next.
+unsafe fn place_caret(hwnd: HWND, was: POINT) -> bool {
+    let mut now = POINT { x: 0, y: 0 };
+    if GetCaretPos(&mut now) == 0 || (now.x, now.y) != (was.x, was.y) {
+        return true;
+    }
     let i = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
     let r = SendMessageW(hwnd, EM_POSFROMCHAR, i, 0);
     if r as i32 == -1 {
         return false;
     }
+    let line_start = SendMessageW(hwnd, EM_LINEINDEX, SendMessageW(hwnd, EM_LINEFROMCHAR, i, 0) as usize, 0) as usize;
+    if i > 0 && i == line_start && with_edit_text(hwnd, |t| t.get(i - 1).is_some_and(|&c| c != 10 && c != 13)) {
+        return false;
+    }
     let (x, y) = ((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32);
-    let mut now = POINT { x: 0, y: 0 };
-    if GetCaretPos(&mut now) != 0 && (now.x, now.y) != (x, y) {
+    if (now.x, now.y) != (x, y) {
         SetCaretPos(x, y);
     }
     true
