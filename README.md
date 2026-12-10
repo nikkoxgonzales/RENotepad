@@ -281,6 +281,9 @@ preview's 2.3 MB of formatted text.
 - **Page Setup:** the header and footer are fixed (file name / `Page N`).
 - **Character count:** in documents that mix line-ending types, it can be off
   by the number of mixed line breaks.
+- **NUL characters:** a file with NUL (zero) bytes opens with a space in place
+  of each NUL, because Windows' edit control stops at a NUL. Saving the file
+  writes those spaces, without a warning.
 - **Screen readers** read the Windows 11 dialogs' titles but not their
   buttons, which are drawn by the app. The keyboard works fully: Tab, arrows,
   Enter, Esc, and Alt+letter.

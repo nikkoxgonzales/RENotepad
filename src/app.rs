@@ -2427,35 +2427,40 @@ fn nul_to_space(text: &mut [u16]) {
 
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    write_file_with(path, bytes, |tmp, bytes| {
-        let mut f = std::fs::File::create(tmp)?;
+    write_file_with(path, bytes, |t| std::fs::File::create(t), |mut f, bytes| {
         f.write_all(bytes)?;
         f.sync_all()
     })
 }
 
 /// Save through a staged copy and ReplaceFileW, so a failed save leaves the old file.
-/// Only a folder that refuses the staged copy, or a refused replace, falls back
-/// to writing the file in place. A failed write of the copy (a full disk) must
-/// not: the write in place truncates the file first and then fails the same way.
-fn write_file_with(path: &str, bytes: &[u8], stage: impl FnOnce(&str, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+/// The fallback is by cause, not by error kind:
+/// - the staged copy cannot be made (any error: a name too long, a share that
+///   refuses it) or ReplaceFileW fails: write the file in place, as before;
+/// - the copy was made but its write or sync failed (a full disk): keep the old
+///   file and return the error. The write in place would truncate the file
+///   first and then fail the same way.
+fn write_file_with<F>(
+    path: &str,
+    bytes: &[u8],
+    create: impl FnOnce(&str) -> std::io::Result<F>,
+    fill: impl FnOnce(F, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if !std::path::Path::new(path).exists() {
         return std::fs::write(path, bytes);
     }
     let tmp = format!("{path}.{}.tmp", std::process::id());
-    match stage(&tmp, bytes) {
-        Ok(()) => {
-            let (target, staged) = (wide(path), wide(&tmp));
-            let null = std::ptr::null();
-            if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
-                return Ok(());
-            }
-        }
-        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => {
+    if let Ok(f) = create(&tmp) {
+        // `fill` owns the file and closes it before the replace.
+        if let Err(e) = fill(f, bytes) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        Err(_) => {}
+        let (target, staged) = (wide(path), wide(&tmp));
+        let null = std::ptr::null();
+        if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
+            return Ok(());
+        }
     }
     let _ = std::fs::remove_file(&tmp);
     std::fs::write(path, bytes)
@@ -3202,13 +3207,23 @@ mod tests {
         let path = scratch("diskfull.txt");
         std::fs::write(&path, b"precious").unwrap();
         let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
-        let r = super::write_file_with(&path, b"new", |tmp, _| {
-            std::fs::write(tmp, b"").unwrap(); // the copy was made, then the write failed
-            Err(full)
-        });
+        // The copy was made, then its write failed.
+        let r = super::write_file_with(&path, b"new", |t| std::fs::File::create(t), |_, _| Err(full));
         assert!(r.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"precious");
         assert!(!std::path::Path::new(&format!("{path}.{}.tmp", std::process::id())).exists());
+    }
+
+    #[test]
+    fn a_staged_copy_that_cannot_be_made_falls_back_to_a_write_in_place() {
+        // Any kind of create error, not only access denied: a name too long, a share.
+        for kind in [std::io::ErrorKind::InvalidFilename, std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other] {
+            let path = scratch("nocopy.txt");
+            std::fs::write(&path, b"old").unwrap();
+            let r = super::write_file_with(&path, b"new", |_| Err::<std::fs::File, _>(std::io::Error::from(kind)), |_, _| unreachable!());
+            assert!(r.is_ok(), "{kind:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"new", "{kind:?}");
+        }
     }
 
     #[test]
