@@ -2,7 +2,7 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
-- Unreleased:
+- 2026-12-10 — 0.12.1:
   - Colored files (JSON, `.env`, INI, TOML) no longer flicker. Before, each
     repaint first cleared part of the editor to the background color for a
     moment, which showed as a flash, most on fast (120 Hz and up) monitors.
