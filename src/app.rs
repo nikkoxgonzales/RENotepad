@@ -1337,6 +1337,11 @@ impl App {
             let p = ps.rcPaint;
             let saved = SaveDC(mdc);
             IntersectClipRect(mdc, p.left, p.top, p.right, p.bottom);
+            // The control's WM_PRINTCLIENT erase leaves the 16 px inset alone
+            // (EDIT has no class brush), and a new bitmap is black: fill it
+            // with the brush the control paints its background with.
+            let brush = SendMessageW(GetParent(e), WM_CTLCOLOREDIT, mdc as usize, e as isize) as HBRUSH;
+            FillRect(mdc, &p, if brush.is_null() { GetSysColorBrush(COLOR_WINDOW) } else { brush });
             DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
             self.paint_colors(e, mdc, &p);
             RestoreDC(mdc, saved);
@@ -2358,6 +2363,10 @@ impl App {
                 theme::apply_control(d.preview, "DarkMode_Explorer");
                 self.render_preview(i);
             }
+        }
+        // A new theme resets the control's text rect: put the inset back.
+        for k in 0..self.docs.len() {
+            self.pad_edit(self.docs[k].edit);
         }
         unsafe {
             if !self.find_dlg.is_null() {

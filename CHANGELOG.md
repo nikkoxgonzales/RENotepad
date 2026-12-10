@@ -10,6 +10,8 @@
     file stays fast. Typing never shows a plain character for a moment. On by
     default; turn it off with *View › Syntax colors*. Other files, high
     contrast and printing stay plain.
+  - The 16 px text margin no longer disappears after a switch between dark
+    and light mode.
 - 2026-12-10 — 0.10.0:
   - The folder pane follows the file you open. When the tree shows a folder
     that the app picked from an open file, opening a file in another folder

@@ -55,6 +55,12 @@ public static class Px {
     for (int i = 0; i < a.Length; i++) if ((a[i] & 0xFFFFFF) != (b[i] & 0xFFFFFF)) { int x = i % w, y = i / w; x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); }
     return x1 < 0 ? "none" : x0 + "," + y0 + "-" + x1 + "," + y1;
   }
+  // Pixels in the box [x0,x1) x [y0,y1) that are not the color rgb.
+  public static int Off(int[] px, int w, int x0, int x1, int y0, int y1, int rgb) {
+    int n = 0, h = px.Length / w;
+    for (int y = y0; y < Math.Min(y1, h); y++) for (int x = x0; x < Math.Min(x1, w); x++) if ((px[y * w + x] & 0xFFFFFF) != rgb) n++;
+    return n;
+  }
   public static int Diff(int[] a, int[] b) {
     if (a.Length != b.Length) return -1;
     int n = 0;
@@ -134,6 +140,13 @@ function Same($label) {
   if ($n -ne 0) { "  differing box in the editor: $([Px]::Box($pa, $pb, [Px]::Width))" }
   Check $label $n 0
 }
+# The 16 px text inset (left strip and top band) shows only the editor background.
+function Inset($label, $bg) {
+  Start-Sleep -Milliseconds 250
+  $px = [Px]::Grab($e); $w = [Px]::Width; $h = $px.Length / $w
+  $n = [Px]::Off($px, $w, 0, 12, 0, $h, $bg) + [Px]::Off($px, $w, 0, $w, 0, 12, $bg)
+  Check $label $n 0
+}
 function Send($m, $w, $l) { [void][Px]::SendMessageW($e, $m, [IntPtr]$w, [IntPtr]$l) }
 function Launch($name, $content) {
   $f = Join-Path $Dir $name
@@ -158,6 +171,7 @@ try {
   Check 'a .json tab shows the string color (dark)' ((Count $DARK_STRING) -ge 20) $true
   Check 'a .json tab shows the number color (dark)' ((Count $DARK_NUMBER) -ge 5) $true
   Same 'the first paint equals a full repaint'
+  Inset 'the text inset shows the editor background (dark)' 0x272727
 
   $at = $Json.IndexOf('renotepad') + 4
   Send 0xB1 $at $at # EM_SETSEL inside a string
@@ -224,6 +238,7 @@ try {
   Cmd $main $DARK
   Check 'after a switch to light mode, the light key color shows' ((Count $LIGHT_KEY 'syntax-light.png') -ge 20) $true
   Check 'after a switch to light mode, no dark key color is left' ((Count $DARK_KEY) -lt 5) $true
+  Inset 'the text inset shows the editor background (light)' 0xFFFFFF
   Cmd $main $DARK
   Check 'back in dark mode, the key color shows' ((Count $DARK_KEY) -ge 20) $true
   Quit
