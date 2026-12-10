@@ -107,7 +107,11 @@ fn lex_line(t: &[u16], ls: usize, le: usize, mut block: bool, out: &mut Vec<Span
             while j < le && t[j] != c {
                 if t[j] == ch(b'\\') && j + 1 < le {
                     let n = if t[j + 1] == ch(b'u') { 6 } else { 2 };
-                    let e = (j + n).min(le);
+                    let mut e = (j + n).min(le);
+                    // A short \u escape must not eat the closing quote.
+                    if let Some(q) = t[j + 2..e].iter().position(|&x| x == c) {
+                        e = j + 2 + q;
+                    }
                     escapes.push((j, e));
                     j = e;
                 } else {
@@ -244,6 +248,13 @@ mod tests {
         let at = src.find(needle).expect("needle") ;
         let at = src[..at].encode_utf16().count();
         spans(&t, 0, t.len()).into_iter().find(|s| s.0 == at).map(|(s, e, r)| (r, String::from_utf16_lossy(&t[s..e])))
+    }
+
+    #[test]
+    fn a_short_unicode_escape_keeps_the_closing_quote() {
+        let src = r#"{"a": "\u12", "b": 1}"#;
+        assert_eq!(role(src, "\"b\""), Some((KEY, "\"b\"".into())));
+        assert_eq!(role(src, "1}").map(|r| r.1), Some("1".into()));
     }
 
     #[test]

@@ -193,6 +193,9 @@ thread_local! {
     /// A colored editor runs a message with redraw off (`quiet`); nested
     /// messages run inside it as they are.
     static QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The editor sent EN_CHANGE inside `quiet`: with word wrap on, a change
+    /// of the same length (a selection replaced) can still move the wrap below.
+    static EDITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn nav() -> MenuNav {
@@ -249,8 +252,10 @@ pub struct App {
     syn_key: (usize, i32, i32),
     /// The memory bitmap of the colored paint: DC, bitmap, width, height.
     paint_buf: (HDC, HBITMAP, i32, i32),
-    /// An IME composition runs in the editor: it paints plain meanwhile.
-    composing: bool,
+    /// The editor in which an IME composition runs: it paints plain meanwhile.
+    /// An editor, not a flag: a tab switch during a composition must not
+    /// leave the other tabs plain.
+    composing: HWND,
     /// The last editor paint was colored.
     colored_painted: bool,
     /// The line height and the y of the first visible line at the last colored paint.
@@ -317,7 +322,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
             paint_buf: (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0),
-            composing: false,
+            composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
         });
@@ -1278,7 +1283,7 @@ impl App {
     /// runs and Windows high contrast is off.
     fn colors_on(&self) -> bool {
         self.settings.syntax
-            && !self.composing
+            && self.composing != self.edit()
             && self.preview().is_null()
             && self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(syntax::is_json_family)
             && !theme::high_contrast()
@@ -3085,6 +3090,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
+                        EDITED.with(|f| f.set(true));
                         if !SUPPRESS.with(|f| f.get()) {
                             a.capture(Route::Record);
                         }
@@ -3325,7 +3331,9 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     let before = view_state(hwnd);
     QUIET.with(|q| q.set(q.get() + 1));
     SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+    EDITED.with(|f| f.set(false));
     let r = edit_messages(hwnd, msg, wparam, lparam);
+    let edited = EDITED.with(|f| f.get());
     // Redraw on invalidates the whole editor: each keystroke would repaint the
     // full view. Keep only the region that was pending before it.
     let pending = CreateRectRgn(0, 0, 0, 0);
@@ -3357,7 +3365,7 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let y0 = top + (lo - first) as i32 * lh - lh;
-        let y1 = if wrap && after.1 != before.1 { rc.bottom } else { top + (hi - first + 2) as i32 * lh };
+        let y1 = if wrap && (after.1 != before.1 || edited) { rc.bottom } else { top + (hi - first + 2) as i32 * lh };
         let band = RECT { left: 0, top: y0.max(0), right: rc.right, bottom: y1.min(rc.bottom) };
         if band.bottom > band.top {
             InvalidateRect(hwnd, &band, 0);
@@ -3378,14 +3386,13 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
     if let Some(a) = try_app() {
+        if msg == WM_IME_ENDCOMPOSITION_ && a.composing == hwnd {
+            a.composing = std::ptr::null_mut();
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
         if hwnd == a.edit() {
-            match msg {
-                WM_IME_STARTCOMPOSITION_ => a.composing = true,
-                WM_IME_ENDCOMPOSITION_ => {
-                    a.composing = false;
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                }
-                _ => {}
+            if msg == WM_IME_STARTCOMPOSITION_ {
+                a.composing = hwnd;
             }
             // Only these messages ask whether the tab gets colors: the paint and
             // the typing path send many queries to the control.

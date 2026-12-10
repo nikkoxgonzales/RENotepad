@@ -115,7 +115,7 @@ public static class Flash {
 }
 '@
 $DARK_KEY = 0x7EE787; $DARK_STRING = 0xA5D6FF; $DARK_NUMBER = 0x79C0FF; $LIGHT_KEY = 0x116329
-$ZOOM_IN = 40; $ZOOM_RESET = 42; $DARK = 44; $SYNTAX = 59
+$ZOOM_IN = 40; $ZOOM_RESET = 42; $DARK = 44; $SYNTAX = 59; $WRAP = 32
 Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 
 function Count($rgb, $save) {
@@ -171,6 +171,12 @@ try {
   Send 0x102 ([int][char]'x') 1
   Same 'typing next to a bracket clears the outline of its far partner'
 
+  # A paint that was pending when a key came in still happens.
+  [void][Px]::InvalidateRect($e, [IntPtr]::Zero, $false)
+  Send 0xB1 1 1
+  Send 0x102 ([int][char]'q') 1
+  Same 'a paint pending before a key still happens'
+
   Send 0x201 1 ((60 -shl 16) -bor 120) # WM_LBUTTONDOWN at (120, 60)
   Send 0x202 0 ((60 -shl 16) -bor 120) # WM_LBUTTONUP
   Same 'a click paints as a full repaint does'
@@ -196,6 +202,24 @@ try {
   Check 'zoomed in, the key color shows' ((Count $DARK_KEY) -ge 20) $true
   Same 'zoomed in, the pixels equal a full repaint'
   Cmd $main $ZOOM_RESET
+
+  # Word wrap on: a selected space replaced by a letter joins two words, the
+  # wrap moves on the lines below, and the text length stays the same.
+  $words = (1..300 | ForEach-Object { 'word' }) -join ' '
+  Send 0x0C 0 0
+  $sb = "{`"long`": `"$words`"}"
+  [void][Q]::SendMessageW($e, 0x0C, [IntPtr]::Zero, $sb) # WM_SETTEXT
+  Cmd $main $WRAP
+  $e = [Q]::VisibleEdit($main)
+  Start-Sleep -Milliseconds 300
+  # The space where the first line wraps: the joined word moves down, and
+  # each line below gives its last word to the next.
+  $sp = [int][Px]::SendMessageW($e, 0xBB, [IntPtr]1, [IntPtr]::Zero) - 1 # EM_LINEINDEX
+  Send 0xB1 $sp ($sp + 1)
+  Send 0x102 ([int][char]'x') 1
+  Same 'word wrap on: a reflow below the typed line paints'
+  Cmd $main $WRAP
+  $e = [Q]::VisibleEdit($main)
 
   Cmd $main $DARK
   Check 'after a switch to light mode, the light key color shows' ((Count $LIGHT_KEY 'syntax-light.png') -ge 20) $true
