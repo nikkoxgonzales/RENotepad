@@ -1196,14 +1196,27 @@ impl App {
         self.doc_mut().brackets = pair;
         unsafe {
             let scroll = (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ));
-            if scroll != self.bracket_scroll && self.bracket_rects.iter().any(Option::is_some) {
-                // The control scrolled the old outline along with the text.
-                InvalidateRect(e, std::ptr::null(), 0);
+            let cells = self.bracket_cells(e);
+            // The caret event comes after each caret move: an outline that
+            // did not change needs no paint (a paint costs about 1 ms).
+            let key = |c: &[Option<RECT>; 2]| c.map(|r| r.map(|r| (r.left, r.top, r.right, r.bottom)));
+            if scroll == self.bracket_scroll && key(&cells) == key(&self.bracket_rects) {
+                return;
             }
-            for r in self.bracket_rects.iter().flatten() {
-                InvalidateRect(e, r, 0);
+            let mut old = self.bracket_rects;
+            if scroll != self.bracket_scroll && old.iter().any(Option::is_some) {
+                if scroll.1 != self.bracket_scroll.1 {
+                    InvalidateRect(e, std::ptr::null(), 0);
+                    old = [None, None];
+                } else {
+                    // The control scrolled the old outline along with the text.
+                    // A cell is one line high.
+                    for r in old.iter_mut().flatten() {
+                        OffsetRect(r, 0, (self.bracket_scroll.0 - scroll.0) as i32 * (r.bottom - r.top));
+                    }
+                }
             }
-            for r in self.bracket_cells(e).iter().flatten() {
+            for r in old.iter().chain(cells.iter()).flatten() {
                 InvalidateRect(e, r, 0);
             }
         }
@@ -1334,8 +1347,14 @@ impl App {
                 SelectObject(dc, bmp);
                 self.paint_buf = (dc, bmp, w, h);
             }
-            let mdc = self.paint_buf.0;
             let p = ps.rcPaint;
+            // A paint with nothing to update (an internal paint) would still
+            // cost the control's whole draw.
+            if p.right <= p.left || p.bottom <= p.top {
+                EndPaint(e, &ps);
+                return 0;
+            }
+            let mdc = self.paint_buf.0;
             let saved = SaveDC(mdc);
             IntersectClipRect(mdc, p.left, p.top, p.right, p.bottom);
             // The control's WM_PRINTCLIENT erase leaves the 16 px inset alone
@@ -3338,7 +3357,9 @@ fn draws_at_once(msg: u32, wparam: WPARAM) -> bool {
 
 /// What tells that the view moved: first visible line, x of its start, line
 /// count; then the text length and the selection.
-unsafe fn view_state(e: HWND) -> ((isize, i32, isize), usize, (u32, u32)) {
+type ViewState = ((isize, i32, isize), usize, (u32, u32));
+
+unsafe fn view_state(e: HWND) -> ViewState {
     let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0);
     let li = SendMessageW(e, EM_LINEINDEX, first as usize, 0) as i32;
     let x = if li >= 0 { SendMessageW(e, EM_POSFROMCHAR, li as usize, 0) as i32 & 0xFFFF } else { 0 };
@@ -3349,53 +3370,59 @@ unsafe fn view_state(e: HWND) -> ((isize, i32, isize), usize, (u32, u32)) {
 
 /// A message to a colored editor that would make the control draw the text
 /// plain at once. It runs with redraw off, so the control draws nothing; then
-/// the lines it changed are invalidated and painted colored (`paint_colored`).
-/// A scroll or a new line count repaints the whole view. With redraw off the
-/// control does not scroll to the caret, so a key, a typed character or a drag
-/// that moved the caret scrolls to it after.
+/// only what it changed is invalidated and painted colored (`paint_colored`).
+/// With redraw off the control does not scroll to the caret, so a key, a
+/// typed character or a drag that moved the caret scrolls to it after.
 unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let before = view_state(hwnd);
     QUIET.with(|q| q.set(q.get() + 1));
+    // With redraw off the window counts as hidden: a caret that moves leaves
+    // its old image on the screen. The caret stays hidden for the message.
+    HideCaret(hwnd);
+    // Redraw on invalidates the whole editor: each keystroke would repaint the
+    // full view. Keep only the region that was pending before the message.
+    // (With redraw off the window counts as hidden and reports no region.)
+    let pending = CreateRectRgn(0, 0, 0, 0);
+    let kind = GetUpdateRgn(hwnd, pending, 0);
     SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
     EDITED.with(|f| f.set(false));
     let r = edit_messages(hwnd, msg, wparam, lparam);
     let edited = EDITED.with(|f| f.get());
-    // Redraw on invalidates the whole editor: each keystroke would repaint the
-    // full view. Keep only the region that was pending before it.
-    let pending = CreateRectRgn(0, 0, 0, 0);
-    let kind = GetUpdateRgn(hwnd, pending, 0);
     SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
-    ValidateRect(hwnd, std::ptr::null());
-    if kind != NULLREGION && kind != RGN_ERROR {
+    RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_VALIDATE | RDW_NOINTERNALPAINT | RDW_NOFRAME | RDW_NOERASE);
+    let was_pending = kind != NULLREGION && kind != RGN_ERROR;
+    if was_pending {
         InvalidateRgn(hwnd, pending, 0);
     }
     DeleteObject(pending as _);
     QUIET.with(|q| q.set(q.get() - 1));
     // Undo, load and the commands that hold SUPPRESS end with their own scroll.
     let programmatic = SUPPRESS.with(|f| f.get()) || matches!(msg, EM_REPLACESEL | EM_SETSEL | WM_SETTEXT);
-    let mut after = view_state(hwnd);
-    let changed = after.1 != before.1 || after.2 != before.2;
+    let mid = view_state(hwnd);
+    let mut full = !scroll_bits(hwnd, &before, &mid);
+    let changed = mid.1 != before.1 || mid.2 != before.2;
+    let mut after = mid;
     if changed && !programmatic && matches!(msg, WM_CHAR | WM_KEYDOWN | WM_PASTE | WM_CUT | WM_CLEAR | WM_IME_CHAR_ | WM_MOUSEMOVE | WM_TIMER) {
+        // Redraw is on: the control moves the screen bits itself.
         SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
         after = view_state(hwnd);
+        // A region that was pending moved with the bits.
+        full |= was_pending && after.0 != mid.0;
     }
-    if after.0 != before.0 {
+    if full {
         InvalidateRect(hwnd, std::ptr::null(), 0);
-    } else if changed {
-        let line = |c: u32| SendMessageW(hwnd, EM_LINEFROMCHAR, c as usize, 0);
-        let ls = [line(before.2 .0), line(before.2 .1), line(after.2 .0), line(after.2 .1)];
-        let (lo, hi) = (*ls.iter().min().unwrap_or(&0), *ls.iter().max().unwrap_or(&0));
-        let first = after.0 .0;
+    } else {
+        invalidate_changes(hwnd, &before, &after, edited || after.1 != before.1);
+    }
+    // With redraw off the control does not move its caret: it moves it at its
+    // next paint. A caret move that paints nothing puts the caret here.
+    if after.2 != before.2 && !place_caret(hwnd) {
+        let line = SendMessageW(hwnd, EM_LINEFROMCHAR, usize::MAX, 0);
         let (lh, top) = try_app().map_or((16, 0), |a| a.paint_line);
-        let wrap = try_app().is_some_and(|a| a.settings.wrap);
+        let y = top + (line - after.0 .0) as i32 * lh;
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
-        let y0 = top + (lo - first) as i32 * lh - lh;
-        let y1 = if wrap && (after.1 != before.1 || edited) { rc.bottom } else { top + (hi - first + 2) as i32 * lh };
-        let band = RECT { left: 0, top: y0.max(0), right: rc.right, bottom: y1.min(rc.bottom) };
-        if band.bottom > band.top {
-            InvalidateRect(hwnd, &band, 0);
-        }
+        InvalidateRect(hwnd, &RECT { left: 0, top: y.max(0), right: rc.right, bottom: (y + lh).min(rc.bottom) }, 0);
     }
     // The outline invalidations of EN_CHANGE ran with redraw off and were lost:
     // the old and new outlines can lie outside the band (a far partner).
@@ -3404,10 +3431,96 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
             a.update_brackets();
         }
     }
+    ShowCaret(hwnd);
     if !programmatic {
         UpdateWindow(hwnd);
     }
     r
+}
+
+/// Put the caret at the caret index, where the control puts it when it
+/// paints. False when the control gives no position (the end of the text).
+unsafe fn place_caret(hwnd: HWND) -> bool {
+    let i = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
+    let r = SendMessageW(hwnd, EM_POSFROMCHAR, i, 0);
+    if r as i32 == -1 {
+        return false;
+    }
+    let (x, y) = ((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32);
+    let mut now = POINT { x: 0, y: 0 };
+    if GetCaretPos(&mut now) != 0 && (now.x, now.y) != (x, y) {
+        SetCaretPos(x, y);
+    }
+    true
+}
+
+/// The control scrolled with redraw off, so the screen still shows the old
+/// view: move the screen bits as the control would have. False when the view
+/// must repaint (a horizontal scroll, or a jump of a screen or more).
+unsafe fn scroll_bits(hwnd: HWND, before: &ViewState, now: &ViewState) -> bool {
+    if now.0 .1 != before.0 .1 {
+        return false;
+    }
+    if now.0 .0 == before.0 .0 {
+        return true;
+    }
+    let mut view: RECT = std::mem::zeroed();
+    SendMessageW(hwnd, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+    let lh = try_app().map_or(16, |a| a.paint_line.0);
+    let dy = (before.0 .0 - now.0 .0) as i32 * lh;
+    if dy.abs() >= view.bottom - view.top {
+        return false;
+    }
+    ScrollWindowEx(hwnd, 0, dy, &view, &view, std::ptr::null_mut(), std::ptr::null_mut(), SW_INVALIDATE);
+    true
+}
+
+/// After a message ran with redraw off (`quiet`), and after any scroll:
+/// invalidate the lines that it changed. An edit repaints its lines: with
+/// word wrap on, to the end of its paragraph (a word can move down in it),
+/// and to the bottom when the line count changed. A selection change
+/// repaints the lines where it grew or shrank. A caret move with no selection
+/// changes no text pixels: only the bracket outline (`update_brackets`).
+unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, edited: bool) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let (lh, top) = try_app().map_or((16, 0), |a| a.paint_line);
+    let first = after.0 .0;
+    let line = |c: u32| SendMessageW(hwnd, EM_LINEFROMCHAR, c as usize, 0);
+    let y_of = |l: isize| top + (l - first) as i32 * lh;
+    let band = |y0: i32, y1: i32| {
+        let r = RECT { left: 0, top: y0.max(0), right: rc.right, bottom: y1.min(rc.bottom) };
+        if r.bottom > r.top {
+            InvalidateRect(hwnd, &r, 0);
+        }
+    };
+    let (b, a) = (before.2, after.2);
+    if edited {
+        let ls = [line(b.0), line(b.1), line(a.0), line(a.1)];
+        let (lo, hi) = (*ls.iter().min().unwrap_or(&0), *ls.iter().max().unwrap_or(&0));
+        let wrap = try_app().is_some_and(|a| a.settings.wrap);
+        let y1 = if after.0 .2 != before.0 .2 {
+            rc.bottom
+        } else if wrap {
+            // The paragraph ends at the next line break after the edit.
+            let end = with_edit_text(hwnd, |t| {
+                let from = (a.1.max(b.1) as usize).min(t.len());
+                t[from..].iter().position(|&c| c == 13 || c == 10).map_or(t.len(), |k| from + k)
+            });
+            y_of(line(end as u32).max(hi)) + 2 * lh
+        } else {
+            y_of(hi) + 2 * lh
+        };
+        // One line above: a shorter word can move up to the line before.
+        band(y_of(lo) - lh, y1);
+    } else if a != b && !(a.0 == a.1 && b.0 == b.1) {
+        // The ranges where the old and the new selection differ.
+        for (x, y) in [(a.0.min(b.0), a.0.max(b.0)), (a.1.min(b.1), a.1.max(b.1))] {
+            if x != y {
+                band(y_of(line(x)), y_of(line(y)) + lh);
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
@@ -3419,6 +3532,12 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         if hwnd == a.edit() {
             if msg == WM_IME_STARTCOMPOSITION_ {
                 a.composing = hwnd;
+            }
+            // The colored paint fills its own background in the memory bitmap.
+            // An erase on the screen would show the bare background until the
+            // BitBlt, 1 to 7 ms later: a flash at a high refresh rate.
+            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.colors_on() {
+                return 1;
             }
             // Only these messages ask whether the tab gets colors: the paint and
             // the typing path send many queries to the control.

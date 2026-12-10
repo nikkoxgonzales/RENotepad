@@ -14,6 +14,11 @@
 #   type-jsonl     one typed character and its paint at line 50,000 (mean of 200)
 #   start-env, paint-env, scroll-env, type-env: the same four on a .env of
 #                  100,000 lines (8 MB) with comments, export, quotes and ${VAR}
+#   wrap-type, wrap-caret, wrap-drag, wrap-wheel: word wrap on, a formatted
+#                  .json of 32,000 lines with long values, a tall ghost window
+#                  (1000 x 1040) whose editor has the focus: a typed character,
+#                  an arrow key over brackets, a drag step and a wheel notch,
+#                  each with its paint (mean of 100, 100, 40 and 30)
 # The jsonl and env journeys show the window as a ghost (1/255 opaque, never
 # activated), so they count the paint: the syntax colors paint there.
 # The window is hidden, so no journey counts the first paint. It still starts the
@@ -34,6 +39,7 @@ $ImgMd = Join-Path $Dir 'picture.md'
 $Png = Join-Path $Dir 'noise.png'
 $Jsonl = Join-Path $Dir 'rows.jsonl'
 $EnvFile = Join-Path $Dir 'big.env'
+$Wrapped = Join-Path $Dir 'wrapped.json'
 
 # Inputs are made once and kept, so each run reads the same bytes.
 if (-not (Test-Path $Big)) {
@@ -104,10 +110,22 @@ if (-not (Test-Path $EnvFile)) {
   [IO.File]::WriteAllText($EnvFile, $sb.ToString())
 }
 
+if (-not (Test-Path $Wrapped)) {
+  $desc = 'lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris'
+  $sb = New-Object Text.StringBuilder
+  [void]$sb.Append("{`r`n  `"items`": [`r`n")
+  for ($i = 0; $i -lt 4000; $i++) {
+    [void]$sb.Append("    {`r`n      `"id`": $i,`r`n      `"name`": `"user_$i`",`r`n      `"description`": `"$desc`",`r`n      `"nested`": { `"a`": [1, 2, 3], `"b`": { `"c`": null } }`r`n    },`r`n")
+  }
+  [void]$sb.Append("    {}`r`n  ]`r`n}`r`n")
+  [IO.File]::WriteAllText($Wrapped, $sb.ToString())
+}
+
 Add-Type -Name Snd -Namespace Perf -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool InvalidateRect(IntPtr h, IntPtr r, bool erase);
 [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, int[] p);
 '@
 $sw = [Diagnostics.Stopwatch]
 
@@ -177,6 +195,38 @@ for ($r = 0; $r -lt $Runs; $r++) {
     Add "type-$($c.Tag)" ($t.Elapsed.TotalMilliseconds / 200)
     Stop-App $a
   }
+
+  # Word wrap on, a tall window, the focus in the editor (WM_SETFOCUS: the
+  # control makes its caret and sends caret events, as when a user types).
+  New-Item $TestKey -Force | Out-Null
+  Set-ItemProperty $TestKey fWrap 1 -Type DWord
+  $a = Start-App $Wrapped
+  Show-Ghost $a.Main 1000 1040
+  $e = [Q]::VisibleEdit($a.Main)
+  [void][Perf.Snd]::SendMessageW($e, 0x7, [IntPtr]0, [IntPtr]0)
+  $text = [IO.File]::ReadAllText($Wrapped)
+  $at = $text.IndexOf('user_3')
+  [void][Perf.Snd]::SendMessageW($e, 0xB1, [IntPtr]$at, [IntPtr]$at); [void][Perf.Snd]::UpdateWindow($e)
+  $t = $sw::StartNew()
+  for ($i = 0; $i -lt 100; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x102, [IntPtr][int][char]'a', [IntPtr]1); [void][Perf.Snd]::UpdateWindow($e) }
+  Add 'wrap-type' ($t.Elapsed.TotalMilliseconds / 100)
+  $at = $text.IndexOf('[1, 2') + 100
+  [void][Perf.Snd]::SendMessageW($e, 0xB1, [IntPtr]$at, [IntPtr]$at); [void][Perf.Snd]::UpdateWindow($e)
+  $t = $sw::StartNew()
+  for ($i = 0; $i -lt 100; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x100, [IntPtr]0x27, [IntPtr]1); [void][Perf.Snd]::UpdateWindow($e) } # VK_RIGHT
+  Add 'wrap-caret' ($t.Elapsed.TotalMilliseconds / 100)
+  [void][Perf.Snd]::SendMessageW($e, 0xB1, [IntPtr]0, [IntPtr]0); [void][Perf.Snd]::SendMessageW($e, 0xB7, [IntPtr]0, [IntPtr]0); [void][Perf.Snd]::UpdateWindow($e)
+  [void][Perf.Snd]::SendMessageW($e, 0x201, [IntPtr]1, [IntPtr]((40 -shl 16) -bor 60))
+  $t = $sw::StartNew()
+  for ($i = 1; $i -le 40; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x200, [IntPtr]1, [IntPtr](((40 + $i * 20) -shl 16) -bor 100)); [void][Perf.Snd]::UpdateWindow($e) }
+  Add 'wrap-drag' ($t.Elapsed.TotalMilliseconds / 40)
+  [void][Perf.Snd]::SendMessageW($e, 0x202, [IntPtr]0, [IntPtr]((840 -shl 16) -bor 100))
+  $pt = @(200, 200); [void][Perf.Snd]::ClientToScreen($e, $pt)
+  $t = $sw::StartNew()
+  for ($i = 0; $i -lt 30; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x20A, [IntPtr]((-120 -band 0xFFFF) -shl 16), [IntPtr]((($pt[1] -band 0xFFFF) -shl 16) -bor ($pt[0] -band 0xFFFF))); [void][Perf.Snd]::UpdateWindow($e) }
+  Add 'wrap-wheel' ($t.Elapsed.TotalMilliseconds / 30)
+  Stop-App $a
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 
 $table = foreach ($k in $results.Keys) {

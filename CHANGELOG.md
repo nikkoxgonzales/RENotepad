@@ -2,6 +2,17 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- Unreleased:
+  - Colored files (JSON, `.env`, INI, TOML) no longer flicker. Before, each
+    repaint first cleared part of the editor to the background color for a
+    moment, which showed as a flash, most on fast (120 Hz and up) monitors.
+  - Colored files feel faster, most with word wrap on and in a tall window.
+    The arrow keys and a click no longer repaint the text around the caret,
+    a typed character repaints only its own lines (before: down to the
+    bottom of the window), selecting with the mouse repaints only the part
+    that changed, and a key that scrolls repaints only the new line. An
+    arrow key in a colored file now costs about what it costs in a plain
+    file.
 - 2026-12-10 — 0.12.0:
   - Colors for `.env` and INI files. In `.env` files (`.env`, `.env.local`,
     `.env.production`, `prod.env`…), names, `export`, quoted values,
