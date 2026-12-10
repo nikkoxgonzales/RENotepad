@@ -1,7 +1,10 @@
 //! Syntax colors for fenced code blocks in the Markdown preview, in the roles
 //! of GitHub's `pl-*` classes. Ceiling: a token scanner per language family
 //! (comments, strings, numbers, keywords, calls), not a grammar, so it can
-//! color a word that GitHub's grammars would not.
+//! color a word that GitHub's grammars would not. Config files (.env, INI,
+//! TOML, .properties) use the editor's lexer in syntax.rs.
+
+use crate::syntax;
 
 pub const COMMENT: u8 = 0;
 pub const KEYWORD: u8 = 1;
@@ -82,9 +85,6 @@ fn spec(lang: &str) -> Option<Lang> {
         "bat" | "cmd" | "batch" => Lang { line: &["REM ", "rem ", "::"], block: None, quotes: "\"", keywords: SHELL, dollar: false, nocase: true, ..base },
         "sql" | "mysql" | "postgresql" | "sqlite" | "tsql" => Lang { line: &["--"], quotes: "'\"", keywords: SQL, constants: SQL_CONST, nocase: true, ..base },
         "yaml" | "yml" => Lang { line: &["#"], block: None, quotes: "\"'", keywords: &[], constants: YAML_CONST, keys: true, ..base },
-        "toml" | "ini" | "cfg" | "conf" | "properties" | "editorconfig" => {
-            Lang { line: &["#", ";"], block: None, quotes: "\"'", keywords: &[], constants: &["true", "false"], keys: true, ..base }
-        }
         "css" | "scss" | "less" => Lang { line: &["//"], quotes: "\"'", keywords: &["important", "media", "import", "keyframes"], constants: &[], keys: true, ..base },
         "lua" => Lang { line: &["--"], block: Some(("--[[", "]]")), quotes: "\"'", keywords: C_LIKE, constants: &["true", "false", "nil"], ..base },
         "makefile" | "make" | "dockerfile" | "docker" | "r" | "perl" | "pl" | "nim" | "elixir" | "ex" => {
@@ -99,12 +99,50 @@ pub fn spans<'t>(lang: &str, code: &'t str) -> Vec<Span<'t>> {
     let lang = lang.to_ascii_lowercase();
     match lang.as_str() {
         "diff" | "patch" => diff(code),
+        "env" | "dotenv" => conf(code, syntax::Kind::Env),
+        "ini" | "cfg" | "conf" | "editorconfig" | "gitconfig" | "dosini" => conf(code, syntax::Kind::Ini),
+        "toml" => conf(code, syntax::Kind::Toml),
+        "properties" | "java-properties" => conf(code, syntax::Kind::Properties),
         "html" | "xml" | "svg" | "xhtml" | "htm" | "vue" | "xaml" | "plist" | "csproj" => markup(code),
         l => match spec(l) {
             Some(s) => scan(code, &s),
             None => vec![(None, code)],
         },
     }
+}
+
+/// Config files color as the editor colors them (syntax.rs), so a `toml`
+/// block and a .toml tab look the same.
+fn conf(code: &str, kind: syntax::Kind) -> Vec<Span<'_>> {
+    let w: Vec<u16> = code.encode_utf16().collect();
+    // The byte offset of each UTF-16 unit.
+    let mut at = Vec::with_capacity(w.len() + 1);
+    for (b, c) in code.char_indices() {
+        at.push(b);
+        if c.len_utf16() == 2 {
+            at.push(b);
+        }
+    }
+    at.push(code.len());
+    let mut out = Vec::new();
+    let mut plain = 0;
+    for (s, e, r) in syntax::spans(kind, &w, 0, w.len()) {
+        let (s, e) = (at[s], at[e]);
+        let role = match r {
+            syntax::KEY => TAG,
+            syntax::STRING => STRING,
+            syntax::CONSTANT => CONSTANT,
+            syntax::COMMENT => COMMENT,
+            syntax::KEYWORD => KEYWORD,
+            syntax::ENTITY => ENTITY,
+            _ => VARIABLE,
+        };
+        push(&mut out, None, &code[plain..s], code, plain);
+        push(&mut out, Some(role), &code[s..e], code, s);
+        plain = e;
+    }
+    push(&mut out, None, &code[plain..], code, plain);
+    out
 }
 
 fn push<'t>(out: &mut Vec<Span<'t>>, role: Option<u8>, s: &'t str, whole: &'t str, start: usize) {
@@ -354,6 +392,23 @@ mod tests {
     #[test]
     fn diff_lines_are_inserted_or_deleted() {
         assert_eq!(roles("diff", "+a\n-b\n"), vec![(Some(INSERTED), "+a\n".into()), (Some(DELETED), "-b\n".into())]);
+    }
+
+    #[test]
+    fn config_blocks_color_as_the_editor_does() {
+        let code = "[server] ; s\nport = 8080\nname = \"é😀\" ; c\n";
+        assert_eq!(role_of("ini", code, "[server]"), Some(ENTITY));
+        assert_eq!(role_of("ini", code, "port"), Some(TAG));
+        assert_eq!(role_of("ini", code, "8080"), Some(CONSTANT));
+        assert_eq!(role_of("ini", code, "\"é😀\""), Some(STRING));
+        assert_eq!(role_of("ini", code, "; c"), Some(COMMENT));
+        assert_eq!(role_of("env", "export A=\"$B\"", "$B"), Some(VARIABLE));
+        assert_eq!(role_of("env", "export A=1", "export"), Some(KEYWORD));
+        assert_eq!(role_of("toml", "[[bin]]\nok = true", "[[bin]]"), Some(ENTITY));
+        for (lang, code) in [("ini", code), ("env", "A=é😀 # c\nB=\"x"), ("toml", "s = \"\"\"\né\n\"\"\""), ("properties", "k=é\\\n v")] {
+            let joined: String = spans(lang, code).iter().map(|(_, s)| *s).collect();
+            assert_eq!(joined, code, "{lang}");
+        }
     }
 
     #[test]

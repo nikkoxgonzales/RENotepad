@@ -854,7 +854,7 @@ impl App {
             self.invalidate_chrome();
         }
         self.follow_tab();
-        // A save as, a rename or a load can move the tab into or out of the JSON family.
+        // A save as, a rename or a load can move the tab into or out of a colored file type.
         if self.colors_on() != self.colored_painted {
             unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
         }
@@ -1279,14 +1279,15 @@ impl App {
     // ------------------------------------------------------------ syntax colors
 
     /// The active editor gets colors: the setting is on, the tab shows its
-    /// text (no preview), its file is in the JSON family, no IME composition
-    /// runs and Windows high contrast is off.
+    /// text (no preview), its file has a colored type (`syntax::kind`), no
+    /// IME composition runs and Windows high contrast is off.
     fn colors_on(&self) -> bool {
-        self.settings.syntax
-            && self.composing != self.edit()
-            && self.preview().is_null()
-            && self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(syntax::is_json_family)
-            && !theme::high_contrast()
+        self.settings.syntax && self.composing != self.edit() && self.preview().is_null() && self.syntax_kind().is_some() && !theme::high_contrast()
+    }
+
+    /// The colored file type of the active tab, by its file name.
+    fn syntax_kind(&self) -> Option<syntax::Kind> {
+        self.docs.get(self.cur).and_then(|d| d.path.as_deref()).and_then(syntax::kind)
     }
 
     /// The editor font at the editor's zoom. The control scales the font
@@ -1360,6 +1361,7 @@ impl App {
     // The line number j also gives the line's y and end: an index reads best.
     #[allow(clippy::needless_range_loop)]
     fn paint_colors(&mut self, e: HWND, dc: HDC, clip: &RECT) {
+        let Some(kind) = self.syntax_kind() else { return };
         let font = self.syntax_font(e);
         let (bg, colors) = theme::syntax_colors();
         unsafe {
@@ -1406,7 +1408,7 @@ impl App {
                 }
                 let lines = vs.len().min(k_hi - k_lo + 1);
                 let end_of = |j: usize| vs.get(j + 1).copied().unwrap_or(t.len()).min(t.len());
-                let spans = syntax::spans(t, vs[0], end_of(lines - 1));
+                let spans = syntax::spans(kind, t, vs[0], end_of(lines - 1));
                 if spans.is_empty() {
                     return;
                 }

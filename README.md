@@ -60,12 +60,23 @@ It's the classic Notepad, minus the extras.
   The tab is not marked as changed, and a save writes the formatted text.
   Turn it off with *gear › Format minified JSON files on open*. `.jsonl` files
   open as they are, one record on each line.
-- **Syntax colors:** JSON files show keys, strings, numbers and `true` /
-  `false` / `null`, and `//` and `/* */` comments, in GitHub's dark or light colors.
-  The files: `.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`, `.geojson`,
-  `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`, `.jshintrc`, `.swcrc`. Only
-  the lines on the screen are colored, so a 20 MB `.jsonl` scrolls as fast as a
-  small file. Turn it off with *View › Syntax colors*. Other files stay plain.
+- **Syntax colors:** config files show their parts in GitHub's dark or light
+  colors. Other files stay plain. Turn it off with *View › Syntax colors*.
+  - JSON: keys, strings, numbers, `true` / `false` / `null`, and `//` and
+    `/* */` comments. The files: `.json`, `.jsonc`, `.json5`, `.jsonl`,
+    `.ndjson`, `.geojson`, `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`,
+    `.jshintrc`, `.swcrc`.
+  - `.env` files (`.env`, `.env.local`, `.env.production`, `prod.env`…):
+    names, `export`, quoted values, `${VAR}` and `$VAR`, and `#` comments.
+  - INI files (`.ini`, `.cfg`, `.conf`, `.inf`, `.editorconfig`,
+    `.gitconfig`, `.npmrc`): `[sections]`, keys, quoted values, numbers,
+    `true` / `yes` / `on`…, and `;` and `#` comments.
+  - TOML (`.toml`, `Cargo.lock`): tables, keys, strings, numbers, dates and
+    comments. Java `.properties`: keys and comments.
+
+  Only the lines on the screen are colored, so a 20 MB `.jsonl` or a 100,000-line
+  `.env` scrolls as fast as a small file. Code blocks for these file types in
+  the Markdown preview get the same colors.
 - **View:** Zoom, Status bar, Word wrap, Syntax colors, Folder pane, Markdown preview.
 - **Status bar:** line and column, the character count ("5 of 120
   characters" while text is selected), then zoom, line endings and encoding.
@@ -336,7 +347,7 @@ ever taking your keyboard or covering your screen. See
 ```sh
 pwsh tests/ui/smoke.ps1      # find/replace/go to, dialogs, layout, tabs, settings
 pwsh tests/ui/menus.ps1      # menu bar keyboard navigation
-pwsh tests/ui/syntax.ps1     # JSON syntax colors (reads the editor's pixels)
+pwsh tests/ui/syntax.ps1     # syntax colors: JSON, .env, INI, TOML (reads the editor's pixels)
 pwsh tests/ui/preview.ps1    # Markdown preview
 pwsh tests/ui/folderpane.ps1 # folder pane (shows a normal window: the rename needs focus)
 pwsh tests/ui/recent.ps1     # File > Recent files (on made-up jump lists only)
@@ -369,7 +380,8 @@ count goes up.
   unit-tested; the read-only RichEdit that shows it).
 - `src/explorer.rs`: the folder pane (tree, folder listing and watcher
   threads, file actions).
-- `src/syntax.rs`: the JSON lexer for the syntax colors, unit-tested.
+- `src/syntax.rs`: the lexers for the syntax colors (JSON, .env, INI, TOML,
+  .properties), unit-tested.
 - `src/encoding.rs`, `src/text.rs`: the pure rules, unit-tested.
 - `src/theme.rs`: dark and light palettes and drawing helpers.
 - `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`.

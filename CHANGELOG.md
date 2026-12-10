@@ -2,6 +2,17 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- Unreleased:
+  - Colors for `.env` and INI files. In `.env` files (`.env`, `.env.local`,
+    `.env.production`, `prod.env`…), names, `export`, quoted values,
+    `${VAR}` references and `#` comments each get a color. INI files (`.ini`,
+    `.cfg`, `.conf`, `.inf`, `.editorconfig`, `.gitconfig`, `.npmrc`) show
+    `[sections]`, keys, quoted values, numbers, `true` / `yes` / `on` and
+    comments. TOML files and Cargo.lock get tables, keys, strings, numbers
+    and dates, and Java `.properties` files get keys and comments.
+    *View › Syntax colors* turns them off with the JSON colors.
+  - Code blocks marked `ini`, `toml`, `env` or `properties` in the Markdown
+    preview get the same colors as the editor.
 - 2026-12-10 — 0.11.0:
   - Colors for JSON files. Keys, text, numbers, `true` / `false` / `null`
     and comments each get a color, in dark and light mode. This works for

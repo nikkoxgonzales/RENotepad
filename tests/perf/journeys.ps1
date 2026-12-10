@@ -12,8 +12,10 @@
 #   paint-jsonl    a full repaint of that editor in a ghost window (mean of 20)
 #   scroll-jsonl   Page Down and its paint (mean of 50)
 #   type-jsonl     one typed character and its paint at line 50,000 (mean of 200)
-# The jsonl journeys show the window as a ghost (1/255 opaque, never activated),
-# so they count the paint: the JSON colors paint there.
+#   start-env, paint-env, scroll-env, type-env: the same four on a .env of
+#                  100,000 lines (8 MB) with comments, export, quotes and ${VAR}
+# The jsonl and env journeys show the window as a ghost (1/255 opaque, never
+# activated), so they count the paint: the syntax colors paint there.
 # The window is hidden, so no journey counts the first paint. It still starts the
 # exe many times: run it on a spare test PC, not on a PC that someone works on.
 param(
@@ -31,6 +33,7 @@ $Md = Join-Path $Dir 'README.md'
 $ImgMd = Join-Path $Dir 'picture.md'
 $Png = Join-Path $Dir 'noise.png'
 $Jsonl = Join-Path $Dir 'rows.jsonl'
+$EnvFile = Join-Path $Dir 'big.env'
 
 # Inputs are made once and kept, so each run reads the same bytes.
 if (-not (Test-Path $Big)) {
@@ -93,6 +96,14 @@ if (-not (Test-Path $Jsonl)) {
   [IO.File]::WriteAllText($Jsonl, $sb.ToString())
 }
 
+if (-not (Test-Path $EnvFile)) {
+  $sb = New-Object Text.StringBuilder
+  for ($i = 0; $i -lt 25000; $i++) {
+    [void]$sb.Append("# service $($i): connection settings`r`nexport API_KEY_$i=`"sk-`${HOST}-$i-abcdef0123456789`" # rotated monthly`r`nDATABASE_URL_$i=postgres://user:pass@`${DB_HOST}:5432/app_$i?sslmode=require`r`nFEATURE_FLAG_$i='on'`r`n")
+  }
+  [IO.File]::WriteAllText($EnvFile, $sb.ToString())
+}
+
 Add-Type -Name Snd -Namespace Perf -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool InvalidateRect(IntPtr h, IntPtr r, bool erase);
@@ -148,21 +159,24 @@ for ($r = 0; $r -lt $Runs; $r++) {
   $a = Start-App $Md; Add 'preview-md' (Cmd-Sync $a.Main 54); Stop-App $a
   $a = Start-App $ImgMd; Add 'preview-img' (Cmd-Sync $a.Main 54); Stop-App $a
 
-  $a = Start-App $Jsonl; Add 'start-jsonl' $a.Ms
-  Show-Ghost $a.Main
-  $e = [Q]::VisibleEdit($a.Main)
-  $t = $sw::StartNew()
-  for ($i = 0; $i -lt 20; $i++) { [void][Perf.Snd]::InvalidateRect($e, [IntPtr]::Zero, $true); [void][Perf.Snd]::UpdateWindow($e) }
-  Add 'paint-jsonl' ($t.Elapsed.TotalMilliseconds / 20)
-  $t = $sw::StartNew()
-  for ($i = 0; $i -lt 50; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x115, [IntPtr]3, [IntPtr]::Zero); [void][Perf.Snd]::UpdateWindow($e) } # WM_VSCROLL SB_PAGEDOWN
-  Add 'scroll-jsonl' ($t.Elapsed.TotalMilliseconds / 50)
-  $at = [int][Perf.Snd]::SendMessageW($e, 0xBB, [IntPtr]50000, [IntPtr]::Zero) + 30 # EM_LINEINDEX
-  [void][Perf.Snd]::SendMessageW($e, 0xB1, [IntPtr]$at, [IntPtr]$at); [void][Perf.Snd]::SendMessageW($e, 0xB7, [IntPtr]0, [IntPtr]0); [void][Perf.Snd]::UpdateWindow($e)
-  $t = $sw::StartNew()
-  for ($i = 0; $i -lt 200; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x102, [IntPtr][int][char]'a', [IntPtr]1); [void][Perf.Snd]::UpdateWindow($e) }
-  Add 'type-jsonl' ($t.Elapsed.TotalMilliseconds / 200)
-  Stop-App $a
+  # The same four journeys on each big colored file.
+  foreach ($c in @(@{ File = $Jsonl; Tag = 'jsonl' }, @{ File = $EnvFile; Tag = 'env' })) {
+    $a = Start-App $c.File; Add "start-$($c.Tag)" $a.Ms
+    Show-Ghost $a.Main
+    $e = [Q]::VisibleEdit($a.Main)
+    $t = $sw::StartNew()
+    for ($i = 0; $i -lt 20; $i++) { [void][Perf.Snd]::InvalidateRect($e, [IntPtr]::Zero, $true); [void][Perf.Snd]::UpdateWindow($e) }
+    Add "paint-$($c.Tag)" ($t.Elapsed.TotalMilliseconds / 20)
+    $t = $sw::StartNew()
+    for ($i = 0; $i -lt 50; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x115, [IntPtr]3, [IntPtr]::Zero); [void][Perf.Snd]::UpdateWindow($e) } # WM_VSCROLL SB_PAGEDOWN
+    Add "scroll-$($c.Tag)" ($t.Elapsed.TotalMilliseconds / 50)
+    $at = [int][Perf.Snd]::SendMessageW($e, 0xBB, [IntPtr]50000, [IntPtr]::Zero) + 30 # EM_LINEINDEX
+    [void][Perf.Snd]::SendMessageW($e, 0xB1, [IntPtr]$at, [IntPtr]$at); [void][Perf.Snd]::SendMessageW($e, 0xB7, [IntPtr]0, [IntPtr]0); [void][Perf.Snd]::UpdateWindow($e)
+    $t = $sw::StartNew()
+    for ($i = 0; $i -lt 200; $i++) { [void][Perf.Snd]::SendMessageW($e, 0x102, [IntPtr][int][char]'a', [IntPtr]1); [void][Perf.Snd]::UpdateWindow($e) }
+    Add "type-$($c.Tag)" ($t.Elapsed.TotalMilliseconds / 200)
+    Stop-App $a
+  }
 }
 
 $table = foreach ($k in $results.Keys) {

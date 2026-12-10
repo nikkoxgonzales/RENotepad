@@ -105,13 +105,16 @@ pub fn palette() -> &'static Palette {
 /// plain text), and the editor background. The values are the GitHub roles that
 /// the Markdown preview uses for code (preview.rs), so a .json tab and a json
 /// code block look the same. All pass WCAG AA on their background.
-pub fn syntax_colors() -> (COLORREF, [COLORREF; 5]) {
+/// Order: plain, key, string, constant, comment, keyword, entity, variable.
+pub fn syntax_colors() -> (COLORREF, [COLORREF; 8]) {
     if is_dark() {
-        (EDIT_BG, [EDIT_FG, rgb(0x7e, 0xe7, 0x87), rgb(0xa5, 0xd6, 0xff), rgb(0x79, 0xc0, 0xff), rgb(0x91, 0x98, 0xa1)])
+        let roles = [rgb(0x7e, 0xe7, 0x87), rgb(0xa5, 0xd6, 0xff), rgb(0x79, 0xc0, 0xff), rgb(0x91, 0x98, 0xa1), rgb(0xff, 0x7b, 0x72), rgb(0xd2, 0xa8, 0xff), rgb(0xff, 0xa6, 0x57)];
+        (EDIT_BG, [EDIT_FG, roles[0], roles[1], roles[2], roles[3], roles[4], roles[5], roles[6]])
     } else {
         use windows_sys::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
         let (bg, fg) = unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) };
-        (bg, [fg, rgb(0x11, 0x63, 0x29), rgb(0x0a, 0x30, 0x69), rgb(0x05, 0x50, 0xae), rgb(0x59, 0x63, 0x6e)])
+        let roles = [rgb(0x11, 0x63, 0x29), rgb(0x0a, 0x30, 0x69), rgb(0x05, 0x50, 0xae), rgb(0x59, 0x63, 0x6e), rgb(0xcf, 0x22, 0x2e), rgb(0x66, 0x39, 0xba), rgb(0x95, 0x38, 0x00)];
+        (bg, [fg, roles[0], roles[1], roles[2], roles[3], roles[4], roles[5], roles[6]])
     }
 }
 

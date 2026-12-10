@@ -1,6 +1,8 @@
-//! Colors for JSON, JSON Lines and JSON with comments in the editor.
-//! The lexer reads only the lines that show: a big
-//! file costs what a small one costs. No windows here: app.rs paints the spans.
+//! Colors for config files in the editor: the JSON family (JSON, JSON Lines,
+//! JSON with comments) and the line-based family (.env, INI, TOML,
+//! .properties). The lexers read only the lines that show: a big file costs
+//! what a small one costs. No windows here: app.rs paints the spans, and the
+//! Markdown preview (highlight.rs) uses the line lexer for its code blocks.
 
 use std::path::Path;
 
@@ -8,6 +10,22 @@ pub const KEY: u8 = 1;
 pub const STRING: u8 = 2;
 pub const CONSTANT: u8 = 3;
 pub const COMMENT: u8 = 4;
+pub const KEYWORD: u8 = 5;
+pub const ENTITY: u8 = 6;
+pub const VARIABLE: u8 = 7;
+
+/// How a file's text gets its colors.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Json,
+    /// `.env`: `KEY=value`, `export`, `${VAR}`, `#` comments.
+    Env,
+    /// INI and its kin: `[section]`, `key = value` or `key: value`, `;` and `#` comments.
+    Ini,
+    Toml,
+    /// Java `.properties`: `key=value`, `key: value` or `key value`, `\` continues a line.
+    Properties,
+}
 
 /// A colored piece of text: [start, end) in UTF-16 units, and its role.
 pub type Span = (usize, usize, u8);
@@ -20,8 +38,32 @@ pub const MAX_LINE: usize = 65_535;
 /// that shows is found; one that opens higher colors its tail as code.
 const LOOKBACK_LINES: usize = 200;
 
+/// The colored file type of a path, by its name. None: the file stays plain.
+pub fn kind(path: &str) -> Option<Kind> {
+    if is_json_family(path) {
+        return Some(Kind::Json);
+    }
+    let p = Path::new(path);
+    let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if name == ".env" || name.starts_with(".env.") {
+        return Some(Kind::Env);
+    }
+    match name.as_str() {
+        ".editorconfig" | ".gitconfig" | ".gitmodules" | ".npmrc" | ".pypirc" => return Some(Kind::Ini),
+        "cargo.lock" => return Some(Kind::Toml),
+        _ => {}
+    }
+    match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("env") => Some(Kind::Env),
+        Some("ini" | "cfg" | "conf" | "inf") => Some(Kind::Ini),
+        Some("toml") => Some(Kind::Toml),
+        Some("properties") => Some(Kind::Properties),
+        _ => None,
+    }
+}
+
 /// The JSON family by file name: JSON, JSON Lines, JSON with comments, JSON5.
-pub fn is_json_family(path: &str) -> bool {
+fn is_json_family(path: &str) -> bool {
     let p = Path::new(path);
     let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if matches!(name.as_str(), ".babelrc" | ".eslintrc" | ".jshintrc" | ".swcrc") {
@@ -192,12 +234,22 @@ fn lex_line(t: &[u16], ls: usize, le: usize, mut block: bool, out: &mut Vec<Span
 
 /// The colored spans of the lines that touch [from, to), in order. A line of
 /// more than MAX_LINE units has none.
-pub fn spans(t: &[u16], from: usize, to: usize) -> Vec<Span> {
+pub fn spans(kind: Kind, t: &[u16], from: usize, to: usize) -> Vec<Span> {
+    match kind {
+        Kind::Json => drive(t, from, to, false, |w| w.windows(2).any(|w| w == [ch(b'/'), ch(b'*')]), lex_line),
+        k => drive(t, from, to, Open::None, |w| w.iter().any(|&c| opens_lines(k, c)), |t, ls, le, open, out, emit| lex_conf(k, t, ls, le, open, out, emit)),
+    }
+}
+
+/// Lexes the lines that touch [from, to) with `lex`, which takes the state
+/// at a line start and gives the state at the next. The state at the first
+/// line comes from up to LOOKBACK_LINES lines above, when `opener` finds a
+/// character there that can open a multi-line token.
+fn drive<S: Copy>(t: &[u16], from: usize, to: usize, init: S, opener: impl Fn(&[u16]) -> bool, mut lex: impl FnMut(&[u16], usize, usize, S, &mut Vec<Span>, bool) -> S) -> Vec<Span> {
     let from = from.min(t.len());
     let to = to.min(t.len()).max(from);
     let first = line_start(t, from);
-    let mut block = false;
-    // A block comment can open above the first line: find its state.
+    let mut state = init;
     let mut ls = first;
     for _ in 0..LOOKBACK_LINES {
         if ls == 0 {
@@ -205,12 +257,12 @@ pub fn spans(t: &[u16], from: usize, to: usize) -> Vec<Span> {
         }
         ls = prev_line(t, ls);
     }
-    if t[ls..first].windows(2).any(|w| w == [ch(b'/'), ch(b'*')]) {
+    if opener(&t[ls..first]) {
         let mut scratch = Vec::new();
         while ls < first {
             let le = line_end(t, ls);
             if le - ls <= MAX_LINE {
-                block = lex_line(t, ls, le, block, &mut scratch, false);
+                state = lex(t, ls, le, state, &mut scratch, false);
             }
             ls = next_line(t, le);
         }
@@ -220,7 +272,7 @@ pub fn spans(t: &[u16], from: usize, to: usize) -> Vec<Span> {
     loop {
         let le = line_end(t, ls);
         if le - ls <= MAX_LINE {
-            block = lex_line(t, ls, le, block, &mut out, true);
+            state = lex(t, ls, le, state, &mut out, true);
         }
         if le >= t.len() {
             break;
@@ -234,6 +286,486 @@ pub fn spans(t: &[u16], from: usize, to: usize) -> Vec<Span> {
     out
 }
 
+// ------------------------------------------------------------ line family
+
+/// What is open at a line start in the line family.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Open {
+    None,
+    /// A quoted value that did not close on its line: a `.env` value in
+    /// quotes, or a TOML `"""` or `'''` string.
+    Quote { q: u16, triple: bool },
+    /// A `.properties` value whose line ends with a backslash.
+    Cont,
+}
+
+/// A character that can open a multi-line token in this type: the search
+/// above the view runs only when one is there.
+fn opens_lines(k: Kind, c: u16) -> bool {
+    match k {
+        Kind::Env => c == ch(b'"') || c == ch(b'\'') || c == ch(b'`'),
+        Kind::Toml => c == ch(b'"') || c == ch(b'\''),
+        Kind::Properties => c == ch(b'\\'),
+        Kind::Ini | Kind::Json => false,
+    }
+}
+
+struct Out<'a> {
+    v: &'a mut Vec<Span>,
+    emit: bool,
+}
+
+impl Out<'_> {
+    fn push(&mut self, s: usize, e: usize, role: u8) {
+        if self.emit && e > s {
+            self.v.push((s, e, role));
+        }
+    }
+}
+
+fn is_ws(c: u16) -> bool {
+    c == 32 || c == 9
+}
+
+fn skip_ws(t: &[u16], mut i: usize, le: usize) -> usize {
+    while i < le && is_ws(t[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of [s, e) without its trailing white space.
+fn trim_end(t: &[u16], s: usize, mut e: usize) -> usize {
+    while e > s && is_ws(t[e - 1]) {
+        e -= 1;
+    }
+    e
+}
+
+/// The end of a quoted text whose body starts at `from`: after its closing
+/// quote (or `q q q` when `triple`), and true; or the line end and false.
+fn quote_end(t: &[u16], from: usize, le: usize, q: u16, triple: bool, esc: bool) -> (usize, bool) {
+    let mut j = from;
+    while j < le {
+        if esc && t[j] == ch(b'\\') {
+            j += 2;
+            continue;
+        }
+        if t[j] == q {
+            if !triple {
+                return (j + 1, true);
+            }
+            if j + 2 < le && t[j + 1] == q && t[j + 2] == q {
+                // A closing """ may have one or two more quotes before it: """a"""".
+                let mut e = j + 3;
+                while e < le && e < j + 5 && t[e] == q {
+                    e += 1;
+                }
+                return (e, true);
+            }
+        }
+        j += 1;
+    }
+    (le, false)
+}
+
+/// The end of a `\${NAME}` or `$NAME` reference at `j` (a `$`), before `b`.
+fn var_end(t: &[u16], j: usize, b: usize) -> Option<usize> {
+    let n = *t.get(j + 1)?;
+    if j + 1 >= b {
+        return None;
+    }
+    if n == ch(b'{') {
+        let k = t[j + 2..b].iter().position(|&c| c == ch(b'}'))?;
+        return Some(j + 2 + k + 1);
+    }
+    if n < 128 && ((n as u8).is_ascii_alphabetic() || n == ch(b'_')) {
+        let mut k = j + 2;
+        while k < b && t[k] < 128 && ((t[k] as u8).is_ascii_alphanumeric() || t[k] == ch(b'_')) {
+            k += 1;
+        }
+        return Some(k);
+    }
+    None
+}
+
+/// A quoted text [a, b): the string color, with each `$` reference in the
+/// variable color when `vars`. An escaped `$` (a backslash before it) is text when `esc`.
+fn string_body(o: &mut Out, t: &[u16], a: usize, b: usize, vars: bool, esc: bool) {
+    let mut from = a;
+    let mut j = a;
+    while j < b {
+        if esc && t[j] == ch(b'\\') {
+            j += 2;
+            continue;
+        }
+        if vars && t[j] == ch(b'$') {
+            if let Some(e) = var_end(t, j, b) {
+                o.push(from, j, STRING);
+                o.push(j, e, VARIABLE);
+                from = e;
+                j = e;
+                continue;
+            }
+        }
+        j += 1;
+    }
+    o.push(from, b, STRING);
+}
+
+/// The word [s, e) is `w`, in any case.
+fn word_is(t: &[u16], s: usize, e: usize, w: &str) -> bool {
+    e - s == w.len() && w.bytes().zip(&t[s..e]).all(|(a, &b)| b < 128 && (b as u8).eq_ignore_ascii_case(&a))
+}
+
+/// [s, e) is a number: `42`, `-1.5`, `1_000`, `6e-3`, `0x1F`.
+fn is_number(t: &[u16], s: usize, e: usize) -> bool {
+    let mut i = s;
+    if i < e && (t[i] == ch(b'-') || t[i] == ch(b'+')) {
+        i += 1;
+    }
+    let digit = |c: u16| (ch(b'0')..=ch(b'9')).contains(&c);
+    if i + 1 < e && t[i] == ch(b'0') && (t[i + 1] | 32) == ch(b'x') {
+        return i + 2 < e && t[i + 2..e].iter().all(|&c| c < 128 && (c as u8).is_ascii_hexdigit());
+    }
+    let (mut digits, mut dot, mut exp) = (0, false, false);
+    while i < e {
+        let c = t[i];
+        let separator = c == ch(b'_') && digits > 0;
+        if digit(c) {
+            digits += 1;
+        } else if separator {
+            // 1_000
+        } else if c == ch(b'.') && !dot && !exp {
+            dot = true;
+        } else if (c | 32) == ch(b'e') && digits > 0 && !exp {
+            exp = true;
+            if i + 1 < e && (t[i + 1] == ch(b'+') || t[i + 1] == ch(b'-')) {
+                i += 1;
+            }
+            if !(i + 1 < e && digit(t[i + 1])) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    digits > 0
+}
+
+/// One line [ls, le) of a line-family file. `open`: what is open at its
+/// start. Returns what is open at the next line. Pushes spans only when `emit`.
+fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<Span>, emit: bool) -> Open {
+    let mut o = Out { v: out, emit };
+    match open {
+        Open::Cont => {
+            // A continued .properties value: plain.
+            return if ends_with_odd_backslash(t, ls, le) { Open::Cont } else { Open::None };
+        }
+        Open::Quote { q, triple } => {
+            let esc = q == ch(b'"');
+            let (end, closed) = quote_end(t, ls, le, q, triple, esc);
+            string_body(&mut o, t, ls, end, k == Kind::Env && esc, esc);
+            if !closed {
+                return open;
+            }
+            return match k {
+                Kind::Toml => toml_value(&mut o, t, end, le),
+                _ => {
+                    after_quote(&mut o, t, end, le, b"#");
+                    Open::None
+                }
+            };
+        }
+        Open::None => {}
+    }
+    let s = skip_ws(t, ls, le);
+    if s >= le {
+        return Open::None;
+    }
+    let c = t[s];
+    let comment = match k {
+        Kind::Env | Kind::Toml => c == ch(b'#'),
+        Kind::Ini => c == ch(b'#') || c == ch(b';'),
+        Kind::Properties => c == ch(b'#') || c == ch(b'!'),
+        Kind::Json => false,
+    };
+    if comment {
+        o.push(s, le, COMMENT);
+        return Open::None;
+    }
+    match k {
+        Kind::Env => env_line(&mut o, t, s, le),
+        Kind::Ini => {
+            ini_line(&mut o, t, s, le);
+            Open::None
+        }
+        Kind::Toml => {
+            if c == ch(b'[') {
+                if let Some(e) = toml_header(t, s, le) {
+                    o.push(s, e, ENTITY);
+                    after_quote(&mut o, t, e, le, b"#");
+                    return Open::None;
+                }
+            }
+            toml_line(&mut o, t, s, le)
+        }
+        Kind::Properties => properties_line(&mut o, t, s, le),
+        Kind::Json => Open::None,
+    }
+}
+
+/// After a closed quote or a section header: white space, then a comment
+/// that starts with one of `marks`, or plain text.
+fn after_quote(o: &mut Out, t: &[u16], e: usize, le: usize, marks: &[u8]) {
+    let r = skip_ws(t, e, le);
+    if r < le && marks.iter().any(|&m| t[r] == ch(m)) {
+        o.push(r, le, COMMENT);
+    }
+}
+
+fn ends_with_odd_backslash(t: &[u16], ls: usize, le: usize) -> bool {
+    t[ls..le].iter().rev().take_while(|&&c| c == ch(b'\\')).count() % 2 == 1
+}
+
+/// `[export] KEY=value`. A line with no `=` after its name stays plain.
+fn env_line(o: &mut Out, t: &[u16], s: usize, le: usize) -> Open {
+    let is_key = |c: u16| c < 128 && ((c as u8).is_ascii_alphanumeric() || matches!(c as u8, b'_' | b'.' | b'-'));
+    let mut p = s;
+    let mut export = None;
+    if p + 6 < le && word_is(t, p, p + 6, "export") && is_ws(t[p + 6]) {
+        export = Some(p);
+        p = skip_ws(t, p + 6, le);
+    }
+    let ks = p;
+    while p < le && is_key(t[p]) {
+        p += 1;
+    }
+    let ke = p;
+    let eq = skip_ws(t, p, le);
+    if ke == ks || eq >= le || t[eq] != ch(b'=') {
+        return Open::None;
+    }
+    if let Some(x) = export {
+        o.push(x, x + 6, KEYWORD);
+    }
+    o.push(ks, ke, KEY);
+    let v = skip_ws(t, eq + 1, le);
+    if v < le && (t[v] == ch(b'"') || t[v] == ch(b'\'') || t[v] == ch(b'`')) {
+        let q = t[v];
+        let esc = q == ch(b'"');
+        let (end, closed) = quote_end(t, v + 1, le, q, false, esc);
+        string_body(o, t, v, end, esc, esc);
+        if !closed {
+            return Open::Quote { q, triple: false };
+        }
+        after_quote(o, t, end, le, b"#");
+        return Open::None;
+    }
+    // Unquoted: plain, with $ references; a # after white space starts a comment.
+    let mut i = v;
+    while i < le {
+        if t[i] == ch(b'#') && is_ws(t[i - 1]) {
+            o.push(i, le, COMMENT);
+            break;
+        }
+        if t[i] == ch(b'$') {
+            if let Some(e) = var_end(t, i, le) {
+                o.push(i, e, VARIABLE);
+                i = e;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Open::None
+}
+
+/// `[section]`, or `key = value` / `key: value` (the first `=`, else
+/// the first `:`). A line with neither stays plain.
+fn ini_line(o: &mut Out, t: &[u16], s: usize, le: usize) {
+    if t[s] == ch(b'[') {
+        let e = t[s..le].iter().position(|&c| c == ch(b']')).map_or_else(|| trim_end(t, s, le), |k| s + k + 1);
+        o.push(s, e, ENTITY);
+        after_quote(o, t, e, le, b";#");
+        return;
+    }
+    let line = &t[s..le];
+    let Some(sep) = line.iter().position(|&c| c == ch(b'=')).or_else(|| line.iter().position(|&c| c == ch(b':'))).map(|k| s + k) else {
+        return;
+    };
+    let ke = trim_end(t, s, sep);
+    if ke == s {
+        return;
+    }
+    o.push(s, ke, KEY);
+    let v = skip_ws(t, sep + 1, le);
+    if v < le && (t[v] == ch(b'"') || t[v] == ch(b'\'')) {
+        // INI has no escapes: "C:\dir\" ends at its last quote.
+        let (end, _) = quote_end(t, v + 1, le, t[v], false, false);
+        o.push(v, end, STRING);
+        after_quote(o, t, end, le, b";#");
+        return;
+    }
+    // An inline comment: `;` after white space, or `#` after white space
+    // that follows the value (`color = #fff` is a value).
+    let mut c = le;
+    for i in v..le {
+        if is_ws(t[i - 1]) && (t[i] == ch(b';') || (t[i] == ch(b'#') && i > v)) {
+            c = i;
+            break;
+        }
+    }
+    let ve = trim_end(t, v, c);
+    if is_number(t, v, ve) || ["true", "false", "yes", "no", "on", "off"].iter().any(|w| word_is(t, v, ve, w)) {
+        o.push(v, ve, CONSTANT);
+    }
+    o.push(c, le, COMMENT);
+}
+
+/// The end of a TOML `[table]` or `[[array]]` header at `s`, or None
+/// when the line is a value (a row of a multi-line array: `[1, 2],`).
+fn toml_header(t: &[u16], s: usize, le: usize) -> Option<usize> {
+    let dbl = s + 1 < le && t[s + 1] == ch(b'[');
+    let mut j = s + 1 + usize::from(dbl);
+    while j < le {
+        let c = t[j];
+        if c == ch(b'"') || c == ch(b'\'') {
+            let (e, closed) = quote_end(t, j + 1, le, c, false, c == ch(b'"'));
+            if !closed {
+                return None;
+            }
+            j = e;
+            continue;
+        }
+        if c == ch(b']') {
+            break;
+        }
+        if matches!(c, 0x5B | 0x7B | 0x2C | 0x3D | 0x23) {
+            // [ { , = #
+            return None;
+        }
+        j += 1;
+    }
+    if j >= le || j == s + 1 + usize::from(dbl) {
+        return None;
+    }
+    let mut e = j + 1;
+    if dbl {
+        if e < le && t[e] == ch(b']') {
+            e += 1;
+        } else {
+            return None;
+        }
+    }
+    let r = skip_ws(t, e, le);
+    (r >= le || t[r] == ch(b'#')).then_some(e)
+}
+
+/// `key = value` with a bare, quoted or dotted key; a line with no key is
+/// a value (a row of a multi-line array).
+fn toml_line(o: &mut Out, t: &[u16], s: usize, le: usize) -> Open {
+    let mut j = s;
+    let mut eq = None;
+    while j < le {
+        let c = t[j];
+        if c == ch(b'"') || c == ch(b'\'') {
+            let (e, closed) = quote_end(t, j + 1, le, c, false, c == ch(b'"'));
+            if !closed {
+                break;
+            }
+            j = e;
+            continue;
+        }
+        if c == ch(b'=') {
+            eq = Some(j);
+            break;
+        }
+        if !(c < 128 && ((c as u8).is_ascii_alphanumeric() || matches!(c as u8, b'_' | b'-' | b'.' | b' ' | b'\t'))) {
+            break;
+        }
+        j += 1;
+    }
+    match eq {
+        Some(eq) if trim_end(t, s, eq) > s => {
+            o.push(s, trim_end(t, s, eq), KEY);
+            toml_value(o, t, eq + 1, le)
+        }
+        _ => toml_value(o, t, s, le),
+    }
+}
+
+/// TOML values from `i` to the line end: strings, numbers, dates, `true`,
+/// `false`, keys of inline tables, a `#` comment.
+fn toml_value(o: &mut Out, t: &[u16], mut i: usize, le: usize) -> Open {
+    let bare = |c: u16| c < 128 && ((c as u8).is_ascii_alphanumeric() || c == ch(b'_') || c == ch(b'-'));
+    // A key of an inline table: `{ a = 1 }`, `{ a.b = 1 }`.
+    let keyed = |e: usize| {
+        let r = skip_ws(t, e, le);
+        r < le && (t[r] == ch(b'=') || t[r] == ch(b'.'))
+    };
+    while i < le {
+        let c = t[i];
+        if c == ch(b'#') {
+            o.push(i, le, COMMENT);
+            return Open::None;
+        }
+        if c == ch(b'"') || c == ch(b'\'') {
+            let triple = i + 2 < le && t[i + 1] == c && t[i + 2] == c;
+            let esc = c == ch(b'"');
+            let (end, closed) = quote_end(t, i + if triple { 3 } else { 1 }, le, c, triple, esc);
+            o.push(i, end, if closed && !triple && keyed(end) { KEY } else { STRING });
+            if !closed {
+                return if triple { Open::Quote { q: c, triple: true } } else { Open::None };
+            }
+            i = end;
+            continue;
+        }
+        let digit = |c: u16| (ch(b'0')..=ch(b'9')).contains(&c);
+        let signed = (c == ch(b'+') || c == ch(b'-')) && t.get(i + 1).is_some_and(|&n| i + 1 < le && (digit(n) || n == ch(b'i') || n == ch(b'n')));
+        if digit(c) || signed {
+            let mut j = i + 1;
+            while j < le && (bare(t[j]) || t[j] == ch(b'.') || t[j] == ch(b':') || t[j] == ch(b'+')) {
+                j += 1;
+            }
+            o.push(i, j, CONSTANT);
+            i = j;
+            continue;
+        }
+        if bare(c) {
+            let mut j = i;
+            while j < le && bare(t[j]) {
+                j += 1;
+            }
+            if ["true", "false", "inf", "nan"].iter().any(|w| word_is(t, i, j, w)) {
+                o.push(i, j, CONSTANT);
+            } else if keyed(j) {
+                o.push(i, j, KEY);
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    Open::None
+}
+
+/// `key=value`, `key: value` or `key value`: the key up to the first
+/// unescaped `=`, `:` or white space. The value is plain.
+fn properties_line(o: &mut Out, t: &[u16], s: usize, le: usize) -> Open {
+    let mut j = s;
+    while j < le && !(t[j] == ch(b'=') || t[j] == ch(b':') || is_ws(t[j])) {
+        j += if t[j] == ch(b'\\') { 2 } else { 1 };
+    }
+    o.push(s, j.min(le), KEY);
+    if ends_with_odd_backslash(t, s, le) {
+        Open::Cont
+    } else {
+        Open::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,9 +777,9 @@ mod tests {
     /// The role of the first span that starts at `needle`, with its text.
     fn role(src: &str, needle: &str) -> Option<(u8, String)> {
         let t = w(src);
-        let at = src.find(needle).expect("needle") ;
+        let at = src.find(needle).expect("needle");
         let at = src[..at].encode_utf16().count();
-        spans(&t, 0, t.len()).into_iter().find(|s| s.0 == at).map(|(s, e, r)| (r, String::from_utf16_lossy(&t[s..e])))
+        spans(Kind::Json, &t, 0, t.len()).into_iter().find(|s| s.0 == at).map(|(s, e, r)| (r, String::from_utf16_lossy(&t[s..e])))
     }
 
     #[test]
@@ -271,7 +803,7 @@ mod tests {
     #[test]
     fn punctuation_and_white_space_stay_plain() {
         let t = w(r#"{ "a" : [1, 2] }"#);
-        let covered: usize = spans(&t, 0, t.len()).iter().map(|s| s.1 - s.0).sum();
+        let covered: usize = spans(Kind::Json, &t, 0, t.len()).iter().map(|s| s.1 - s.0).sum();
         assert_eq!(covered, 3 + 1 + 1); // "a", 1, 2
     }
 
@@ -322,10 +854,10 @@ mod tests {
         src.push_str("*/\n\"after\": 2\n");
         let t = w(&src);
         let last_inside = src.rfind("\"inside\"").unwrap();
-        let s = spans(&t, last_inside, last_inside + 5);
+        let s = spans(Kind::Json, &t, last_inside, last_inside + 5);
         assert_eq!(s.first().map(|s| s.2), Some(COMMENT));
         let after = src.find("\"after\"").unwrap();
-        assert_eq!(spans(&t, after, after + 1).first().map(|s| s.2), Some(KEY));
+        assert_eq!(spans(Kind::Json, &t, after, after + 1).first().map(|s| s.2), Some(KEY));
     }
 
     #[test]
@@ -356,7 +888,7 @@ mod tests {
         let src = "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n";
         let t = w(src);
         let b = src.find("{\"b\"").unwrap();
-        let s = spans(&t, b, b + 8);
+        let s = spans(Kind::Json, &t, b, b + 8);
         assert_eq!(s.len(), 2);
         assert!(s.iter().all(|s| s.0 >= b && s.1 <= b + 8));
     }
@@ -371,7 +903,7 @@ mod tests {
         let t = w(&src);
         let long_start = src.find("\n{").unwrap() + 1;
         let long_end = src.rfind('\n').unwrap();
-        let s = spans(&t, 0, t.len());
+        let s = spans(Kind::Json, &t, 0, t.len());
         assert!(s.iter().all(|s| s.1 <= long_start || s.0 >= long_end), "no span inside the long line");
         assert_eq!(role(&src, "\"after\"").map(|r| r.0), Some(KEY));
         assert_eq!(role(&src, "\"short\"").map(|r| r.0), Some(KEY));
@@ -384,6 +916,250 @@ mod tests {
         assert_eq!(role(src, "Infinity").map(|r| r.0), Some(CONSTANT));
         assert_eq!(role(src, "0x1F"), Some((CONSTANT, "0x1F".into())));
         assert_eq!(role(src, ".5"), Some((CONSTANT, ".5".into())));
+    }
+
+    /// The text of each span, with its role.
+    fn all(k: Kind, src: &str) -> Vec<(u8, String)> {
+        let t = w(src);
+        spans(k, &t, 0, t.len()).into_iter().map(|(s, e, r)| (r, String::from_utf16_lossy(&t[s..e]))).collect()
+    }
+
+    fn r(role: u8, s: &str) -> (u8, String) {
+        (role, s.to_string())
+    }
+
+    #[test]
+    fn env_keys_values_comments_export_and_references() {
+        let src = "export API_KEY=\"abc\" # note\nPORT=8080\n# full comment\nEMPTY=\nURL=http://x/${HOST}:$PORT/a#b";
+        assert_eq!(
+            all(Kind::Env, src),
+            vec![
+                r(KEYWORD, "export"),
+                r(KEY, "API_KEY"),
+                r(STRING, "\"abc\""),
+                r(COMMENT, "# note"),
+                r(KEY, "PORT"),
+                r(COMMENT, "# full comment"),
+                r(KEY, "EMPTY"),
+                r(KEY, "URL"),
+                r(VARIABLE, "${HOST}"),
+                r(VARIABLE, "$PORT"),
+            ]
+        );
+    }
+
+    #[test]
+    fn env_a_hash_inside_quotes_is_text_and_after_a_space_is_a_comment() {
+        assert_eq!(all(Kind::Env, "PASS=\"a # b\" # c"), vec![r(KEY, "PASS"), r(STRING, "\"a # b\""), r(COMMENT, "# c")]);
+        assert_eq!(all(Kind::Env, "PASS='a#b'#c"), vec![r(KEY, "PASS"), r(STRING, "'a#b'"), r(COMMENT, "#c")]);
+        assert_eq!(all(Kind::Env, "COLOR=#fff"), vec![r(KEY, "COLOR")]);
+        assert_eq!(all(Kind::Env, "COLOR= #fff"), vec![r(KEY, "COLOR"), r(COMMENT, "#fff")]);
+    }
+
+    #[test]
+    fn env_an_equals_sign_inside_a_value_is_text() {
+        assert_eq!(all(Kind::Env, "DSN=postgres://u:p@h/db?sslmode=require&a=b"), vec![r(KEY, "DSN")]);
+        assert_eq!(all(Kind::Env, "B64=\"YWJj==\""), vec![r(KEY, "B64"), r(STRING, "\"YWJj==\"")]);
+    }
+
+    #[test]
+    fn env_export_with_an_empty_value_and_lines_with_no_equals_sign() {
+        assert_eq!(all(Kind::Env, "export KEY="), vec![r(KEYWORD, "export"), r(KEY, "KEY")]);
+        assert_eq!(all(Kind::Env, "export KEY"), vec![]);
+        assert_eq!(all(Kind::Env, "just some words"), vec![]);
+        assert_eq!(all(Kind::Env, "=value"), vec![]);
+        assert_eq!(all(Kind::Env, "export=1"), vec![r(KEY, "export")]);
+        assert_eq!(all(Kind::Env, "  KEY = value"), vec![r(KEY, "KEY")]);
+        assert_eq!(all(Kind::Env, "A=\"\"\nB=''"), vec![r(KEY, "A"), r(STRING, "\"\""), r(KEY, "B"), r(STRING, "''")]);
+    }
+
+    #[test]
+    fn env_single_quotes_and_escapes_keep_references_as_text() {
+        assert_eq!(all(Kind::Env, "A='$HOME ${X}'"), vec![r(KEY, "A"), r(STRING, "'$HOME ${X}'")]);
+        assert_eq!(all(Kind::Env, r#"A="x\"y\$Z $W""#), vec![r(KEY, "A"), r(STRING, r#""x\"y\$Z "#), r(VARIABLE, "$W"), r(STRING, "\"")]);
+        assert_eq!(all(Kind::Env, "A=\"${OPEN\""), vec![r(KEY, "A"), r(STRING, "\"${OPEN\"")]);
+        assert_eq!(all(Kind::Env, "A=$1 $"), vec![r(KEY, "A")]);
+    }
+
+    #[test]
+    fn env_crlf_lines() {
+        assert_eq!(all(Kind::Env, "A=1\r\nB=\"x\"\r\n# c\r\nC=2"), vec![r(KEY, "A"), r(KEY, "B"), r(STRING, "\"x\""), r(COMMENT, "# c"), r(KEY, "C")]);
+    }
+
+    #[test]
+    fn env_a_quoted_value_may_span_lines() {
+        let src = "KEY=\"line1\nline2 $V\nend\" # c\nNEXT=1";
+        assert_eq!(
+            all(Kind::Env, src),
+            vec![r(KEY, "KEY"), r(STRING, "\"line1"), r(STRING, "line2 "), r(VARIABLE, "$V"), r(STRING, "end\""), r(COMMENT, "# c"), r(KEY, "NEXT")]
+        );
+        // A view that starts inside the value finds it.
+        let t = w(src);
+        let at = src.find("line2").unwrap();
+        assert_eq!(spans(Kind::Env, &t, at, at + 1).first().map(|s| s.2), Some(STRING));
+    }
+
+    #[test]
+    fn ini_sections_keys_values_and_comments() {
+        let src = "; top\r\n[server]\r\nhost = example.com\r\nport=8080\r\nenabled = true\r\nFlag: yes\r\n# off = 1\r\nname = \"a ; b\" ; c\r\n[remote \"origin\"] ; r";
+        assert_eq!(
+            all(Kind::Ini, src),
+            vec![
+                r(COMMENT, "; top"),
+                r(ENTITY, "[server]"),
+                r(KEY, "host"),
+                r(KEY, "port"),
+                r(CONSTANT, "8080"),
+                r(KEY, "enabled"),
+                r(CONSTANT, "true"),
+                r(KEY, "Flag"),
+                r(CONSTANT, "yes"),
+                r(COMMENT, "# off = 1"),
+                r(KEY, "name"),
+                r(STRING, "\"a ; b\""),
+                r(COMMENT, "; c"),
+                r(ENTITY, "[remote \"origin\"]"),
+                r(COMMENT, "; r"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ini_hard_cases() {
+        // A hash right after the separator is a value; after the value, a comment.
+        assert_eq!(all(Kind::Ini, "color = #fff"), vec![r(KEY, "color")]);
+        assert_eq!(all(Kind::Ini, "color = red # warm"), vec![r(KEY, "color"), r(COMMENT, "# warm")]);
+        assert_eq!(all(Kind::Ini, "a=b#c"), vec![r(KEY, "a")]);
+        // The first = wins over a : (URLs, .npmrc keys).
+        assert_eq!(all(Kind::Ini, "url = http://h:80/?a=b"), vec![r(KEY, "url")]);
+        assert_eq!(all(Kind::Ini, "//registry.npmjs.org/:_authToken=x"), vec![r(KEY, "//registry.npmjs.org/:_authToken")]);
+        assert_eq!(all(Kind::Ini, "just some text"), vec![]);
+        assert_eq!(all(Kind::Ini, "= value"), vec![]);
+        assert_eq!(all(Kind::Ini, "empty ="), vec![r(KEY, "empty")]);
+        // No escapes in INI: a Windows path keeps its closing quote.
+        assert_eq!(all(Kind::Ini, r#"path = "C:\dir\" ; c"#), vec![r(KEY, "path"), r(STRING, r#""C:\dir\""#), r(COMMENT, "; c")]);
+        assert_eq!(all(Kind::Ini, "n = -1.5\nh = 0x1F\nv = 1.2.3\nr = 1e5"), vec![r(KEY, "n"), r(CONSTANT, "-1.5"), r(KEY, "h"), r(CONSTANT, "0x1F"), r(KEY, "v"), r(KEY, "r"), r(CONSTANT, "1e5")]);
+        assert_eq!(all(Kind::Ini, "[open"), vec![r(ENTITY, "[open")]);
+    }
+
+    #[test]
+    fn toml_tables_keys_and_values() {
+        let src = "# c\n[package]\nname = \"x\" # n\nversion = 1.5\ndate = 1979-05-27T07:32:00Z\nok = true\na.b = -inf\n\"quoted key\" = 'C:\\p'\n[[bin]]\np = { x = 1, \"y\" = \"s\" }";
+        assert_eq!(
+            all(Kind::Toml, src),
+            vec![
+                r(COMMENT, "# c"),
+                r(ENTITY, "[package]"),
+                r(KEY, "name"),
+                r(STRING, "\"x\""),
+                r(COMMENT, "# n"),
+                r(KEY, "version"),
+                r(CONSTANT, "1.5"),
+                r(KEY, "date"),
+                r(CONSTANT, "1979-05-27T07:32:00Z"),
+                r(KEY, "ok"),
+                r(CONSTANT, "true"),
+                r(KEY, "a.b"),
+                r(CONSTANT, "-inf"),
+                r(KEY, "\"quoted key\""),
+                r(STRING, "'C:\\p'"),
+                r(ENTITY, "[[bin]]"),
+                r(KEY, "p"),
+                r(KEY, "x"),
+                r(CONSTANT, "1"),
+                r(KEY, "\"y\""),
+                r(STRING, "\"s\""),
+            ]
+        );
+    }
+
+    #[test]
+    fn toml_multi_line_strings_and_arrays() {
+        let src = "s = \"\"\"\none # not a comment\ntwo\"\"\" # c\nlist = [\n  [1, 2],\n  \"a=b\", # c\n]\nk = 'a # b'";
+        assert_eq!(
+            all(Kind::Toml, src),
+            vec![
+                r(KEY, "s"),
+                r(STRING, "\"\"\""),
+                r(STRING, "one # not a comment"),
+                r(STRING, "two\"\"\""),
+                r(COMMENT, "# c"),
+                r(KEY, "list"),
+                r(CONSTANT, "1"),
+                r(CONSTANT, "2"),
+                r(STRING, "\"a=b\""),
+                r(COMMENT, "# c"),
+                r(KEY, "k"),
+                r(STRING, "'a # b'"),
+            ]
+        );
+        let t = w(src);
+        let at = src.find("one").unwrap();
+        assert_eq!(spans(Kind::Toml, &t, at, at + 1), vec![(at, at + "one # not a comment".len(), STRING)]);
+    }
+
+    #[test]
+    fn properties_keys_comments_and_continued_lines() {
+        let src = "# c\r\n! c\r\nkey=value\r\nk2: v\r\nk3 v w\r\na\\=b=c\r\nlong = one \\\r\n  two=three\r\nx=1\\\\\r\ny=2";
+        assert_eq!(
+            all(Kind::Properties, src),
+            vec![r(COMMENT, "# c"), r(COMMENT, "! c"), r(KEY, "key"), r(KEY, "k2"), r(KEY, "k3"), r(KEY, "a\\=b"), r(KEY, "long"), r(KEY, "x"), r(KEY, "y")]
+        );
+    }
+
+    #[test]
+    fn the_line_family_goes_by_file_name() {
+        let cases = [
+            (".env", Kind::Env),
+            (r"C:\app\.env.local", Kind::Env),
+            (".ENV.production", Kind::Env),
+            ("prod.env", Kind::Env),
+            ("a.ini", Kind::Ini),
+            ("desktop.ini", Kind::Ini),
+            ("setup.cfg", Kind::Ini),
+            ("nginx.conf", Kind::Ini),
+            ("driver.inf", Kind::Ini),
+            (r"C:\r\.editorconfig", Kind::Ini),
+            (".gitconfig", Kind::Ini),
+            (".npmrc", Kind::Ini),
+            ("Cargo.toml", Kind::Toml),
+            ("Cargo.lock", Kind::Toml),
+            ("app.properties", Kind::Properties),
+            (".env.json", Kind::Json),
+            ("a.json", Kind::Json),
+        ];
+        for (p, k) in cases {
+            assert_eq!(kind(p), Some(k), "{p}");
+        }
+        for p in ["a.txt", "env", "x.envy", "my.env.txt", "a.reg", "Makefile", "", ".envrc"] {
+            assert_eq!(kind(p), None, "{p}");
+        }
+    }
+
+    /// Non-ASCII text next to each character the line lexers look for, in
+    /// many orders: no panic, and the spans stay in order and in the text.
+    #[test]
+    fn line_lexers_survive_hostile_text() {
+        let parts = ["\"", "'", "`", "\\", "$", "{", "}", "=", ":", "#", ";", "!", "[", "]", "é", "😀", " ", "\n", "\r", "x", "1", "export ", "\"\"\"", "-"];
+        let mut seed: u32 = 12345;
+        for _ in 0..3000 {
+            let mut s = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                s.push_str(parts[(seed >> 16) as usize % parts.len()]);
+            }
+            let t = w(&s);
+            for k in [Kind::Env, Kind::Ini, Kind::Toml, Kind::Properties] {
+                for from in 0..=t.len() {
+                    let sp = spans(k, &t, from, t.len());
+                    let mut last = 0;
+                    for &(a, b, _) in &sp {
+                        assert!(a < b && b <= t.len() && a >= last, "{k:?} {s:?} {sp:?}");
+                        last = b;
+                    }
+                }
+            }
+        }
     }
 
     #[test]

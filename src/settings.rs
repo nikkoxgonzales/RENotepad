@@ -47,7 +47,7 @@ pub struct Settings {
     pub check_updates: bool,
     /// Format a minified `.json` file when it opens.
     pub format_json: bool,
-    /// Color the JSON family in the editor (View › Syntax colors).
+    /// Color config files (JSON, .env, INI, TOML, .properties) in the editor (View › Syntax colors).
     pub syntax: bool,
     pub match_case: bool,
     pub wrap_around: bool,

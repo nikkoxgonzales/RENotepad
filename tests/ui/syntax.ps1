@@ -1,6 +1,8 @@
 # Syntax colors in the real exe: a .json and a .jsonl tab show the JSON colors
-# (keys, strings, numbers) in dark and light mode; a .txt tab with the same text,
-# and a .json tab with View > Syntax colors off, show none. Typing, a click, a
+# (keys, strings, numbers) in dark and light mode; .env, .ini, .toml and
+# .properties tabs show their colors (keys, sections, export, ${VAR});
+# a .txt tab with the same text, and a .json tab with View > Syntax colors off,
+# show none. Typing, a click, a
 # selection and a zoom leave the same pixels as a full repaint, and typing past
 # the right edge scrolls to the caret (the editor types with redraw off).
 # The window is a ghost: 1/255 opaque, click-through, never activated.
@@ -121,6 +123,7 @@ public static class Flash {
 }
 '@
 $DARK_KEY = 0x7EE787; $DARK_STRING = 0xA5D6FF; $DARK_NUMBER = 0x79C0FF; $LIGHT_KEY = 0x116329
+$DARK_COMMENT = 0x9198A1; $DARK_KEYWORD = 0xFF7B72; $DARK_ENTITY = 0xD2A8FF; $DARK_VARIABLE = 0xFFA657; $LIGHT_ENTITY = 0x6639BA
 $ZOOM_IN = 40; $ZOOM_RESET = 42; $DARK = 44; $SYNTAX = 59; $WRAP = 32
 Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 
@@ -254,6 +257,58 @@ try {
   Check 'View > Syntax colors off: no key color' (Count $DARK_KEY) 0
   Cmd $main $SYNTAX
   Check 'View > Syntax colors on again: the key color shows' ((Count $DARK_KEY) -ge 20) $true
+  Quit
+
+  # The line family: .env, INI, TOML, .properties.
+  $Env_ = (0..6 | ForEach-Object { "# service $_`r`nexport API_KEY_$_=`"secret-`${HOST}-$_`" # note`r`nDATABASE_URL_$_=postgres://u:p@`${DB_HOST}:5432/db?a=b`r`nEMPTY_$_=" }) -join "`r`n"
+  Launch '.env.local' $Env_
+  Check 'a .env tab shows the key color' ((Count $DARK_KEY 'syntax-env.png') -ge 20) $true
+  Check 'a .env tab shows the string color' ((Count $DARK_STRING) -ge 20) $true
+  Check 'a .env tab shows export in the keyword color' ((Count $DARK_KEYWORD) -ge 20) $true
+  Check 'a .env tab shows ${VAR} in the variable color' ((Count $DARK_VARIABLE) -ge 20) $true
+  Check 'a .env tab shows the comment color' ((Count $DARK_COMMENT) -ge 20) $true
+  Same 'a .env tab: the first paint equals a full repaint'
+  $at = $Env_.IndexOf('secret') + 2
+  Send 0xB1 $at $at
+  foreach ($c in '${X}'.ToCharArray()) { Send 0x102 ([int]$c) 1 }
+  Same 'a .env tab: typed characters paint as a full repaint does'
+  Cmd $main $DARK
+  # Not the orange variable colors: in light mode, ClearType's edges of plain
+  # black text hit #953800 exactly and come near #FFA657.
+  Check 'a .env tab in light mode shows the light key color' ((Count $LIGHT_KEY) -ge 20) $true
+  Inset 'a .env tab: the text inset shows the editor background (light)' 0xFFFFFF
+  Cmd $main $DARK
+  Quit
+
+  $Ini = (0..6 | ForEach-Object { "; section $_`r`n[server_$_]`r`nhost = example.com`r`nport = 8080`r`nenabled = true`r`nname = `"main server`" ; c" }) -join "`r`n"
+  Launch 'app.ini' $Ini
+  Check 'an .ini tab shows the key color' ((Count $DARK_KEY 'syntax-ini.png') -ge 20) $true
+  Check 'an .ini tab shows [section] in the entity color' ((Count $DARK_ENTITY) -ge 20) $true
+  Check 'an .ini tab shows numbers and true in the constant color' ((Count $DARK_NUMBER) -ge 20) $true
+  Check 'an .ini tab shows the string color' ((Count $DARK_STRING) -ge 20) $true
+  Same 'an .ini tab: the first paint equals a full repaint'
+  Inset 'an .ini tab: the text inset shows the editor background (dark)' 0x272727
+  Cmd $main $DARK
+  Check 'an .ini tab in light mode shows the light entity color' ((Count $LIGHT_ENTITY) -ge 20) $true
+  Cmd $main $DARK
+  Cmd $main $SYNTAX
+  Check 'an .ini tab with View > Syntax colors off shows no entity color' (Count $DARK_ENTITY) 0
+  Cmd $main $SYNTAX
+  Quit
+
+  Launch 'Cargo.toml' "[package]`r`nname = `"renotepad`"`r`nversion = `"0.11.0`"`r`n`r`n[dependencies]`r`npulldown-cmark = { version = `"0.13`", default-features = false }`r`n"
+  Check 'a .toml tab shows [table] in the entity color' ((Count $DARK_ENTITY) -ge 20) $true
+  Check 'a .toml tab shows the key color' ((Count $DARK_KEY) -ge 20) $true
+  Quit
+
+  Launch 'app.properties' "# comment`r`napp.name=RENotepad`r`napp.title: Editor`r`nlong.value = one \`r`n    two`r`n"
+  Check 'a .properties tab shows the key color' ((Count $DARK_KEY) -ge 20) $true
+  Check 'a .properties tab shows the comment color' ((Count $DARK_COMMENT) -ge 20) $true
+  Quit
+
+  Launch 'env.txt' $Env_
+  Check 'a .txt tab with .env text shows no key color' (Count $DARK_KEY) 0
+  Check 'a .txt tab with .env text shows no variable color' (Count $DARK_VARIABLE) 0
   Quit
 
   New-Item $TestKey -Force | Out-Null
