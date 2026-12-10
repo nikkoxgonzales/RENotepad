@@ -2,6 +2,14 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- Unreleased:
+  - Syntax colors for JSON. Keys, strings, numbers, `true` / `false` / `null`
+    and comments show in GitHub's dark or light colors, in `.json`, `.jsonc`,
+    `.json5`, `.jsonl`, `.ndjson`, `.geojson`, `.har`, `.webmanifest` and
+    `.babelrc`-style files. Only the lines on the screen are colored, so a big
+    file stays fast. Typing never shows a plain character for a moment. On by
+    default; turn it off with *View › Syntax colors*. Other files, high
+    contrast and printing stay plain.
 - 2026-12-10 — 0.10.0:
   - The folder pane follows the file you open. When the tree shows a folder
     that the app picked from an open file, opening a file in another folder

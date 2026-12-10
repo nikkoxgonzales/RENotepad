@@ -60,7 +60,13 @@ It's the classic Notepad, minus the extras.
   The tab is not marked as changed, and a save writes the formatted text.
   Turn it off with *gear › Format minified JSON files on open*. `.jsonl` files
   open as they are, one record on each line.
-- **View:** Zoom, Status bar, Word wrap, Folder pane, Markdown preview.
+- **Syntax colors:** JSON files show keys, strings, numbers and `true` /
+  `false` / `null`, and `//` and `/* */` comments, in GitHub's dark or light colors.
+  The files: `.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`, `.geojson`,
+  `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`, `.jshintrc`, `.swcrc`. Only
+  the lines on the screen are colored, so a 20 MB `.jsonl` scrolls as fast as a
+  small file. Turn it off with *View › Syntax colors*. Other files stay plain.
+- **View:** Zoom, Status bar, Word wrap, Syntax colors, Folder pane, Markdown preview.
 - **Status bar:** line and column, the character count ("5 of 120
   characters" while text is selected), then zoom, line endings and encoding.
 - **Encodings:** ANSI, UTF-8, UTF-8 with BOM, UTF-16 LE/BE, detected the way
@@ -297,6 +303,10 @@ preview's 2.3 MB of formatted text.
 - **Markdown preview:** images show as a placeholder, quotes have no side bar,
   code blocks are shaded behind the text only, and a very wide table runs past
   the window's right edge. Find works on the text, not on the preview.
+- **Syntax colors:** selected text, a line longer than 65,535 characters, a
+  line with tabs longer than 4,096 characters, and characters from U+0300 up
+  (combining marks, Greek, Cyrillic, CJK, emoji) show in the plain color. Windows high contrast
+  keeps the editor plain, and printing is plain, as Notepad prints.
 - **Folder pane:** a folder shows its first 2,000 items. Junctions and links
   to folders show but don't open in place (right-click › *Set as root* opens
   one). Folders aren't added to the jump list.
@@ -326,6 +336,7 @@ ever taking your keyboard or covering your screen. See
 ```sh
 pwsh tests/ui/smoke.ps1      # find/replace/go to, dialogs, layout, tabs, settings
 pwsh tests/ui/menus.ps1      # menu bar keyboard navigation
+pwsh tests/ui/syntax.ps1     # JSON syntax colors (reads the editor's pixels)
 pwsh tests/ui/preview.ps1    # Markdown preview
 pwsh tests/ui/folderpane.ps1 # folder pane (shows a normal window: the rename needs focus)
 pwsh tests/ui/recent.ps1     # File > Recent files (on made-up jump lists only)
@@ -358,6 +369,7 @@ count goes up.
   unit-tested; the read-only RichEdit that shows it).
 - `src/explorer.rs`: the folder pane (tree, folder listing and watcher
   threads, file actions).
+- `src/syntax.rs`: the JSON lexer for the syntax colors, unit-tested.
 - `src/encoding.rs`, `src/text.rs`: the pure rules, unit-tested.
 - `src/theme.rs`: dark and light palettes and drawing helpers.
 - `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`.

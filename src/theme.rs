@@ -101,6 +101,31 @@ pub fn palette() -> &'static Palette {
     }
 }
 
+/// The editor's syntax colors, indexed by the roles of syntax.rs (0 is the
+/// plain text), and the editor background. The values are the GitHub roles that
+/// the Markdown preview uses for code (preview.rs), so a .json tab and a json
+/// code block look the same. All pass WCAG AA on their background.
+pub fn syntax_colors() -> (COLORREF, [COLORREF; 5]) {
+    if is_dark() {
+        (EDIT_BG, [EDIT_FG, rgb(0x7e, 0xe7, 0x87), rgb(0xa5, 0xd6, 0xff), rgb(0x79, 0xc0, 0xff), rgb(0x91, 0x98, 0xa1)])
+    } else {
+        use windows_sys::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
+        let (bg, fg) = unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) };
+        (bg, [fg, rgb(0x11, 0x63, 0x29), rgb(0x0a, 0x30, 0x69), rgb(0x05, 0x50, 0xae), rgb(0x59, 0x63, 0x6e)])
+    }
+}
+
+/// Windows high contrast is on: the editor keeps the system's two colors.
+pub fn high_contrast() -> bool {
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
+    unsafe {
+        let mut hc: HIGHCONTRASTW = std::mem::zeroed();
+        hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, &mut hc as *mut HIGHCONTRASTW as *mut _, 0) != 0 && hc.dwFlags & HCF_HIGHCONTRASTON != 0
+    }
+}
+
 struct Brushes {
     edit: HBRUSH,
     chrome: HBRUSH,

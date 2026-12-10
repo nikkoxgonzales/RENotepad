@@ -8,7 +8,7 @@ use crate::encoding::{self, Encoding};
 use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
-use crate::{filedlg, json, jumplist, lines, markdown, muldiv, preview, print, text, theme, undo, update, wide};
+use crate::{filedlg, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -77,6 +77,7 @@ const IDM_FOLDER_PANE: u16 = 56;
 /// Ctrl+Shift+E: show the pane, then focus it, then hide it.
 const IDM_FOLDER_PANE_KEY: u16 = 57;
 const IDM_AUTO_FORMAT_JSON: u16 = 58;
+const IDM_SYNTAX: u16 = 59;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -189,6 +190,9 @@ thread_local! {
     /// text length, character) from before it. The control replaces the
     /// selection with the character, so `capture` needs no diff (2 ms at 5 MB).
     static TYPED: std::cell::Cell<Option<(usize, usize, usize, u16)>> = const { std::cell::Cell::new(None) };
+    /// A colored editor runs a message with redraw off (`quiet`); nested
+    /// messages run inside it as they are.
+    static QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn nav() -> MenuNav {
@@ -239,6 +243,18 @@ pub struct App {
     revealed: Option<Option<String>>,
     /// The focus was in the folder pane when the window was deactivated.
     tree_had_focus: bool,
+    /// The editor font scaled to the editor's zoom, for the syntax colors, and
+    /// what it was made for (base font, zoom numerator, denominator).
+    syn_font: HFONT,
+    syn_key: (usize, i32, i32),
+    /// The memory bitmap of the colored paint: DC, bitmap, width, height.
+    paint_buf: (HDC, HBITMAP, i32, i32),
+    /// An IME composition runs in the editor: it paints plain meanwhile.
+    composing: bool,
+    /// The last editor paint was colored.
+    colored_painted: bool,
+    /// The line height and the y of the first visible line at the last colored paint.
+    paint_line: (i32, i32),
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -298,6 +314,12 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             drag_file: None,
             revealed: None,
             tree_had_focus: false,
+            syn_font: std::ptr::null_mut(),
+            syn_key: (0, 0, 0),
+            paint_buf: (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0),
+            composing: false,
+            colored_painted: false,
+            paint_line: (16, 0),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -491,6 +513,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
         add(view, IDM_STATUS_BAR, "&Status bar");
         add(view, IDM_WRAP, "&Word wrap");
+        add(view, IDM_SYNTAX, "Syntax &colors");
         sep(view);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
@@ -553,6 +576,8 @@ impl App {
                 *d = s;
             }
             self.font = CreateFontIndirectW(&lf);
+            // A new font may reuse the old handle's value.
+            self.syn_key = (0, 0, 0);
             for d in &self.docs {
                 SendMessageW(d.edit, WM_SETFONT, self.font as usize, 1);
             }
@@ -824,6 +849,10 @@ impl App {
             self.invalidate_chrome();
         }
         self.follow_tab();
+        // A save as, a rename or a load can move the tab into or out of the JSON family.
+        if self.colors_on() != self.colored_painted {
+            unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
+        }
     }
 
     /// The folder pane shows the active tab's file in bold (only when it changed).
@@ -1206,8 +1235,9 @@ impl App {
         }
     }
 
-    /// After the editor paints: draw the bracket outlines over it.
-    fn paint_brackets(&mut self, e: HWND) {
+    /// After the editor paints: draw the bracket outlines over it, into `into`
+    /// (the colored paint's memory DC), or on the screen when it is null.
+    fn paint_brackets(&mut self, e: HWND, into: HDC) {
         if e != self.edit() || !self.preview().is_null() {
             return;
         }
@@ -1220,16 +1250,301 @@ impl App {
         unsafe {
             let mut view: RECT = std::mem::zeroed();
             SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
-            HideCaret(e);
-            let dc = GetDC(e);
+            let dc = if into.is_null() {
+                HideCaret(e);
+                GetDC(e)
+            } else {
+                into
+            };
+            let saved = SaveDC(dc);
             IntersectClipRect(dc, view.left, view.top, view.right, view.bottom);
             let brush = CreateSolidBrush(theme::palette().text_secondary);
             for r in cells.iter().flatten() {
                 FrameRect(dc, r, brush);
             }
             DeleteObject(brush as _);
-            ReleaseDC(e, dc);
-            ShowCaret(e);
+            RestoreDC(dc, saved);
+            if into.is_null() {
+                ReleaseDC(e, dc);
+                ShowCaret(e);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ syntax colors
+
+    /// The active editor gets colors: the setting is on, the tab shows its
+    /// text (no preview), its file is in the JSON family, no IME composition
+    /// runs and Windows high contrast is off.
+    fn colors_on(&self) -> bool {
+        self.settings.syntax
+            && !self.composing
+            && self.preview().is_null()
+            && self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(syntax::is_json_family)
+            && !theme::high_contrast()
+    }
+
+    /// The editor font at the editor's zoom. The control scales the font
+    /// height by the zoom and rounds it (measured to the pixel, SYNTAX.md).
+    fn syntax_font(&mut self, e: HWND) -> HFONT {
+        let (mut num, mut den) = (0i32, 0i32);
+        unsafe { SendMessageW(e, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
+        if num <= 0 || den <= 0 {
+            (num, den) = (1, 1);
+        }
+        let key = (self.font as usize, num, den);
+        if self.syn_font.is_null() || self.syn_key != key {
+            unsafe {
+                if !self.syn_font.is_null() {
+                    DeleteObject(self.syn_font);
+                }
+                let mut lf: LOGFONTW = std::mem::zeroed();
+                GetObjectW(self.font, std::mem::size_of::<LOGFONTW>() as i32, &mut lf as *mut LOGFONTW as *mut _);
+                lf.lfHeight = scaled_height(lf.lfHeight, num, den);
+                self.syn_font = CreateFontIndirectW(&lf);
+            }
+            self.syn_key = key;
+        }
+        self.syn_font
+    }
+
+    /// WM_PAINT of a colored editor, double-buffered: the control paints into
+    /// a memory bitmap, the colors and the bracket outlines go on top, and one
+    /// BitBlt puts it on the screen. So no frame shows the text plain.
+    fn paint_colored(&mut self, e: HWND) -> LRESULT {
+        unsafe {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(e, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(e, &mut rc);
+            let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+            if self.paint_buf.0.is_null() || self.paint_buf.2 != w || self.paint_buf.3 != h {
+                if !self.paint_buf.0.is_null() {
+                    DeleteDC(self.paint_buf.0);
+                    DeleteObject(self.paint_buf.1);
+                }
+                let dc = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, w, h);
+                SelectObject(dc, bmp);
+                self.paint_buf = (dc, bmp, w, h);
+            }
+            let mdc = self.paint_buf.0;
+            let p = ps.rcPaint;
+            let saved = SaveDC(mdc);
+            IntersectClipRect(mdc, p.left, p.top, p.right, p.bottom);
+            DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
+            self.paint_colors(e, mdc, &p);
+            RestoreDC(mdc, saved);
+            self.paint_brackets(e, mdc);
+            BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);
+            EndPaint(e, &ps);
+        }
+        self.colored_painted = true;
+        0
+    }
+
+    /// The colored spans of the lines in `clip`, over the control's paint in
+    /// `dc`. Positions come from GDI extents from the line start: one
+    /// EM_POSFROMCHAR costs 26 to 50 µs in a big file. A selected character, a
+    /// tab and a character at or above U+0300 keep the control's own paint.
+    // The line number j also gives the line's y and end: an index reads best.
+    #[allow(clippy::needless_range_loop)]
+    fn paint_colors(&mut self, e: HWND, dc: HDC, clip: &RECT) {
+        let font = self.syntax_font(e);
+        let (bg, colors) = theme::syntax_colors();
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let (mut ss, mut se) = (0u32, 0u32);
+            SendMessageW(e, EM_GETSEL, &mut ss as *mut u32 as usize, &mut se as *mut u32 as isize);
+            let sel = (ss as usize, se as usize);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r as i32 != -1).then_some(((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32))
+            };
+            let line_index = |l: usize| -> Option<usize> {
+                let r = SendMessageW(e, EM_LINEINDEX, l, 0) as i32;
+                (r >= 0).then_some(r as usize)
+            };
+            let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+            let Some(l0) = line_index(first) else {
+                SelectObject(dc, old);
+                return;
+            };
+            let p0 = pos(l0);
+            let lh = match (p0, line_index(first + 1).and_then(pos)) {
+                (Some(a), Some(b)) if b.1 > a.1 => b.1 - a.1,
+                _ => tm.tmHeight.max(1),
+            };
+            let top = p0.map_or(view.top, |p| p.1);
+            self.paint_line = (lh, top);
+            with_edit_text(e, |t| {
+                let k_lo = ((clip.top.max(view.top) - top) / lh).max(0) as usize;
+                let k_hi = ((clip.bottom.min(view.bottom) - 1 - top) / lh).max(0) as usize;
+                let mut vs = Vec::with_capacity(k_hi - k_lo + 2);
+                for k in k_lo..=k_hi + 1 {
+                    match line_index(first + k) {
+                        Some(li) if li <= t.len() => vs.push(li),
+                        _ => break,
+                    }
+                }
+                if vs.is_empty() {
+                    return;
+                }
+                let lines = vs.len().min(k_hi - k_lo + 1);
+                let end_of = |j: usize| vs.get(j + 1).copied().unwrap_or(t.len()).min(t.len());
+                let spans = syntax::spans(t, vs[0], end_of(lines - 1));
+                if spans.is_empty() {
+                    return;
+                }
+                let ext = |a: usize, b: usize| -> i32 {
+                    if b <= a {
+                        return 0;
+                    }
+                    let mut sz = SIZE::default();
+                    GetTextExtentPoint32W(dc, t[a..].as_ptr(), (b - a) as i32, &mut sz);
+                    sz.cx
+                };
+                let line_end = |j: usize| {
+                    let (ls, mut le) = (vs[j], end_of(j));
+                    while le > ls && (t[le - 1] == 10 || t[le - 1] == 13) {
+                        le -= 1;
+                    }
+                    le
+                };
+                // The horizontal scroll in pixels, from one visible character
+                // of the first line with text and no tab before it.
+                let mut xoff: Option<i32> = None;
+                for j in 0..lines {
+                    let (ls, le) = (vs[j], line_end(j));
+                    if le <= ls || le - ls > syntax::MAX_LINE {
+                        continue;
+                    }
+                    let y = top + (k_lo + j) as i32 * lh;
+                    let a = if le - ls > 256 { char_at(e, view.left, y + lh / 2, ls).min(le - 1) } else { ls };
+                    if t[ls..a].contains(&9) {
+                        continue;
+                    }
+                    if let Some((x, _)) = pos(a) {
+                        xoff = Some(ext(ls, a) - (x - view.left));
+                    }
+                    break;
+                }
+                let Some(xoff) = xoff else { return };
+                let x0 = view.left - xoff;
+                // The tab stop width, from a visible line that starts with a tab.
+                let mut tab: Option<Option<i32>> = None;
+                let mut xs: Vec<i32> = Vec::new();
+                let mut dx: Vec<i32> = Vec::new();
+                let mut j_span = 0;
+                for j in 0..lines {
+                    let (ls, le) = (vs[j], line_end(j));
+                    if le <= ls || le - ls > syntax::MAX_LINE {
+                        continue;
+                    }
+                    let y = top + (k_lo + j) as i32 * lh;
+                    while j_span < spans.len() && spans[j_span].1 <= ls {
+                        j_span += 1;
+                    }
+                    if j_span >= spans.len() || spans[j_span].0 >= le {
+                        continue;
+                    }
+                    // xs[i - fv]: the x of character i, for fv..=lv.
+                    let tabbed = t[ls..le].contains(&9);
+                    let (fv, lv) = if !tabbed {
+                        let (fv, base) = if le - ls > 256 && xoff > 0 {
+                            let mut fit = 0;
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[ls..].as_ptr(), (le - ls) as i32, xoff, &mut fit, std::ptr::null_mut(), &mut sz);
+                            let fv = (ls + fit.max(0) as usize).saturating_sub(1).max(ls);
+                            (fv, ext(ls, fv))
+                        } else {
+                            (ls, 0)
+                        };
+                        let lv = if le - fv > 256 {
+                            let mut fit = 0;
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[fv..].as_ptr(), (le - fv) as i32, (view.right - view.left) + xoff - base + 64, &mut fit, std::ptr::null_mut(), &mut sz);
+                            (fv + fit.max(0) as usize + 2).min(le)
+                        } else {
+                            le
+                        };
+                        dx.resize(lv - fv, 0);
+                        let mut sz = SIZE::default();
+                        if lv > fv {
+                            GetTextExtentExPointW(dc, t[fv..].as_ptr(), (lv - fv) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
+                        }
+                        xs.clear();
+                        xs.push(x0 + base);
+                        xs.extend(dx.iter().map(|d| x0 + base + d));
+                        (fv, lv)
+                    } else {
+                        let width = *tab.get_or_insert_with(|| {
+                            (0..lines).find(|&j| t.get(vs[j]) == Some(&9)).and_then(|j| pos(vs[j] + 1)).map(|(x, _)| x - x0).filter(|w| *w > 0)
+                        });
+                        match width {
+                            Some(tw) if le - ls <= 4096 => {
+                                // Each tab moves to the next stop from the line start.
+                                xs.clear();
+                                let mut x = x0;
+                                xs.push(x);
+                                let mut i = ls;
+                                while i < le {
+                                    if t[i] == 9 {
+                                        x = x0 + ((x - x0) / tw + 1) * tw;
+                                        xs.push(x);
+                                        i += 1;
+                                        continue;
+                                    }
+                                    let mut k = i;
+                                    while k < le && t[k] != 9 {
+                                        k += 1;
+                                    }
+                                    dx.resize(k - i, 0);
+                                    let mut sz = SIZE::default();
+                                    GetTextExtentExPointW(dc, t[i..].as_ptr(), (k - i) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
+                                    xs.extend(dx.iter().map(|d| x + d));
+                                    x += *dx.last().unwrap_or(&0);
+                                    i = k;
+                                }
+                                (ls, le)
+                            }
+                            // No stop to measure from, or a very long tabbed line: plain.
+                            _ => continue,
+                        }
+                    };
+                    let mut q = j_span;
+                    while q < spans.len() && spans[q].0 < le {
+                        let (s0, e0, role) = spans[q];
+                        q += 1;
+                        let (a, b) = (s0.max(ls).max(fv), e0.min(le).min(lv));
+                        let mut p = a;
+                        while p < b {
+                            let keep = |i: usize| (i >= sel.0 && i < sel.1) || t[i] == 9 || t[i] >= 0x300;
+                            if keep(p) {
+                                p += 1;
+                                continue;
+                            }
+                            let mut k = p;
+                            while k < b && !keep(k) {
+                                k += 1;
+                            }
+                            let (x, x_end) = (xs[p - fv], xs[k - fv]);
+                            let cell = RECT { left: x.max(view.left), top: y.max(view.top), right: x_end.min(view.right), bottom: (y + lh).min(view.bottom) };
+                            if cell.right > cell.left && cell.bottom > cell.top {
+                                SetTextColor(dc, colors[role as usize]);
+                                SetBkColor(dc, bg);
+                                ExtTextOutW(dc, x, y, ETO_OPAQUE | ETO_CLIPPED, &cell, t[p..].as_ptr(), (k - p) as u32, std::ptr::null());
+                            }
+                            p = k;
+                        }
+                    }
+                }
+            });
+            SelectObject(dc, old);
         }
     }
 
@@ -2189,6 +2504,7 @@ impl App {
             en(IDM_REPLACE, has_text);
             en(IDM_PIN, self.doc().path.is_some());
             ck(IDM_WRAP, self.settings.wrap);
+            ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
@@ -2295,6 +2611,10 @@ impl App {
                 }
                 IDM_TIME_DATE => self.replace_sel(&text::timestamp(false)),
                 IDM_WRAP => self.toggle_wrap(),
+                IDM_SYNTAX => {
+                    self.settings.syntax = !self.settings.syntax;
+                    InvalidateRect(self.edit(), std::ptr::null(), 0);
+                }
                 IDM_FONT => self.choose_font(),
                 IDM_ZOOM_IN => self.set_zoom(self.doc().zoom + 10),
                 IDM_ZOOM_OUT => self.set_zoom(self.doc().zoom - 10),
@@ -2954,7 +3274,145 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
     }
 }
 
+const PRF_CLIENT_: u32 = 0x4;
+const PRF_ERASEBKGND_: u32 = 0x8;
+const MK_LBUTTON_: usize = 0x1;
+const WM_IME_STARTCOMPOSITION_: u32 = 0x010D;
+const WM_IME_ENDCOMPOSITION_: u32 = 0x010E;
+const WM_IME_CHAR_: u32 = 0x0286;
+
+/// The font height at zoom num/den, rounded as the Edit control rounds it.
+fn scaled_height(h: i32, num: i32, den: i32) -> i32 {
+    (h as f64 * num as f64 / den as f64).round() as i32
+}
+
+/// The character at (x, y) in the visual line that starts at `ls`. EM_CHARFROMPOS
+/// gives only the low 16 bits of the index; near `ls` that is exact for a line
+/// of fewer than 65,536 characters.
+unsafe fn char_at(e: HWND, x: i32, y: i32, ls: usize) -> usize {
+    let r = SendMessageW(e, EM_CHARFROMPOS, 0, (((y as u32) & 0xFFFF) << 16 | ((x as u32) & 0xFFFF)) as isize) as usize;
+    ls + ((r & 0xFFFF).wrapping_sub(ls & 0xFFFF) & 0xFFFF)
+}
+
+/// Messages after which the Edit control draws by itself at once, outside
+/// WM_PAINT: a change of the text or of the selection.
+fn draws_at_once(msg: u32, wparam: WPARAM) -> bool {
+    match msg {
+        WM_CHAR | WM_KEYDOWN | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_TIMER | WM_PASTE | WM_CUT | WM_CLEAR | EM_REPLACESEL | EM_SETSEL | WM_SETTEXT | WM_IME_CHAR_ => true,
+        WM_MOUSEMOVE => wparam & MK_LBUTTON_ != 0,
+        _ => false,
+    }
+}
+
+/// What tells that the view moved: first visible line, x of its start, line
+/// count; then the text length and the selection.
+unsafe fn view_state(e: HWND) -> ((isize, i32, isize), usize, (u32, u32)) {
+    let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0);
+    let li = SendMessageW(e, EM_LINEINDEX, first as usize, 0) as i32;
+    let x = if li >= 0 { SendMessageW(e, EM_POSFROMCHAR, li as usize, 0) as i32 & 0xFFFF } else { 0 };
+    let (mut s, mut end) = (0u32, 0u32);
+    SendMessageW(e, EM_GETSEL, &mut s as *mut u32 as usize, &mut end as *mut u32 as isize);
+    ((first, x, SendMessageW(e, EM_GETLINECOUNT, 0, 0)), GetWindowTextLengthW(e).max(0) as usize, (s, end))
+}
+
+/// A message to a colored editor that would make the control draw the text
+/// plain at once. It runs with redraw off, so the control draws nothing; then
+/// the lines it changed are invalidated and painted colored (`paint_colored`).
+/// A scroll or a new line count repaints the whole view. With redraw off the
+/// control does not scroll to the caret, so a key, a typed character or a drag
+/// that moved the caret scrolls to it after.
+unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let before = view_state(hwnd);
+    QUIET.with(|q| q.set(q.get() + 1));
+    SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+    let r = edit_messages(hwnd, msg, wparam, lparam);
+    // Redraw on invalidates the whole editor: each keystroke would repaint the
+    // full view. Keep only the region that was pending before it.
+    let pending = CreateRectRgn(0, 0, 0, 0);
+    let kind = GetUpdateRgn(hwnd, pending, 0);
+    SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
+    ValidateRect(hwnd, std::ptr::null());
+    if kind != NULLREGION && kind != RGN_ERROR {
+        InvalidateRgn(hwnd, pending, 0);
+    }
+    DeleteObject(pending as _);
+    QUIET.with(|q| q.set(q.get() - 1));
+    // Undo, load and the commands that hold SUPPRESS end with their own scroll.
+    let programmatic = SUPPRESS.with(|f| f.get()) || matches!(msg, EM_REPLACESEL | EM_SETSEL | WM_SETTEXT);
+    let mut after = view_state(hwnd);
+    let changed = after.1 != before.1 || after.2 != before.2;
+    if changed && !programmatic && matches!(msg, WM_CHAR | WM_KEYDOWN | WM_PASTE | WM_CUT | WM_CLEAR | WM_IME_CHAR_ | WM_MOUSEMOVE | WM_TIMER) {
+        SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
+        after = view_state(hwnd);
+    }
+    if after.0 != before.0 {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    } else if changed {
+        let line = |c: u32| SendMessageW(hwnd, EM_LINEFROMCHAR, c as usize, 0);
+        let ls = [line(before.2 .0), line(before.2 .1), line(after.2 .0), line(after.2 .1)];
+        let (lo, hi) = (*ls.iter().min().unwrap_or(&0), *ls.iter().max().unwrap_or(&0));
+        let first = after.0 .0;
+        let (lh, top) = try_app().map_or((16, 0), |a| a.paint_line);
+        let wrap = try_app().is_some_and(|a| a.settings.wrap);
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let y0 = top + (lo - first) as i32 * lh - lh;
+        let y1 = if wrap && after.1 != before.1 { rc.bottom } else { top + (hi - first + 2) as i32 * lh };
+        let band = RECT { left: 0, top: y0.max(0), right: rc.right, bottom: y1.min(rc.bottom) };
+        if band.bottom > band.top {
+            InvalidateRect(hwnd, &band, 0);
+        }
+    }
+    // The outline invalidations of EN_CHANGE ran with redraw off and were lost:
+    // the old and new outlines can lie outside the band (a far partner).
+    if changed {
+        if let Some(a) = try_app() {
+            a.update_brackets();
+        }
+    }
+    if !programmatic {
+        UpdateWindow(hwnd);
+    }
+    r
+}
+
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    if let Some(a) = try_app() {
+        if hwnd == a.edit() {
+            match msg {
+                WM_IME_STARTCOMPOSITION_ => a.composing = true,
+                WM_IME_ENDCOMPOSITION_ => {
+                    a.composing = false;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                _ => {}
+            }
+            // Only these messages ask whether the tab gets colors: the paint and
+            // the typing path send many queries to the control.
+            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.colors_on() {
+                if msg == WM_PAINT {
+                    return a.paint_colored(hwnd);
+                }
+                // A paint into another DC (PrintWindow, WM_PRINT) gets the colors too.
+                if msg == WM_PRINTCLIENT && wparam != 0 {
+                    let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut rc);
+                    a.paint_colors(hwnd, wparam as HDC, &rc);
+                    a.paint_brackets(hwnd, wparam as HDC);
+                    return r;
+                }
+                if QUIET.with(|q| q.get()) == 0 && draws_at_once(msg, wparam) && IsWindowVisible(hwnd) != 0 {
+                    return quiet(hwnd, msg, wparam, lparam);
+                }
+            }
+        }
+    }
+    edit_messages(hwnd, msg, wparam, lparam)
+}
+
+/// The editor's own message handling, with or without colors.
+unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     const EM_CANUNDO_: u32 = 0x00C6;
     const EM_UNDO_: u32 = 0x00C7;
     if let Some(a) = try_app() {
@@ -2984,7 +3442,10 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
     if msg == WM_PAINT {
         if let Some(a) = try_app() {
-            a.paint_brackets(hwnd);
+            if hwnd == a.edit() {
+                a.colored_painted = false;
+            }
+            a.paint_brackets(hwnd, std::ptr::null_mut());
         }
     }
     if msg == WM_MOUSEWHEEL && (wparam & 0x0008) != 0 {
