@@ -2,6 +2,7 @@
 //! docs/WIN10-NOTEPAD-SPEC.md; the look (custom title bar with tabs, flat menu
 //! bar, status bar) follows Windows 11 Notepad and is drawn by chrome.rs.
 
+use crate::quick_open;
 use crate::chrome::{Chrome, Hit, Layout, TabView, MENU_COUNT, SETTINGS_MENU};
 use crate::dialogs::{self, Template, BUTTON, EDIT, LABEL_OFFSET};
 use crate::encoding::{self, Encoding};
@@ -79,6 +80,7 @@ const IDM_FOLDER_PANE_KEY: u16 = 57;
 const IDM_AUTO_FORMAT_JSON: u16 = 58;
 const IDM_SYNTAX: u16 = 59;
 const IDM_FOLLOW_TAIL: u16 = 60;
+const IDM_QUICK_OPEN: u16 = 61;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -447,6 +449,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
+            (cs, b'P' as u16, IDM_QUICK_OPEN),
             (c, b'A' as u16, IDM_SELECT_ALL),
             // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
             (c, b'Z' as u16, IDM_UNDO),
@@ -483,6 +486,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(file, IDM_NEW_WINDOW, "New &window\tCtrl+Shift+N");
         add(file, IDM_OPEN, "&Open...\tCtrl+O");
         add(file, IDM_OPEN_FOLDER, "Op&en folder...");
+        add(file, IDM_QUICK_OPEN, "&Quick open...\tCtrl+Shift+P");
         let recent = CreatePopupMenu();
         let w = wide("Recent &files");
         AppendMenuW(file, MF_POPUP, recent as usize, w.as_ptr());
@@ -1807,6 +1811,26 @@ impl App {
     }
 
     /// File › Open folder...
+    fn quick_open(&mut self) {
+        let root = self
+            .explorer
+            .root()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| {
+                self.doc()
+                    .path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
+            });
+        let Some(root) = root else {
+            self.set_message("Open a file or folder first.");
+            return;
+        };
+        if let Some(path) = quick_open::show(self.hwnd, &root, self.settings.show_hidden) {
+            self.open_path(&path.to_string_lossy(), None);
+        }
+    }
+
     fn open_folder(&mut self) {
         let start = self.explorer.root().map(|r| r.to_path_buf()).or_else(|| self.doc().path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|d| d.to_path_buf()));
         if let Some(dir) = filedlg::pick_folder(self.hwnd, start.as_deref()) {
@@ -2812,6 +2836,7 @@ impl App {
                 // Save As to a .txt name keeps the preview on. Print prints the text, as Notepad does.
                 IDM_PREVIEW => self.set_preview(self.preview().is_null()),
                 IDM_OPEN_FOLDER => self.open_folder(),
+                IDM_QUICK_OPEN => self.quick_open(),
                 IDM_FOLDER_PANE => {
                     self.show_pane(!self.pane_on());
                 }

@@ -23,6 +23,7 @@ mod mdhtml;
 mod perf;
 mod preview;
 mod print;
+mod quick_open;
 mod settings;
 mod status;
 mod syntax;
