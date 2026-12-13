@@ -151,7 +151,7 @@ try {
   }
   $rc = New-Object int[] 4; [void][Q]::GetClientRect($e, $rc)
   $top = Y-Of (Start-Of (First))
-  $rows = [math]::Floor(($rc[3] - $top) / $lh)
+  $rows = [int][math]::Floor(($rc[3] - $top) / $lh)
 
   # An arrow key in a word, with no bracket near: no text pixel changes.
   Case 'arrow keys with no bracket near repaint nothing' 0 { Caret-At ($Json.IndexOf('user_3') + 1) } { foreach ($k in 1..4) { Key 0x27 } }

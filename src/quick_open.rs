@@ -5,9 +5,11 @@ use crate::{dialogs, theme, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, FillRect, SetBkColor, SetBkMode, SetTextColor, HBRUSH, HDC,
-    OPAQUE,
+    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, FrameRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
+    HFONT, OPAQUE, TRANSPARENT,
 };
+use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
@@ -164,11 +166,19 @@ struct State {
     done: bool,
     edit: HWND,
     list: HWND,
+    font: HFONT,
     bg_brush: HBRUSH,
     ctrl_brush: HBRUSH,
+    sel_brush: HBRUSH,
+    sep_brush: HBRUSH,
+    accent_brush: HBRUSH,
     bg_color: COLORREF,
     ctrl_color: COLORREF,
     fg_color: COLORREF,
+    pad_x: i32,
+    accent_w: i32,
+    edit_frame: RECT,
+    list_frame: RECT,
     orig_edit_proc: WNDPROC,
 }
 
@@ -203,8 +213,12 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         RegisterClassExW(&wc);
 
         let font = theme::font(theme::ui_face(), 14, dpi);
+        let dark = theme::is_dark();
         let bg_brush = CreateSolidBrush(pal.strip);
         let ctrl_brush = CreateSolidBrush(pal.surface);
+        let sel_brush = CreateSolidBrush(if dark { theme::rgb(52, 52, 52) } else { theme::rgb(224, 236, 250) });
+        let sep_brush = CreateSolidBrush(pal.separator);
+        let accent_brush = CreateSolidBrush(if dark { theme::rgb(96, 205, 255) } else { theme::rgb(0, 103, 192) });
 
         let mut st = Box::new(State {
             files,
@@ -213,11 +227,19 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
             done: false,
             edit: std::ptr::null_mut(),
             list: std::ptr::null_mut(),
+            font,
             bg_brush,
             ctrl_brush,
+            sel_brush,
+            sep_brush,
+            accent_brush,
             bg_color: pal.strip,
             ctrl_color: pal.surface,
             fg_color: pal.text,
+            pad_x: s(10),
+            accent_w: s(3).max(2),
+            edit_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            list_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             orig_edit_proc: None,
         });
         STATE = &mut *st;
@@ -241,11 +263,15 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let pad = s(10);
-        let eh = s(28);
+        let eh = s(26);
         let cw = rc.right - pad * 2;
+        let ly = pad + eh + s(10);
+        let lh = rc.bottom - ly - pad;
+        st.edit_frame = RECT { left: pad - 1, top: pad - 1, right: pad + cw + 1, bottom: pad + eh + 1 };
+        st.list_frame = RECT { left: pad - 1, top: ly - 1, right: pad + cw + 1, bottom: ly + lh + 1 };
 
         let edit = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             wide("EDIT").as_ptr(),
             std::ptr::null(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x0080u32 /* ES_AUTOHSCROLL */,
@@ -256,18 +282,21 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
             std::ptr::null(),
         );
         let list = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             wide("LISTBOX").as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | 0x0101u32 /* LBS_NOTIFY | LBS_NOINTEGRALHEIGHT */,
-            pad, pad + eh + s(8), cw, rc.bottom - pad * 2 - eh - s(8),
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | 0x0151u32 /* LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS */,
+            pad, ly, cw, lh,
             hwnd,
             ID_LIST as HMENU,
             dialogs::hinstance(),
             std::ptr::null(),
         );
         SendMessageW(edit, WM_SETFONT, font as WPARAM, 0);
+        let m = (s(6) as usize) | ((s(6) as usize) << 16);
+        SendMessageW(edit, 0x00D3u32 /* EM_SETMARGINS */, 3, m as LPARAM);
         SendMessageW(list, WM_SETFONT, font as WPARAM, 0);
+        SendMessageW(list, 0x01A0u32 /* LB_SETITEMHEIGHT */, 0, s(26) as LPARAM);
         theme::apply_control(list, "Explorer");
 
         let prev = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
@@ -293,6 +322,9 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         DeleteObject(font);
         DeleteObject(bg_brush);
         DeleteObject(ctrl_brush);
+        DeleteObject(sel_brush);
+        DeleteObject(sep_brush);
+        DeleteObject(accent_brush);
         STATE = std::ptr::null_mut();
 
         st.chosen.map(|rel| root.join(rel.replace('/', "\\")))
@@ -363,9 +395,47 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_ERASEBKGND => {
+            let hdc = wp as HDC;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            FillRect(wp as HDC, &rc, st.bg_brush);
+            FillRect(hdc, &rc, st.bg_brush);
+            FrameRect(hdc, &st.edit_frame, st.sep_brush);
+            FrameRect(hdc, &st.list_frame, st.sep_brush);
+            1
+        }
+        WM_DRAWITEM => {
+            let dis = &*(lp as *const DRAWITEMSTRUCT);
+            if dis.itemID == u32::MAX {
+                return 1;
+            }
+            let selected = (dis.itemState & 0x0001) != 0;
+            FillRect(dis.hDC, &dis.rcItem, if selected { st.sel_brush } else { st.ctrl_brush });
+            if selected {
+                let bar = RECT {
+                    left: dis.rcItem.left,
+                    top: dis.rcItem.top + 3,
+                    right: dis.rcItem.left + st.accent_w,
+                    bottom: dis.rcItem.bottom - 3,
+                };
+                FillRect(dis.hDC, &bar, st.accent_brush);
+            }
+            if let Some(item) = st.shown.get(dis.itemID as usize) {
+                let mut tr = dis.rcItem;
+                tr.left += st.pad_x;
+                tr.right -= st.pad_x / 2;
+                let prev = SelectObject(dis.hDC, st.font);
+                SetBkMode(dis.hDC, TRANSPARENT as i32);
+                SetTextColor(dis.hDC, st.fg_color);
+                let w = wide(item);
+                DrawTextW(
+                    dis.hDC,
+                    w.as_ptr(),
+                    (w.len().saturating_sub(1)) as i32,
+                    &mut tr,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                SelectObject(dis.hDC, prev);
+            }
             1
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {

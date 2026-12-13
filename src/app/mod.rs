@@ -130,7 +130,7 @@ const MAX_FILE: u64 = 1 << 30;
 const WM_OPEN_LINK: u32 = WM_APP + 3;
 /// A folder pane action, posted out of the tree's notification: LPARAM = Box<explorer::Action>.
 const WM_FOLDER_ACTION: u32 = WM_APP + 6;
-/// Deferred external-file-change check posted from WM_ACTIVATE.
+/// Deferred external-file-change check posted from WM_ACTIVATEAPP.
 const WM_CHECK_EXTERNAL: u32 = WM_APP + 7;
 
 // Find / Replace dialog control ids.
@@ -2208,13 +2208,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.invalidate_chrome();
             if a.window_active {
                 SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.hwnd } else { a.view() });
-                if !a.prompting_reload {
-                    PostMessageW(hwnd, WM_CHECK_EXTERNAL, 0, 0);
-                }
             } else {
                 a.tree_had_focus = a.focus_in_tree();
             }
             0
+        }
+        WM_ACTIVATEAPP => {
+            if wparam != 0 && !a.prompting_reload && IsWindowVisible(hwnd) != 0 {
+                PostMessageW(hwnd, WM_CHECK_EXTERNAL, 0, 0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_SETFOCUS => {
             SetFocus(a.view());

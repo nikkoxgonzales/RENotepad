@@ -214,7 +214,7 @@ impl App {
 
     /// Check whether the active tab's file changed on disk since last load/save.
     pub(super) fn check_external_change(&mut self) {
-        if self.prompting_reload {
+        if self.prompting_reload || CLOSING.with(|c| c.get()) || unsafe { IsWindowVisible(self.hwnd) == 0 } {
             return;
         }
         let Some(path) = self.doc().path.clone() else { return };
