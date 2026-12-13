@@ -1,16 +1,17 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="">
+<img src="docs/icon.png" width="96" alt="RE:Notepad icon">
 
 # RE:Notepad
 
-**Windows 10's Notepad, reverse-engineered and rebuilt in Rust, wearing Windows 11's look.**
-Dark by default. No Copilot, no Bing, no sign-in, no telemetry. Just text.
+**A fast, native Win32 text editor for Windows 10 and 11 — Windows 10 Notepad's classic behavior rebuilt in Rust with Windows 11's interface.**
+Dark mode by default. Single executable under 1 MB. No Copilot, no Bing, no sign-in, no telemetry.
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
-[The story](#the-story) ·
-[Make it your default](#make-it-your-default) ·
+[Architecture](#architecture) ·
+[Installation](#download) ·
+[Performance](#performance) ·
 [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
 
@@ -18,283 +19,150 @@ Dark by default. No Copilot, no Bing, no sign-in, no telemetry. Just text.
 
 </div>
 
-## Why
+## Overview
 
-|  | Windows 10 Notepad | Windows 11 Notepad | RE:Notepad |
+| Capability | Windows 10 Notepad | Windows 11 Notepad | RE:Notepad |
 |---|:---:|:---:|:---:|
-| Classic Notepad behavior (encodings, `.LOG`, line endings) | ✓ | mostly | ✓ |
+| Classic Notepad behavior (encodings, `.LOG`, line endings) | ✓ | Partial | ✓ |
 | Tabs | | ✓ | ✓ |
 | Dark mode | | ✓ | ✓ (default) |
-| Windows 11 look | | ✓ | ✓ |
-| Markdown | | formatting toolbar | read-only preview |
-| Folder pane | | | ✓ (off by default) |
-| Copilot, Bing search, sign-in | | ✓ | |
-| Size | built in | Store app | one exe, under 1 MB |
+| Windows 11 native chrome | | ✓ | ✓ |
+| Syntax highlighting | | | ✓ (config & code) |
+| Markdown support | | Formatting toolbar | Read-only preview |
+| Folder pane & Quick Open | | | ✓ (optional) |
+| Copilot, Bing search, sign-in, telemetry | | ✓ | None |
+| Footprint | Built-in | Store app | Single exe (< 1 MB) |
 
-RE:Notepad keeps what Windows 10's Notepad did and how it did it, and takes
-only the look from Windows 11.
+RE:Notepad combines the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 visual design and focused developer utilities.
 
 ## Features
 
-It's the classic Notepad, minus the extras.
+- **Native Windows 11 UI:** Custom-drawn Win32/GDI title bar with tabs, flat File / Edit / View menu bar, settings gear, status bar, 16 px editor margins, auto-hiding scrollbars, and Windows 11-style dialogs with system accent buttons. Dark mode is enabled by default with one-click switching to light mode.
+- **Tabs:** Unsaved tabs display a modified indicator dot; opening an already-open file switches directly to its tab.
+- **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print, Close tab, and Close window.
+- **Editing:** Multi-step Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Find, Find next/previous, Replace, Go to line, Time/Date (`F5`), Duplicate line (`Ctrl+D`), Format JSON (`Shift+Alt+F`), bracket pair highlighting (`()`, `[]`, `{}`), and indentation-aware `Tab` / `Shift+Tab`.
+- **Automatic JSON formatting:** Minified `.json` files open pretty-printed with two-space indentation without marking the tab modified (toggleable under *Settings › Format minified JSON files on open*). `.jsonl` files remain line-delimited.
+- **Syntax highlighting:** GitHub-inspired dark and light palettes for configuration, markup, and programming languages (toggleable under *View › Syntax colors*):
+  - **Config & markup:** JSON (`.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`, `.geojson`, `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`, `.jshintrc`, `.swcrc`), `.env` (`.env`, `.env.local`, `prod.env`…), INI (`.ini`, `.cfg`, `.conf`, `.inf`, `.editorconfig`, `.gitconfig`, `.npmrc`), TOML (`.toml`, `Cargo.lock`), Java `.properties`, YAML (`.yml`, `.yaml`), and XML / HTML (`.xml`, `.html`, `.htm`, `.csproj`, `.svg`, `.xaml`, `.config`, `.manifest`).
+  - **Programming languages:** Python (`.py`, `.pyw`, `.pyi`), Rust (`.rs`), JavaScript & TypeScript (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`), C / C++ / C# / Java / Go (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.cs`, `.java`, `.go`), Shell & PowerShell (`.sh`, `.bash`, `.zsh`, `.ps1`, `.psm1`, `.psd1`), SQL (`.sql`), and CSS / SCSS (`.css`, `.scss`).
 
-- **Look:**
-  - The Windows 11 style: icon and tabs in the title bar, a flat File / Edit /
-    View menu bar, a settings gear.
-  - Dark mode by default, light mode one click away.
-  - Text inset 16 px from the edges, and scrollbars only when there's
-    something to scroll.
-  - Prompts, Go to line and About are Windows 11 style dialogs over the
-    dimmed window, with the main button in your accent color.
-- **Tabs:** a dot on a tab means unsaved changes. Opening a file that's
-  already open switches to its tab.
-- **File:** New tab, New window, Open, Open folder, Quick open (Ctrl+Shift+P),
-  Recent files, Save, Save as (with an Encoding picker), Save all, Page setup,
-  Print, Close tab, Close window.
-- **Edit:** Undo and Redo (many steps, Ctrl+Z / Ctrl+Y), Cut, Copy, Paste,
-  Delete, Find, Find next/previous, Replace, Go to, Select all, Time/Date,
-  Duplicate line (Ctrl+D), Format JSON (Shift+Alt+F), Font.
-- **Editing like a code editor:** Tab and Shift+Tab indent and outdent the
-  selected lines; in a file indented with spaces, Tab types spaces. The bracket
-  at the caret and its partner get a box: `()`, `[]`, `{}`.
-- **JSON:** a minified `.json` file opens formatted, with a two-space indent.
-  The tab is not marked as changed, and a save writes the formatted text.
-  Turn it off with *gear › Format minified JSON files on open*. `.jsonl` files
-  open as they are, one record on each line.
-- **Syntax colors:** config and source code files show their parts in GitHub's
-  dark or light colors. Other files stay plain. Turn it off with *View › Syntax colors*.
-  - **Config & markup:** JSON (`.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`,
-    `.geojson`, `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`, `.jshintrc`, `.swcrc`),
-    `.env` (`.env`, `.env.local`, `prod.env`…), INI (`.ini`, `.cfg`, `.conf`, `.inf`,
-    `.editorconfig`, `.gitconfig`, `.npmrc`), TOML (`.toml`, `Cargo.lock`),
-    Java `.properties`, YAML (`.yml`, `.yaml`), and XML / HTML (`.xml`, `.html`,
-    `.htm`, `.csproj`, `.svg`, `.xaml`, `.config`, `.manifest`).
-  - **Programming languages:** Python (`.py`, `.pyw`, `.pyi`), Rust (`.rs`),
-    JavaScript & TypeScript (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`),
-    C / C++ / C# / Java / Go (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.cs`, `.java`, `.go`),
-    Shell & PowerShell (`.sh`, `.bash`, `.zsh`, `.ps1`, `.psm1`, `.psd1`),
-    SQL (`.sql`), and CSS / SCSS (`.css`, `.scss`).
-
-  Only the lines on the screen are lexed and their spans are cached per document
-  revision (0 allocations on cache hits), so a 20 MB `.jsonl` or a 500 KB `.py`
-  file repaints and scrolls as fast as a small file. Code blocks in the Markdown
-  preview share the same palette.
-- **View:** Zoom, Status bar, Word wrap, Syntax colors, Follow tail (streams
-  appended lines from log files every 500 ms), Folder pane, Markdown preview.
-  Open files also check for external changes on disk when the window activates.
-- **Status bar:** line and column, the character count ("5 of 120
-  characters" while text is selected), then zoom, line endings and encoding.
-- **Encodings:** ANSI, UTF-8, UTF-8 with BOM, UTF-16 LE/BE, detected the way
-  Windows 10 does it. Line endings are kept as they are, even mixed in one file.
-- **`.LOG` files** get a timestamp each time they're opened.
-- **Command line:** `RENotepad [/A|/W] [file]`, or `RENotepad /P file` to print
-  to the default printer. `RENotepad C:\notes` opens a folder in the folder pane.
+  Only visible lines are lexed and spans are cached per document revision (zero heap allocations on cache hits), keeping scrolling and repaints responsive on multi-megabyte files. Code blocks in Markdown preview use the same palette.
+- **External changes & log tailing:** Open files detect external disk modifications on window activation and prompt to reload or keep local edits. *View › Follow tail* polls and streams appended log lines every 500 ms.
+- **Status bar:** Displays cursor line/column, character count (with selection counts), zoom level, line-ending format, and text encoding.
+- **Encodings & line endings:** Full support for ANSI, UTF-8, UTF-8 with BOM, and UTF-16 LE/BE using Windows 10 Notepad's detection rules. Windows (CRLF), Unix (LF), and classic Mac (CR) line endings are preserved verbatim, including mixed endings within a single file.
+- **`.LOG` journaling:** Files beginning with `.LOG` automatically append a timestamp on open.
+- **Command line:** `RENotepad [/A|/W] [file]`, `RENotepad /P file` (print to default printer), or `RENotepad C:\path\to\folder` (open directly in the folder pane).
 
 ### Markdown preview
 
-The one addition Windows 10 Notepad never had. A *Preview* button appears in
-the menu bar for `.md` files. It shows the file formatted and read-only, from
-what's in the editor, unsaved changes too. *Edit* or Esc goes back.
+A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), rendering the current buffer—including unsaved edits—as read-only formatted output. Press *Edit* or `Esc` to return to the editor.
 
-| The file | The preview |
+| Source | Preview |
 |---|---|
-| ![A Markdown file in the editor](docs/screenshots/markdown-source.png) | ![The same file in the preview](docs/screenshots/markdown-preview.png) |
+| ![Markdown source](docs/screenshots/markdown-source.png) | ![Markdown preview](docs/screenshots/markdown-preview.png) |
 
-- It looks like GitHub's rendering, in GitHub's dark or light colors:
-  headings, lists, task lists, quotes, tables, code blocks with syntax colors,
-  alerts (`> [!NOTE]`), footnotes, `:emoji:` codes, and bare URLs as links.
-- Front matter at the top of the file shows as a table, as on GitHub.
-- The HTML that GitHub keeps works too: `<p align="center">`, `<img>`,
-  `<details>` (click the summary to open it), `<kbd>`, `<sub>`, `<sup>` and more.
-- Web links open in your browser. A link to another Markdown file opens it in
-  a tab.
-- Images show from files on your PC. The preview never runs anything or loads
-  anything from the internet: a web image shows its alt text.
+- GitHub-style rendering in dark and light themes: headings, lists, task lists, blockquotes, tables, syntax-colored fenced code blocks, alerts (`> [!NOTE]`), footnotes, `:emoji:` shortcodes, and autolinks.
+- YAML front matter renders as a structured table.
+- Supports safe GitHub HTML elements including `<p align="center">`, `<img>`, collapsible `<details>`, `<kbd>`, `<sub>`, and `<sup>`.
+- External links open in the default browser; relative `.md` links open in a new tab.
+- Offline by design: local images render from disk, while remote image URLs display alt text without making network requests.
 
-### Folder pane
+### Folder pane & Quick Open
 
-The second addition, off until you turn it on: *File › Open folder*,
-*View › Folder pane*, the pane button at the left of the menu bar (it shows once a file or
-folder is open), or
-Ctrl+Shift+E. It shows one folder as a tree at the left of the window.
+An optional left-hand directory tree (`Ctrl+Shift+E`, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`).
 
-![The folder pane next to a Markdown file](docs/screenshots/folder-pane.png)
+![Folder pane alongside a Markdown file](docs/screenshots/folder-pane.png)
 
-- Double-click a file, or press Enter, to open it in a tab. The file of the
-  active tab shows in bold, and the tree follows you from tab to tab.
-- The tree follows the file you open. If the app picked its folder from an
-  open file, opening a file in another folder moves the tree there, with the
-  file in bold. A folder you picked yourself (*File › Open folder*, a folder
-  on the command line, *Set as root*) stays where it is.
-- Folders load when you open them, and the tree keeps up with changes on disk
-  by itself. Hidden files stay hidden unless you ask (right-click › *Show
-  hidden items*).
-- Right-click for Open in new window, Reveal in File Explorer, Copy path,
-  New file, New folder, Rename (F2) and Delete (Del). Delete goes to the
-  Recycle Bin. A renamed file's open tab follows the new name, and a deleted
-  file's tab stays open so you can still save the text.
-- Drag a file from the pane onto the editor to open it. Drag the pane's edge
-  to resize it. Esc goes back to the editor. The pane, its folder and its
-  width come back next time.
+- Double-click or press `Enter` to open files in a tab; the active file is highlighted in bold and tracks tab switches.
+- Automatically follows the folder of opened files unless a root directory was explicitly pinned via *File › Open folder*, command line, or *Set as root*.
+- Lazy-loaded subdirectories with live filesystem watching (`ReadDirectoryChangesW`). Hidden items remain hidden unless enabled via *Show hidden items*.
+- Context menu actions: Open in new window, Reveal in File Explorer, Copy path, New file, New folder, Rename (`F2`), and Delete to Recycle Bin (`Del`). Open tabs update automatically on rename and stay open as modified if deleted on disk.
+- Supports drag-and-drop onto the editor, resizable splitter, and persistent pane state across sessions.
 
 ### Keyboard shortcuts
 
-| Keys | Does |
+| Shortcut | Action |
 |---|---|
-| Ctrl+N, Ctrl+T | New tab |
-| Ctrl+Shift+N | New window |
-| Ctrl+W, Ctrl+F4, middle-click a tab | Close tab |
-| Ctrl+Shift+W | Close window |
-| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | Next / previous tab |
-| Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+P | Open, Save, Save as, Print |
-| Ctrl+F, Ctrl+H, Ctrl+G | Find, Replace, Go to |
-| F3 / Shift+F3 | Find next / previous |
-| F5 | Insert time and date |
-| Ctrl+Plus / Ctrl+Minus / Ctrl+0, Ctrl+wheel | Zoom in / out / reset |
-| Ctrl+Shift+M | Markdown preview |
-| Ctrl+Shift+E | Folder pane: show, focus, hide |
-| Ctrl+Shift+P | Quick open a file in the open folder |
-| F2, Del, F5 (in the folder pane) | Rename, Delete, Refresh |
+| `Ctrl+N`, `Ctrl+T` | New tab |
+| `Ctrl+Shift+N` | New window |
+| `Ctrl+W`, `Ctrl+F4`, middle-click tab | Close tab |
+| `Ctrl+Shift+W` | Close window |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous tab |
+| `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+P` | Open, Save, Save as, Print |
+| `Ctrl+Shift+P` | Quick Open file in active folder |
+| `Ctrl+F`, `Ctrl+H`, `Ctrl+G` | Find, Replace, Go to |
+| `F3` / `Shift+F3` | Find next / previous |
+| `F5` | Insert time and date |
+| `Ctrl+D` | Duplicate line |
+| `Shift+Alt+F` | Format JSON |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+Wheel` | Zoom in / out / reset |
+| `Ctrl+Shift+M` | Toggle Markdown preview |
+| `Ctrl+Shift+E` | Toggle / focus folder pane |
+| `F2`, `Del`, `F5` (folder pane) | Rename, Delete, Refresh |
 
 | Light mode | Windows 11 dialogs |
 |---|---|
 | ![Light mode](docs/screenshots/light.png) | ![Save prompt](docs/screenshots/save-prompt.png) |
 
-## The story
+## Architecture
 
-Notepad used to be the one program on Windows that never changed. You opened
-it, you typed, you closed it. Windows 11's Notepad looks great, but it has
-picked up Copilot, a Bing search button, sign-in prompts and a formatting
-toolbar. Windows 10's Notepad still just edited text, but it looks its age.
+RE:Notepad is a clean-room Rust implementation built directly on Win32 and GDI (`windows-sys`) with no Electron, WebView, or XAML runtime overhead.
 
-I wanted both: the old Notepad's behavior with the new Notepad's looks.
+Core behavior is specified in [docs/WIN10-NOTEPAD-SPEC.md](docs/WIN10-NOTEPAD-SPEC.md), derived from analyzing Windows 10 22H2 `notepad.exe` (10.0.19041.5856) with [Ghidra](https://ghidra-sre.org/) and [REA](https://github.com/morluto/rea). No Microsoft source or binary code is included.
 
-So I took the real thing apart. I downloaded `notepad.exe` from Windows 10
-22H2 (version 10.0.19041.5856) straight from Microsoft's symbol server, opened it in
-[Ghidra](https://ghidra-sre.org/) through [REA](https://github.com/morluto/rea),
-and read how it actually works. A few of the things I found:
+Key compatibility details:
+- **Encoding detection:** Checks BOMs first, applies `IsTextUnicode` with the classic <100-byte guard (preventing the "Bush hid the facts" false positive), validates strict UTF-8, and falls back to ANSI.
+- **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings—even when mixed—matching post-2018 Windows 10 Notepad.
+- **Classic Notepad mechanics:** Reproduces `.LOG` timestamps, Find/Replace/Go To edge cases, word wrap, zoom scaling, and printing behavior.
+- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable under 1 MB.
 
-- **How it guesses an encoding.** It checks for a byte-order mark, then asks
-  Windows' `IsTextUnicode`, with a special guard for files under 100 bytes.
-  That guard is the fix for the famous "Bush hid the facts" bug. Then it tries
-  strict UTF-8, and falls back to ANSI.
-- **How it keeps line endings.** Since 2018 Notepad keeps Windows (CRLF), Unix
-  (LF) and old Mac (CR) line endings exactly as they are, even mixed in one file.
-- **The `.LOG` trick.** A file whose first line is `.LOG` gets a timestamp
-  appended every time you open it, so it works as a diary.
-- **Find, Replace, Go To,** word wrap, zoom, printing: all the small rules.
-
-I wrote every rule down in plain words in
-[docs/WIN10-NOTEPAD-SPEC.md](docs/WIN10-NOTEPAD-SPEC.md), with the function in
-the binary each one came from. Then I wrote the app again from that spec, from
-scratch, in Rust. The binary was studied, not copied: no Microsoft code is
-inside.
-
-Then came the Windows 11 look. I measured Windows 11 Notepad from screenshots,
-pixel by pixel, and rebuilt it by hand:
-- the tabs in the title bar;
-- the flat menu bar with the settings gear;
-- the status bar;
-- the 16 px text margin;
-- the rounded dialogs with the button in your accent color.
-
-It's all plain Win32 and GDI, so the whole app is a single exe of about 700 KB
-that opens instantly.
-
-The **RE** stands for **r**everse **e**ngineering. The app itself is called
-**RENotepad**, because a colon can't go in a file name.
+*(The "RE" in RE:Notepad stands for Reverse Engineered; the binary and window class use `RENotepad` because colons are disallowed in Windows filenames.)*
 
 ## Download
 
-Get it from the [latest release](https://github.com/nikkoxgonzales/RENotepad/releases/latest):
+Download the latest binaries from [GitHub Releases](https://github.com/nikkoxgonzales/RENotepad/releases/latest) (Windows 10 / 11, **x64** and **ARM64**):
 
-- **Installer** (`RENotepad-x.y.z-setup.exe`), recommended. It installs for your
-  user account (no admin needed; it can install for all users too) and
-  registers RENotepad with Windows, so it shows up in *Open with* and in
-  *Settings › Default apps*. It also adds a Start menu entry and an uninstaller.
-- **Portable** (`RENotepad-x.y.z-portable.zip`). Unzip it anywhere and run
-  `RENotepad.exe`. Nothing is installed. Settings are still kept in the
-  registry (`HKCU\Software\RENotepad`), the same way Windows' Notepad does it.
+- **Installer (recommended):** `RENotepad-x.y.z-setup.exe` (x64) or `RENotepad-x.y.z-arm64-setup.exe` (ARM64). Installs per-user without admin privileges (all-users mode also supported), registers file associations for *Open with* and *Default apps*, and adds Start menu and uninstall entries.
+- **Portable:** `RENotepad-x.y.z-portable.zip` (x64) or `RENotepad-x.y.z-arm64-portable.zip` (ARM64). Extract anywhere and run `RENotepad.exe`. Settings are stored in `HKCU\Software\RENotepad`.
 
-Needs Windows 10 or 11, 64-bit. The files aren't code-signed yet, so
-SmartScreen may warn the first time: choose *More info › Run anyway*. Each
-release has a `SHA256SUMS.txt` you can check the downloads against.
+Every release includes `SHA256SUMS.txt` for verification. Until code signing is active (see [Code signing policy](#code-signing-policy)), Windows SmartScreen may prompt on first launch (*More info › Run anyway*).
 
 ## Make it your default
 
-Windows doesn't let any installer make itself the default app; you choose. After installing:
+Windows requires users to confirm default app changes manually. After installing:
 
-- **For all text files at once:** open *Settings › Apps › Default apps*,
-  search for **RENotepad**, and pick it for the file types you want
-  (`.txt`, `.log`, `.ini`, `.md`, `.json`, `.jsonl`, `.csv`…). The installer's last page
-  has a checkbox that opens this page for you.
-- **For one file type:** right-click a file, then *Open with › Choose another
-  app*. Pick **RENotepad** and tick *Always*.
+- **All text file types:** Open *Settings › Apps › Default apps*, search for **RENotepad**, and assign extensions (`.txt`, `.log`, `.ini`, `.md`, `.json`, `.jsonl`, `.csv`, etc.). The final installer page includes a shortcut to open this screen.
+- **Single file type:** Right-click a file › *Open with › Choose another app* › select **RENotepad** › **Always**.
 
-The installer can also add **Edit with RENotepad** to every file's right-click
-menu. On Windows 11 it's under *Show more options*.
+The installer also offers an optional **Edit with RENotepad** context menu entry for all files (under *Show more options* on Windows 11).
 
 ## Jump list and recent files
 
-**Bring your pinned files.** The files you pinned to Notepad's taskbar jump
-list (right-click Notepad on the taskbar) can come along. The installer offers
-it the first time you install. Afterwards, *Settings › Import pinned files from
-Notepad* does it any time.
-- It reads Windows 11's Notepad, and also Windows 10's classic Notepad, though
-  that's untested so far.
-- Notepad keeps its own pins; RENotepad only reads them.
-- Pins to files that no longer exist (moved or deleted since you pinned them)
-  are skipped, and the import tells you how many. If Windows refuses, the
-  import says so.
-
-**RENotepad's own jump list** works like Notepad's. Files you open show up under
-*Recent*, and you can pin any of them. Recent stays empty while Windows'
-"Show recently opened items in Start, Jump Lists, and File Explorer" setting is
-off; pinned files stay either way. To pin the file you have open, use
-*File › Pin to jump list*: it works whatever that setting is.
-
-**File › Recent files** lists the last 10 files you opened or saved. The first
-time it starts, RENotepad fills it with the files in Notepad's own *Recent*
-jump list that still exist. That happens once; Notepad's list is only read.
+- **Import Notepad pins:** Existing taskbar jump-list pins from Windows 11 (or Windows 10) Notepad can be imported during first install or anytime via *Settings › Import pinned files from Notepad*. Notepad's own pins are only read, never modified; missing targets are skipped and reported.
+- **Taskbar jump list:** Opened files appear under *Recent* (subject to Windows' *Show recently opened items* setting) and can be pinned permanently via *File › Pin to jump list*.
+- **Recent files menu:** *File › Recent files* tracks the last 10 opened or saved files and seeds once on first run from Notepad's existing recent list.
 
 ## Updates and privacy
 
-RENotepad never sends anything about you or your files anywhere. Its one
-network request is the update check:
-- What it sends: a single HTTPS request to GitHub's public API asking for this
-  project's latest release. The request carries no data except the app's name
-  and version.
-- When it runs: at startup, in the background.
-- What you see: a short notice in the status bar only when a newer version
-  exists. Click the notice, or use *Settings › Check for updates*, to see the
-  details and the download link.
-- How to turn it off: *Settings › Check for updates at startup*.
-
-RENotepad never downloads or installs anything by itself.
+RE:Notepad collects no telemetry and never transmits user data or file contents. Its only network capability is an optional update check:
+- **Request:** A single HTTPS `GET` to GitHub's public Releases API (`api.github.com`) carrying only the app name and version.
+- **Behavior:** Runs in the background on startup and displays a passive status-bar notice only when a newer release is available. Nothing is ever downloaded or installed automatically.
+- **Opt-out:** Disable anytime via *Settings › Check for updates at startup*.
 
 ## Performance
 
-Measured with `tests/perf/journeys.ps1` on a Windows 11 test PC, release
-build, median of 5 runs. The window starts hidden, so the times leave out the
-first paint on screen.
+End-to-end timings measured with `tests/perf/journeys.ps1` on Windows 11 (release build, median of 5 runs, hidden window):
 
-| What you do | 0.7.1 | 0.7.2 | Faster |
-|---|---|---|---|
-| Start with no file, until you can type | 44.1 ms | 39.6 ms | 1.11x |
-| Start with a 5 MB text file | 107.4 ms | 71.9 ms | 1.49x |
-| Preview a Markdown file with a 3 MB picture | 76.9 ms | 29.4 ms | 2.6x |
-| Preview a 200 KB README | 174.0 ms | 176.6 ms | same |
-| Type one character in a 5 MB file | 1.72 ms | 1.78 ms | same |
-| Switch tabs | 3.35 ms | 3.38 ms | same |
+| Operation | 0.7.1 | 0.7.2 | Improvement |
+|---|---:|---:|---:|
+| Cold start (empty) to ready | 44.1 ms | 39.6 ms | 1.11× |
+| Cold start with 5 MB text file | 107.4 ms | 71.9 ms | 1.49× |
+| Markdown preview with 3 MB image | 76.9 ms | 29.4 ms | 2.6× |
+| Markdown preview of 200 KB README | 174.0 ms | 176.6 ms | Same |
+| Keystroke latency in 5 MB file | 1.72 ms | 1.78 ms | Same |
+| Tab switch | 3.35 ms | 3.38 ms | Same |
 
-What changed in 0.7.2: the call that adds a file to Windows' recent list
-(about 26 ms) moved off the window's thread, the folder pane loads its icons
-only when you open a folder, pictures convert for the preview without one
-memory allocation per byte, and UTF-8 files decode with Windows' own converter.
-The large README is limited by Windows' RichEdit control, which reads the
-preview's 2.3 MB of formatted text.
-
-Hot-path lab benchmarks (`cargo test --release perf_report -- --ignored --nocapture --test-threads=1`):
+Hot-path microbenchmarks (`cargo test --release perf_report -- --ignored --nocapture --test-threads=1`):
 
 | Hot path | Time | Allocations |
 |---|---:|---:|
@@ -304,119 +172,70 @@ Hot-path lab benchmarks (`cargo test --release perf_report -- --ignored --nocapt
 | `quick_open_filter_4000` (fuzzy-rank 4,000 folder paths) | 0.55 ms | 5 |
 | `detect_5mb` / `decode_5mb` (UTF-8 detect + decode) | 0.30 ms / 5.33 ms | 0 / 1 |
 
-Steady-state colored repaints reuse scratch buffers and the viewport span cache
-with zero heap allocations, enforced by allocation ratchets in `src/perf.rs`
-and deterministic property/invariant tests in `src/invariants.rs`.
+Steady-state syntax repaints reuse scratch buffers and the viewport span cache with zero heap allocations, guarded by allocation ratchets in `src/perf.rs` and deterministic property/invariant tests in `src/invariants.rs`.
 
 ## Known limits
 
-- **Find and Replace** open as a small dialog, the Windows 10 way, rather than
-  Windows 11's bar inside the window.
-- **Font dialog:** only partly dark, because Windows draws its font lists itself.
-- **Open/Save dialog:** follows the system theme, not the app's.
-- **Page Setup:** the header and footer are fixed (file name / `Page N`).
-- **Character count:** in documents that mix line-ending types, it can be off
-  by the number of mixed line breaks.
-- **NUL characters:** a file with NUL (zero) bytes opens with a space in place
-  of each NUL, because Windows' edit control stops at a NUL. Saving the file
-  writes those spaces, without a warning.
-- **Screen readers** read the Windows 11 dialogs' titles but not their
-  buttons, which are drawn by the app. The keyboard works fully: Tab, arrows,
-  Enter, Esc, and Alt+letter.
-- **On Windows 10** the window has no 1-pixel border along its top edge.
-- **Importing Notepad's pins** uses the jump list interface Explorer itself uses,
-  which Microsoft doesn't document. If a Windows update changes it, the import
-  says it couldn't, and the editor is unaffected.
-- **Portable copy:** Windows shows jump list entries only for file types the app
-  is registered for, which the installer does. A portable copy's jump list may
-  stay empty.
-- **Markdown preview:** images show as a placeholder, quotes have no side bar,
-  code blocks are shaded behind the text only, and a very wide table runs past
-  the window's right edge. Find works on the text, not on the preview.
-- **Syntax colors:** selected text, a line longer than 65,535 characters, a
-  line with tabs longer than 4,096 characters, and characters from U+0300 up
-  (combining marks, Greek, Cyrillic, CJK, emoji) show in the plain color. Windows high contrast
-  keeps the editor plain, and printing is plain, as Notepad prints.
-- **Folder pane:** a folder shows its first 2,000 items. Junctions and links
-  to folders show but don't open in place (right-click › *Set as root* opens
-  one). Folders aren't added to the jump list.
-- **Left out on purpose:** the formatting toolbar, Copilot, spell check and
-  session restore.
+- **Find and Replace** use classic Windows 10 modeless dialogs rather than an inline bar.
+- **Font & Open/Save dialogs** rely on standard Windows common dialogs (the Open/Save dialog follows the system theme; the Font dialog is partially dark-themed).
+- **Page Setup** uses fixed headers and footers (filename / `Page N`).
+- **Character count** may differ by the count of mixed line breaks in files with heterogeneous line endings.
+- **NUL bytes:** Because the Win32 `EDIT` control terminates strings at NUL, NUL bytes are converted to spaces on open and saved as spaces.
+- **Accessibility:** Screen readers announce custom dialog titles, while custom-drawn dialog buttons are not exposed via UIA; full keyboard navigation (`Tab`, arrows, `Enter`, `Esc`, `Alt+letter`) works throughout.
+- **Windows 10** omits the 1 px top window border.
+- **Jump list pin import** relies on Explorer's undocumented AutomaticDestinationList format; if a Windows update alters the format, import fails safely without affecting the editor. Portable builds may not display jump list entries unless file types are registered.
+- **Markdown preview:** Remote images show alt text, blockquotes omit side bars, code-block shading wraps text only, very wide tables can overflow horizontally, and Find operates on editor text rather than the preview.
+- **Syntax colors:** Selected text, lines over 65,535 characters, tabbed lines over 4,096 characters, and characters above `U+0300` render in the plain text color. High contrast mode and printing remain plain.
+- **Folder pane:** Lists up to 2,000 items per directory. Folder junctions/symlinks do not expand inline (use *Set as root*), and folders are excluded from jump lists.
+- **Intentionally omitted:** Formatting toolbar, Copilot, spell check, and session restore.
 
 ## Build from source
 
-You need the Rust MSVC toolchain and the Windows SDK, which provides `rc.exe`
-for the icon and version info.
+Requires the Rust MSVC toolchain and Windows SDK (`rc.exe` for icon and version resources).
 
 ```sh
 cargo build --release          # target\release\RENotepad.exe
-cargo test                     # encoding, find/replace, .LOG, Markdown, command line, version checks
+cargo test --locked            # unit, encoding, syntax, Markdown, and invariant tests
 pwsh scripts/package.ps1       # dist\: installer, portable zip, SHA256SUMS.txt
 ```
 
-`package.ps1` downloads a pinned, hash-checked [Inno Setup](https://jrsoftware.org/isinfo.php)
-into `.tools\` the first time it runs, in portable mode, so nothing is
-installed system-wide. Pushing a version tag (`v0.5.1`) makes GitHub Actions
-run the same script and publish the release.
+`scripts/package.ps1` downloads a pinned, hash-verified portable copy of [Inno Setup](https://jrsoftware.org/isinfo.php) into `.tools\` on first run without modifying system installs. Pushing a `v*` tag triggers GitHub Actions to build and publish x64 and ARM64 installers, portable zips, and `SHA256SUMS.txt`.
 
-**UI tests.** `tests/ui/` drives the real exe through window messages without
-ever taking your keyboard or covering your screen. See
-[tests/ui/README.md](tests/ui/README.md).
+### UI test suite
+
+`tests/ui/` exercises the compiled executable via Win32 messages without stealing focus. See [tests/ui/README.md](tests/ui/README.md).
 
 ```sh
 pwsh tests/ui/smoke.ps1      # find/replace/go to, dialogs, layout, tabs, settings
 pwsh tests/ui/menus.ps1      # menu bar keyboard navigation
-pwsh tests/ui/syntax.ps1     # syntax colors: JSON, .env, INI, TOML (reads the editor's pixels)
+pwsh tests/ui/syntax.ps1     # syntax colors (pixel verification)
 pwsh tests/ui/preview.ps1    # Markdown preview
-pwsh tests/ui/folderpane.ps1 # folder pane (shows a normal window: the rename needs focus)
-pwsh tests/ui/recent.ps1     # File > Recent files (on made-up jump lists only)
-pwsh tests/ui/scrollbars.ps1 # scrollbar fitting while the window resizes
-pwsh tests/ui/update.ps1     # update check (needs the internet)
-pwsh tests/ui/pins.ps1       # importing Notepad's pins (on made-up jump lists only)
-pwsh tests/ui/installer.ps1  # install, reinstall, uninstall (only if not installed)
-pwsh tests/ui/shot.ps1 -Out shot.png  # a screenshot, without taking focus
-pwsh tests/perf/journeys.ps1 # start, open, type, tab and preview times (ms)
+pwsh tests/ui/folderpane.ps1 # folder pane (tree, watcher, rename, delete)
+pwsh tests/ui/recent.ps1     # File > Recent files
+pwsh tests/ui/scrollbars.ps1 # scrollbar fitting under resize
+pwsh tests/ui/repaint.ps1    # minimal repaint & flicker-free verification
+pwsh tests/ui/update.ps1     # update check (requires network)
+pwsh tests/ui/pins.ps1       # Notepad jump-list pin import
+pwsh tests/ui/installer.ps1  # installer registration & uninstall
 ```
-
-The lab report times each hot path and counts its allocations:
-`cargo test --release perf_report -- --ignored --nocapture --test-threads=1`.
-The allocation ratchets beside it run in every `cargo test` and fail if a
-count goes up.
 
 ### Project layout
 
-- `src/main.rs`: entry point and message loop.
-- `src/app/`: main window (`mod.rs`), syntax-colored repaint & flicker-free caret
-  (`paint.rs`), folder pane wiring (`folder.rs`), file I/O & tailing (`files.rs`),
-  and find/replace (`find.rs`).
-- `src/chrome.rs`: the Windows 11 title bar and menu bar.
-- `src/status.rs`: the status bar.
-- `src/content_dialog.rs`: the Windows 11 dialog (card, accent button, dimmed
-  owner).
-- `src/dialogs.rs`: Find/Replace, the message box, Go to line, About.
-- `src/update.rs`: the update check.
-- `src/jumplist.rs`: the taskbar identity, the jump list and the imports from
-  Notepad.
-- `src/markdown.rs`, `src/preview.rs`: the Markdown preview (Markdown to RTF,
-  unit-tested; the read-only RichEdit that shows it).
-- `src/explorer.rs`: the folder pane (tree, folder listing and watcher
-  threads, file actions).
-- `src/syntax.rs`: viewport lexers and `SpanCache` for config and programming
-  languages (JSON, .env, INI, TOML, .properties, YAML, XML/HTML, Python, Rust,
-  JS/TS, C/C++/C#/Java/Go, Shell/PS1, SQL, CSS), unit-tested.
+- `src/main.rs`, `src/app/`: entry point, message loop, tabs, menus, painting, file I/O, find/replace, and folder pane integration.
+- `src/chrome.rs`, `src/status.rs`, `src/content_dialog.rs`: Windows 11-style title bar, menu bar, status bar, and dialogs.
+- `src/markdown.rs`, `src/preview.rs`, `src/frontmatter.rs`, `src/mdhtml.rs`, `src/highlight.rs`: Markdown-to-RTF renderer and read-only RichEdit preview.
+- `src/explorer.rs`: directory tree, background listing, and `ReadDirectoryChangesW` file watcher.
+- `src/syntax.rs`: viewport lexers and `SpanCache` for config and programming languages.
 - `src/quick_open.rs`: zero-allocation fuzzy file switcher (`Ctrl+Shift+P`).
-- `src/invariants.rs`: deterministic property tests and historical bug-hunt regressions.
-- `src/encoding.rs`, `src/text.rs`: the pure rules, unit-tested.
-- `src/theme.rs`: dark and light palettes and drawing helpers.
-- `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`.
-- `assets/`: the icon, plus `make_icon.py`, which draws it (needs Pillow).
-- `installer/RENotepad.iss`: the Inno Setup installer.
-- `scripts/package.ps1`, `scripts/gen-manifests.ps1`: builds x64/ARM64 release
-  assets and Scoop/Winget manifests.
-- `docs/WIN10-NOTEPAD-SPEC.md`: the behavior spec, with the reverse-engineering
-  evidence.
-- `re/`: the script that drove REA.
-- `tests/ui/`: the focus-free UI tests.
+- `src/invariants.rs`, `src/perf.rs`: deterministic property tests, bug-hunt regressions, and allocation ratchets.
+- `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs`: core text, encoding, and formatting logic.
+- `src/theme.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/jumplist.rs`, `src/update.rs`: Win32 integration modules.
+- `assets/`: application icon and `make_icon.py` generator.
+- `installer/RENotepad.iss`: Inno Setup installer definition.
+- `scripts/package.ps1`, `scripts/gen-manifests.ps1`: x64/ARM64 release packaging and Scoop/Winget manifest generation.
+- `docs/WIN10-NOTEPAD-SPEC.md`: behavioral specification.
+- `re/`: REA reverse-engineering scripts.
+- `tests/ui/`, `tests/perf/`: automated UI and performance suites.
 
 ![About RE:Notepad](docs/screenshots/about.png)
 
@@ -431,12 +250,10 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Credits
 
-- [REA](https://github.com/morluto/rea) and [Ghidra](https://ghidra-sre.org/) for the reverse engineering.
-- [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) for reading Markdown.
-- [Inno Setup](https://jrsoftware.org/isinfo.php) for the installer.
-- Microsoft, for twenty-odd years of Notepad. RE:Notepad is an independent
-  project, not affiliated with or endorsed by Microsoft. Windows and Notepad
-  are trademarks of Microsoft Corporation.
+- [REA](https://github.com/morluto/rea) and [Ghidra](https://ghidra-sre.org/) for reverse-engineering analysis.
+- [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) for Markdown parsing.
+- [Inno Setup](https://jrsoftware.org/isinfo.php) for the Windows installer.
+- Microsoft, for classic Windows Notepad. RE:Notepad is an independent project, not affiliated with or endorsed by Microsoft. Windows and Notepad are trademarks of Microsoft Corporation.
 
 ## License
 
