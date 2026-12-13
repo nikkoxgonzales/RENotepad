@@ -64,65 +64,91 @@ pub fn collect_files(root: &Path, show_hidden: bool, max_files: usize) -> Vec<St
     out
 }
 
-/// Case-insensitive fuzzy/substring score (higher is better, None = no match).
-pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    let q = query.trim().to_ascii_lowercase();
+/// Zero-allocation ASCII case-insensitive substring search.
+fn find_icase(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
+    let n = needle_low.len();
+    if n == 0 {
+        return Some(0);
+    }
+    if n > hay.len() {
+        return None;
+    }
+    let first = needle_low[0];
+    for i in 0..=hay.len() - n {
+        if hay[i].to_ascii_lowercase() == first
+            && hay[i + 1..i + n].iter().zip(&needle_low[1..]).all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Zero-allocation scorer given a pre-lowercased query byte slice.
+pub fn fuzzy_score_lower(q: &[u8], candidate: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
-    let c_low = candidate.to_ascii_lowercase();
-    let base_start = c_low.rfind('/').map_or(0, |i| i + 1);
-    let base = &c_low[base_start..];
+    let c = candidate.as_bytes();
+    let base_start = c.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    let base = &c[base_start..];
 
-    if base == q {
+    if base.len() == q.len() && base.iter().zip(q).all(|(&a, &b)| a.to_ascii_lowercase() == b) {
         return Some(10_000);
     }
-    if base.starts_with(&q) {
+    if base.len() >= q.len() && base[..q.len()].iter().zip(q).all(|(&a, &b)| a.to_ascii_lowercase() == b) {
         return Some(8_000 - (base.len() as i32));
     }
-    if let Some(pos) = base.find(&q) {
+    if let Some(pos) = find_icase(base, q) {
         return Some(6_000 - (pos as i32 * 4) - (base.len() as i32));
     }
-    if let Some(pos) = c_low.find(&q) {
-        return Some(4_000 - (pos as i32 * 2) - (c_low.len() as i32));
+    if let Some(pos) = find_icase(c, q) {
+        return Some(4_000 - (pos as i32 * 2) - (c.len() as i32));
     }
 
-    // Subsequence match with bonus for consecutive characters and segment starts.
     let mut score: i32 = 1_000;
-    let mut qi = q.bytes().peekable();
+    let mut qi = 0usize;
     let mut prev_match: Option<usize> = None;
-    for (idx, b) in c_low.bytes().enumerate() {
-        if qi.peek() == Some(&b) {
-            qi.next();
+    for (idx, &raw) in c.iter().enumerate() {
+        if raw.to_ascii_lowercase() == q[qi] {
+            qi += 1;
             if let Some(pm) = prev_match {
                 if idx == pm + 1 {
                     score += 18;
                 }
             }
-            if idx == 0 || idx == base_start || matches!(c_low.as_bytes()[idx - 1], b'/' | b'_' | b'-' | b'.') {
+            if idx == 0 || idx == base_start || matches!(c[idx - 1], b'/' | b'_' | b'-' | b'.') {
                 score += 24;
             }
             if idx >= base_start {
                 score += 8;
             }
             prev_match = Some(idx);
+            if qi == q.len() {
+                return Some(score - (c.len() as i32));
+            }
         }
     }
-    if qi.peek().is_none() {
-        Some(score - (c_low.len() as i32))
-    } else {
-        None
-    }
+    None
+}
+
+/// Case-insensitive fuzzy/substring score (higher is better, None = no match).
+#[cfg(test)]
+pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+    let q = query.trim().to_ascii_lowercase();
+    fuzzy_score_lower(q.as_bytes(), candidate)
 }
 
 /// Filter and rank `files` against `query`, returning at most `limit` matches.
 pub fn filter_files<'a>(files: &'a [String], query: &str, limit: usize) -> Vec<&'a str> {
-    if query.trim().is_empty() {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
         return files.iter().take(limit).map(String::as_str).collect();
     }
+    let qb = q.as_bytes();
     let mut scored: Vec<(i32, &str)> = files
         .iter()
-        .filter_map(|f| fuzzy_score(query, f).map(|sc| (sc, f.as_str())))
+        .filter_map(|f| fuzzy_score_lower(qb, f).map(|sc| (sc, f.as_str())))
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     scored.truncate(limit);

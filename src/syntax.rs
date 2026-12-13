@@ -27,8 +27,22 @@ pub enum Kind {
     Properties,
     /// YAML: `key: value`, `#` comments, strings, numbers, booleans, anchors.
     Yaml,
-    /// XML and friends: `<tag attr="val">`, `<!-- comments -->`, CDATA, entities.
+    /// XML and HTML: `<tag attr="val">`, `<!-- comments -->`, CDATA, entities.
     Xml,
+    /// Python (`.py`, `.pyw`, `.pyi`).
+    Python,
+    /// Rust (`.rs`).
+    Rust,
+    /// JavaScript and TypeScript (`.js`, `.ts`, `.jsx`, `.tsx`, etc.).
+    Js,
+    /// C, C++, C#, Java, Go.
+    CLike,
+    /// Shell and PowerShell (`.sh`, `.bash`, `.zsh`, `.ps1`, etc.).
+    Shell,
+    /// SQL (`.sql`).
+    Sql,
+    /// CSS and SCSS (`.css`, `.scss`).
+    Css,
 }
 
 /// A colored piece of text: [start, end) in UTF-16 units, and its role.
@@ -63,7 +77,14 @@ pub fn kind(path: &str) -> Option<Kind> {
         Some("toml") => Some(Kind::Toml),
         Some("properties") => Some(Kind::Properties),
         Some("yml" | "yaml") => Some(Kind::Yaml),
-        Some("xml" | "csproj" | "vbproj" | "fsproj" | "props" | "targets" | "manifest" | "xaml" | "svg" | "plist" | "nuspec" | "config" | "resx") => Some(Kind::Xml),
+        Some("xml" | "html" | "htm" | "csproj" | "vbproj" | "fsproj" | "props" | "targets" | "manifest" | "xaml" | "svg" | "plist" | "nuspec" | "config" | "resx") => Some(Kind::Xml),
+        Some("py" | "pyw" | "pyi") => Some(Kind::Python),
+        Some("rs") => Some(Kind::Rust),
+        Some("js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx") => Some(Kind::Js),
+        Some("c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "cs" | "java" | "go") => Some(Kind::CLike),
+        Some("sh" | "bash" | "zsh" | "ps1" | "psm1" | "psd1") => Some(Kind::Shell),
+        Some("sql") => Some(Kind::Sql),
+        Some("css" | "scss") => Some(Kind::Css),
         _ => None,
     }
 }
@@ -309,6 +330,8 @@ enum Open {
     XmlComment,
     /// An XML `<![CDATA[ ... ]]>` section spanning multiple lines.
     XmlCdata,
+    /// A `/* ... */` block comment spanning multiple lines.
+    BlockComment,
 }
 
 /// A character that can open a multi-line token in this type: the search
@@ -319,6 +342,10 @@ fn opens_lines(k: Kind, c: u16) -> bool {
         Kind::Toml => c == ch(b'"') || c == ch(b'\''),
         Kind::Properties => c == ch(b'\\'),
         Kind::Xml => c == ch(b'<'),
+        Kind::Python => c == ch(b'"') || c == ch(b'\''),
+        Kind::Rust | Kind::CLike | Kind::Sql | Kind::Css => c == ch(b'/'),
+        Kind::Js => c == ch(b'/') || c == ch(b'`'),
+        Kind::Shell => c == ch(b'"') || c == ch(b'\''),
         Kind::Ini | Kind::Json | Kind::Yaml => false,
     }
 }
@@ -485,6 +512,7 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
             }
             return match k {
                 Kind::Toml => toml_value(&mut o, t, end, le),
+                Kind::Python | Kind::Js | Kind::Shell => code_line(k, &mut o, t, end, le, Open::None),
                 _ => {
                     after_quote(&mut o, t, end, le, b"#");
                     Open::None
@@ -497,6 +525,9 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
         Open::XmlCdata => {
             return xml_line(&mut o, t, ls, le, Open::XmlCdata);
         }
+        Open::BlockComment => {
+            return code_line(k, &mut o, t, ls, le, Open::BlockComment);
+        }
         Open::None => {}
     }
     let s = skip_ws(t, ls, le);
@@ -508,7 +539,8 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
         Kind::Env | Kind::Toml | Kind::Yaml => c == ch(b'#'),
         Kind::Ini => c == ch(b'#') || c == ch(b';'),
         Kind::Properties => c == ch(b'#') || c == ch(b'!'),
-        Kind::Json | Kind::Xml => false,
+        Kind::Python | Kind::Shell => c == ch(b'#'),
+        Kind::Json | Kind::Xml | Kind::Rust | Kind::Js | Kind::CLike | Kind::Sql | Kind::Css => false,
     };
     if comment {
         o.push(s, le, COMMENT);
@@ -536,6 +568,9 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
             Open::None
         }
         Kind::Xml => xml_line(&mut o, t, ls, le, Open::None),
+        Kind::Python | Kind::Rust | Kind::Js | Kind::CLike | Kind::Shell | Kind::Sql | Kind::Css => {
+            code_line(k, &mut o, t, s, le, Open::None)
+        }
         Kind::Json => Open::None,
     }
 }
@@ -1065,6 +1100,317 @@ fn xml_line(o: &mut Out, t: &[u16], ls: usize, le: usize, mut open: Open) -> Ope
     open
 }
 
+
+// ------------------------------------------------------------ span cache
+
+/// Reusable viewport span cache: repeated repaints (cursor blink, selection,
+/// window expose) at the same edit revision and visible range hit in O(1)
+/// with zero allocations.
+#[derive(Default)]
+pub struct SpanCache {
+    rev: u64,
+    kind: Option<Kind>,
+    from: usize,
+    to: usize,
+    spans: Vec<Span>,
+}
+
+impl SpanCache {
+    pub fn get(&mut self, rev: u64, k: Kind, t: &[u16], from: usize, to: usize) -> &[Span] {
+        if self.kind != Some(k) || self.rev != rev || self.from != from || self.to != to {
+            self.spans = spans(k, t, from, to);
+            self.rev = rev;
+            self.kind = Some(k);
+            self.from = from;
+            self.to = to;
+        }
+        &self.spans
+    }
+
+    pub fn invalidate(&mut self) {
+        self.kind = None;
+    }
+}
+
+// ------------------------------------------------------------ code languages
+
+/// Binary search a sorted ASCII keyword slice directly against UTF-16 units
+/// with zero allocations.
+fn kw_in(sorted: &[&[u8]], w: &[u16], nocase: bool) -> bool {
+    if w.is_empty() || w.len() > 24 {
+        return false;
+    }
+    sorted
+        .binary_search_by(|kw| {
+            for (a, &b) in kw.iter().zip(w.iter()) {
+                let b_u8 = if b < 128 {
+                    if nocase { (b as u8).to_ascii_lowercase() } else { b as u8 }
+                } else {
+                    return std::cmp::Ordering::Less;
+                };
+                match a.cmp(&b_u8) {
+                    std::cmp::Ordering::Equal => {}
+                    ord => return ord,
+                }
+            }
+            kw.len().cmp(&w.len())
+        })
+        .is_ok()
+}
+
+const PY_KW: &[&[u8]] = &[
+    b"and", b"as", b"assert", b"async", b"await", b"break", b"case", b"class", b"continue",
+    b"def", b"del", b"elif", b"else", b"except", b"finally", b"for", b"from", b"global",
+    b"if", b"import", b"in", b"is", b"lambda", b"match", b"nonlocal", b"not", b"or", b"pass",
+    b"raise", b"return", b"try", b"while", b"with", b"yield",
+];
+const PY_CONST: &[&[u8]] = &[b"False", b"None", b"True"];
+
+const RS_KW: &[&[u8]] = &[
+    b"Self", b"as", b"async", b"await", b"break", b"const", b"continue", b"crate", b"dyn",
+    b"else", b"enum", b"extern", b"fn", b"for", b"if", b"impl", b"in", b"let", b"loop",
+    b"match", b"mod", b"move", b"mut", b"pub", b"ref", b"return", b"self", b"static",
+    b"struct", b"super", b"trait", b"type", b"unsafe", b"use", b"where", b"while",
+];
+const RS_CONST: &[&[u8]] = &[b"Err", b"None", b"Ok", b"Some", b"false", b"true"];
+
+const JS_KW: &[&[u8]] = &[
+    b"as", b"async", b"await", b"break", b"case", b"catch", b"class", b"const", b"continue",
+    b"debugger", b"declare", b"default", b"delete", b"do", b"else", b"enum", b"export",
+    b"extends", b"finally", b"for", b"from", b"function", b"get", b"if", b"implements",
+    b"import", b"in", b"instanceof", b"interface", b"keyof", b"let", b"new", b"of",
+    b"private", b"protected", b"public", b"readonly", b"return", b"set", b"static", b"super",
+    b"switch", b"this", b"throw", b"try", b"type", b"typeof", b"var", b"void", b"while",
+    b"yield",
+];
+const JS_CONST: &[&[u8]] = &[b"Infinity", b"NaN", b"false", b"null", b"true", b"undefined"];
+
+const CLIKE_KW: &[&[u8]] = &[
+    b"abstract", b"async", b"auto", b"await", b"bool", b"break", b"byte", b"case", b"catch",
+    b"chan", b"char", b"class", b"const", b"continue", b"default", b"defer", b"delete", b"do",
+    b"double", b"else", b"enum", b"extern", b"fallthrough", b"final", b"finally", b"float",
+    b"for", b"foreach", b"func", b"go", b"goto", b"if", b"implements", b"import", b"in",
+    b"inline", b"int", b"interface", b"internal", b"long", b"map", b"namespace", b"new",
+    b"override", b"package", b"private", b"protected", b"public", b"range", b"readonly",
+    b"return", b"sealed", b"select", b"short", b"signed", b"sizeof", b"static", b"string",
+    b"struct", b"switch", b"template", b"this", b"throw", b"try", b"type", b"typedef",
+    b"typename", b"unsigned", b"using", b"var", b"virtual", b"void", b"volatile", b"while",
+];
+const CLIKE_CONST: &[&[u8]] = &[b"NULL", b"false", b"iota", b"nil", b"null", b"nullptr", b"true"];
+
+const SH_KW: &[&[u8]] = &[
+    b"begin", b"break", b"case", b"catch", b"continue", b"do", b"done", b"elif", b"else",
+    b"end", b"esac", b"exit", b"export", b"fi", b"finally", b"for", b"foreach", b"function",
+    b"if", b"in", b"local", b"param", b"process", b"return", b"switch", b"then", b"throw",
+    b"trap", b"try", b"unset", b"until", b"while",
+];
+const SH_CONST: &[&[u8]] = &[b"false", b"null", b"true"];
+
+const SQL_KW: &[&[u8]] = &[
+    b"alter", b"and", b"as", b"asc", b"between", b"by", b"case", b"create", b"delete",
+    b"desc", b"distinct", b"drop", b"else", b"end", b"exists", b"from", b"full", b"group",
+    b"having", b"in", b"index", b"inner", b"insert", b"into", b"is", b"join", b"left",
+    b"like", b"limit", b"not", b"offset", b"on", b"or", b"order", b"outer", b"primary",
+    b"right", b"select", b"set", b"table", b"then", b"union", b"update", b"values", b"view",
+    b"when", b"where", b"with",
+];
+const SQL_CONST: &[&[u8]] = &[b"false", b"null", b"true"];
+
+const CSS_KW: &[&[u8]] = &[b"and", b"from", b"important", b"not", b"only", b"or", b"to"];
+const CSS_CONST: &[&[u8]] = &[b"auto", b"inherit", b"initial", b"none", b"transparent", b"unset"];
+
+fn is_ident_start(c: u16) -> bool {
+    c < 128 && ((c as u8).is_ascii_alphabetic() || c == ch(b'_'))
+}
+
+fn is_ident_cont(c: u16) -> bool {
+    c < 128 && ((c as u8).is_ascii_alphanumeric() || c == ch(b'_'))
+}
+
+fn code_line(k: Kind, o: &mut Out, t: &[u16], ls: usize, le: usize, mut open: Open) -> Open {
+    let mut i = ls;
+    if open == Open::BlockComment {
+        if let Some(end) = find_bytes(t, i, le, b"*/") {
+            o.push(i, end + 2, COMMENT);
+            i = end + 2;
+            open = Open::None;
+        } else {
+            o.push(i, le, COMMENT);
+            return Open::BlockComment;
+        }
+    }
+
+    let (kws, consts, nocase) = match k {
+        Kind::Python => (PY_KW, PY_CONST, false),
+        Kind::Rust => (RS_KW, RS_CONST, false),
+        Kind::Js => (JS_KW, JS_CONST, false),
+        Kind::CLike => (CLIKE_KW, CLIKE_CONST, false),
+        Kind::Shell => (SH_KW, SH_CONST, true),
+        Kind::Sql => (SQL_KW, SQL_CONST, true),
+        Kind::Css => (CSS_KW, CSS_CONST, true),
+        _ => return Open::None,
+    };
+    let has_slash_comm = matches!(k, Kind::Rust | Kind::Js | Kind::CLike | Kind::Css);
+    let has_block_comm = matches!(k, Kind::Rust | Kind::Js | Kind::CLike | Kind::Sql | Kind::Css);
+    let has_hash_comm = matches!(k, Kind::Python | Kind::Shell);
+
+    // C/C++ preprocessor directive at line start (`#include`, `#define`, etc.)
+    if k == Kind::CLike && i < le && t[i] == ch(b'#') {
+        let mut j = skip_ws(t, i + 1, le);
+        while j < le && is_ident_cont(t[j]) {
+            j += 1;
+        }
+        o.push(i, j, KEYWORD);
+        i = j;
+    }
+
+    let mut expect_entity = false;
+    while i < le {
+        let c = t[i];
+        // Comments
+        if has_hash_comm && c == ch(b'#') {
+            o.push(i, le, COMMENT);
+            return Open::None;
+        }
+        if has_slash_comm && c == ch(b'/') && i + 1 < le && t[i + 1] == ch(b'/') {
+            o.push(i, le, COMMENT);
+            return Open::None;
+        }
+        if k == Kind::Sql && c == ch(b'-') && i + 1 < le && t[i + 1] == ch(b'-') {
+            o.push(i, le, COMMENT);
+            return Open::None;
+        }
+        if has_block_comm && c == ch(b'/') && i + 1 < le && t[i + 1] == ch(b'*') {
+            if let Some(end) = find_bytes(t, i + 2, le, b"*/") {
+                o.push(i, end + 2, COMMENT);
+                i = end + 2;
+                continue;
+            }
+            o.push(i, le, COMMENT);
+            return Open::BlockComment;
+        }
+        // Python decorators (`@decorator`) or CSS at-rules (`@media`)
+        if c == ch(b'@') && matches!(k, Kind::Python | Kind::Css | Kind::Js | Kind::CLike) {
+            let mut j = i + 1;
+            while j < le && (is_ident_cont(t[j]) || t[j] == ch(b'.') || t[j] == ch(b'-')) {
+                j += 1;
+            }
+            if j > i + 1 {
+                o.push(i, j, if k == Kind::Css { KEYWORD } else { ENTITY });
+                i = j;
+                continue;
+            }
+        }
+        // Shell/PowerShell `$var` / `${var}` / `$env:PATH`, CSS `--var`
+        if k == Kind::Shell && c == ch(b'$') {
+            if let Some(e) = var_end(t, i, le) {
+                o.push(i, e, VARIABLE);
+                i = e;
+                continue;
+            }
+        }
+        if k == Kind::Css && c == ch(b'-') && i + 1 < le && t[i + 1] == ch(b'-') {
+            let mut j = i + 2;
+            while j < le && (is_ident_cont(t[j]) || t[j] == ch(b'-')) {
+                j += 1;
+            }
+            if j > i + 2 {
+                o.push(i, j, VARIABLE);
+                i = j;
+                continue;
+            }
+        }
+        // CSS hex colors `#fff` / `#1f1f1f`
+        if k == Kind::Css && c == ch(b'#') {
+            let mut j = i + 1;
+            while j < le && t[j] < 128 && (t[j] as u8).is_ascii_hexdigit() {
+                j += 1;
+            }
+            if j > i + 1 {
+                o.push(i, j, CONSTANT);
+                i = j;
+                continue;
+            }
+        }
+        // Strings (single, double, triple-quoted Python, backtick JS)
+        if c == ch(b'"') || c == ch(b'\'') || (k == Kind::Js && c == ch(b'`')) {
+            // Rust lifetimes (`'a`, `'static`): do not treat as unclosed char literal.
+            if k == Kind::Rust && c == ch(b'\'') {
+                let is_char = (i + 2 < le && t[i + 1] != ch(b'\\') && t[i + 2] == ch(b'\''))
+                    || (i + 3 < le && t[i + 1] == ch(b'\\') && t[i + 3] == ch(b'\''));
+                if !is_char {
+                    let mut j = i + 1;
+                    while j < le && is_ident_cont(t[j]) {
+                        j += 1;
+                    }
+                    if j > i + 1 {
+                        o.push(i, j, VARIABLE);
+                        i = j;
+                        continue;
+                    }
+                    i += 1;
+                    continue;
+                }
+            }
+            let triple = k == Kind::Python && i + 2 < le && t[i + 1] == c && t[i + 2] == c;
+            let esc = c != ch(b'\'') || matches!(k, Kind::Python | Kind::Js | Kind::CLike | Kind::Rust);
+            let body_start = i + if triple { 3 } else { 1 };
+            let (end, closed) = quote_end(t, body_start, le, c, triple, esc);
+            let interp = (k == Kind::Shell && c == ch(b'"')) || (k == Kind::Js && c == ch(b'`'));
+            string_body(o, t, i, end, interp, esc);
+            if !closed && (triple || (k == Kind::Js && c == ch(b'`')) || k == Kind::Shell) {
+                return Open::Quote { q: c, triple };
+            }
+            i = end;
+            continue;
+        }
+        // Numbers
+        if (ch(b'0')..=ch(b'9')).contains(&c) {
+            let mut j = i + 1;
+            while j < le && (is_ident_cont(t[j]) || t[j] == ch(b'.')) {
+                j += 1;
+            }
+            o.push(i, j, CONSTANT);
+            i = j;
+            continue;
+        }
+        // Identifiers, keywords, constants, function/class definitions & calls
+        if is_ident_start(c) {
+            let mut j = i + 1;
+            while j < le && (is_ident_cont(t[j]) || (k == Kind::Css && t[j] == ch(b'-'))) {
+                j += 1;
+            }
+            let w = &t[i..j];
+            if expect_entity {
+                o.push(i, j, ENTITY);
+                expect_entity = false;
+            } else if kw_in(kws, w, nocase) {
+                o.push(i, j, KEYWORD);
+                if matches!(k, Kind::Python | Kind::Rust | Kind::Js | Kind::CLike | Kind::Shell) {
+                    expect_entity = kw_in(&[b"class", b"def", b"enum", b"fn", b"func", b"function", b"interface", b"struct", b"trait"], w, false);
+                }
+            } else if kw_in(consts, w, nocase) {
+                o.push(i, j, CONSTANT);
+            } else if k == Kind::Css && skip_ws(t, j, le) < le && t[skip_ws(t, j, le)] == ch(b':') {
+                o.push(i, j, KEY);
+            } else if k == Kind::Rust && j < le && t[j] == ch(b'!') {
+                o.push(i, j + 1, ENTITY);
+                i = j + 1;
+                continue;
+            } else if j < le && t[j] == ch(b'(') {
+                o.push(i, j, ENTITY);
+            }
+            i = j;
+            continue;
+        }
+        if !is_ws(c) {
+            expect_entity = false;
+        }
+        i += 1;
+    }
+    open
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1454,7 +1800,7 @@ mod tests {
                 s.push_str(parts[(seed >> 16) as usize % parts.len()]);
             }
             let t = w(&s);
-            for k in [Kind::Env, Kind::Ini, Kind::Toml, Kind::Properties, Kind::Yaml, Kind::Xml] {
+            for k in [Kind::Env, Kind::Ini, Kind::Toml, Kind::Properties, Kind::Yaml, Kind::Xml, Kind::Python, Kind::Rust, Kind::Js, Kind::CLike, Kind::Shell, Kind::Sql, Kind::Css] {
                 for from in 0..=t.len() {
                     let sp = spans(k, &t, from, t.len());
                     let mut last = 0;
@@ -1528,6 +1874,57 @@ mod tests {
         assert_eq!(find_role("id"), Some(KEY));
         assert_eq!(find_role("\"42\""), Some(STRING));
         assert_eq!(find_role("&amp;"), Some(CONSTANT));
+    }
+
+    #[test]
+    fn programming_languages_go_by_file_name() {
+        for (p, k) in [
+            ("app.py", Kind::Python),
+            ("main.rs", Kind::Rust),
+            ("index.ts", Kind::Js),
+            ("App.tsx", Kind::Js),
+            ("server.go", Kind::CLike),
+            ("lib.cpp", Kind::CLike),
+            ("Program.cs", Kind::CLike),
+            ("build.ps1", Kind::Shell),
+            ("deploy.sh", Kind::Shell),
+            ("schema.sql", Kind::Sql),
+            ("styles.css", Kind::Css),
+            ("index.html", Kind::Xml),
+        ] {
+            assert_eq!(kind(p), Some(k), "{p}");
+        }
+    }
+
+    #[test]
+    fn python_and_rust_color_keywords_defs_strings_and_comments() {
+        let py = "@cache\ndef greet(name):\n    # say hi\n    msg = \"hello\"\n    return True\n";
+        let t = w(py);
+        let sp = spans(Kind::Python, &t, 0, t.len());
+        let find_role = |needle: &str| {
+            let at = py.find(needle).unwrap();
+            sp.iter().find(|&&(a, _, _)| a == at).map(|&(_, _, r)| r)
+        };
+        assert_eq!(find_role("@cache"), Some(ENTITY));
+        assert_eq!(find_role("def"), Some(KEYWORD));
+        assert_eq!(find_role("greet"), Some(ENTITY));
+        assert_eq!(find_role("# say hi"), Some(COMMENT));
+        assert_eq!(find_role("\"hello\""), Some(STRING));
+        assert_eq!(find_role("True"), Some(CONSTANT));
+
+        let rs = "/* block\ncomment */\npub fn main() {\n    let x: &'static str = \"ok\";\n    println!(\"{}\", x);\n}\n";
+        let tr = w(rs);
+        let spr = spans(Kind::Rust, &tr, 0, tr.len());
+        let fr = |needle: &str| {
+            let at = rs.find(needle).unwrap();
+            spr.iter().find(|&&(a, _, _)| a == at).map(|&(_, _, r)| r)
+        };
+        assert_eq!(fr("/* block"), Some(COMMENT));
+        assert_eq!(fr("comment */"), Some(COMMENT));
+        assert_eq!(fr("pub"), Some(KEYWORD));
+        assert_eq!(fr("main"), Some(ENTITY));
+        assert_eq!(fr("'static"), Some(VARIABLE));
+        assert_eq!(fr("println!"), Some(ENTITY));
     }
 }
 

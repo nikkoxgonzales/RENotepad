@@ -121,6 +121,7 @@ impl App {
         d.brackets = None;
         let log = text::is_log_file(&content);
         let end = content.len();
+        d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
         if log {
             unsafe {
@@ -190,6 +191,7 @@ impl App {
         d.disk_stamp = file_stamp(path);
         d.hist.reset();
         d.brackets = None;
+        d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
         self.update_status();
         self.fit_scrollbars();

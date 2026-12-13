@@ -234,7 +234,8 @@ impl App {
             with_edit_text(e, |t| {
                 let k_lo = ((clip.top.max(view.top) - top) / lh).max(0) as usize;
                 let k_hi = ((clip.bottom.min(view.bottom) - 1 - top) / lh).max(0) as usize;
-                let mut vs = Vec::with_capacity(k_hi - k_lo + 2);
+                let mut vs = std::mem::take(&mut self.paint_vs);
+                vs.clear();
                 for k in k_lo..=k_hi + 1 {
                     match line_index(first + k) {
                         Some(li) if li <= t.len() => vs.push(li),
@@ -242,12 +243,19 @@ impl App {
                     }
                 }
                 if vs.is_empty() {
+                    self.paint_vs = vs;
                     return;
                 }
                 let lines = vs.len().min(k_hi - k_lo + 1);
                 let end_of = |j: usize| vs.get(j + 1).copied().unwrap_or(t.len()).min(t.len());
-                let spans = syntax::spans(kind, t, vs[0], end_of(lines - 1));
+                let rev = self.docs[self.cur].rev;
+                let from_off = vs[0];
+                let to_off = end_of(lines - 1);
+                let mut cache = std::mem::take(&mut self.span_cache);
+                let spans = cache.get(rev, kind, t, from_off, to_off);
                 if spans.is_empty() {
+                    self.span_cache = cache;
+                    self.paint_vs = vs;
                     return;
                 }
                 let ext = |a: usize, b: usize| -> i32 {
@@ -283,12 +291,18 @@ impl App {
                     }
                     break;
                 }
-                let Some(xoff) = xoff else { return };
+                let Some(xoff) = xoff else {
+                    self.span_cache = cache;
+                    self.paint_vs = vs;
+                    return;
+                };
                 let x0 = view.left - xoff;
                 // The tab stop width, from a visible line that starts with a tab.
                 let mut tab: Option<Option<i32>> = None;
-                let mut xs: Vec<i32> = Vec::new();
-                let mut dx: Vec<i32> = Vec::new();
+                let mut xs = std::mem::take(&mut self.paint_xs);
+                let mut dx = std::mem::take(&mut self.paint_dx);
+                xs.clear();
+                dx.clear();
                 let mut j_span = 0;
                 for j in 0..lines {
                     let (ls, le) = (vs[j], line_end(j));
@@ -408,6 +422,10 @@ impl App {
                         }
                     }
                 }
+                self.span_cache = cache;
+                self.paint_vs = vs;
+                self.paint_xs = xs;
+                self.paint_dx = dx;
             });
             SelectObject(dc, old);
         }

@@ -164,6 +164,8 @@ struct Doc {
     disk_stamp: Option<(std::time::SystemTime, u64)>,
     /// Watch the file on disk and auto-reload to the bottom when it changes.
     follow_tail: bool,
+    /// Monotonic edit revision; invalidates the viewport span cache.
+    rev: u64,
 }
 
 /// Where `capture` puts the change that it found.
@@ -279,6 +281,12 @@ pub struct App {
     paint_line: (i32, i32),
     /// Re-entrancy guard while the external-change reload prompt is open.
     prompting_reload: bool,
+    /// Cached viewport syntax spans (O(1) hit on unchanged repaints).
+    span_cache: syntax::SpanCache,
+    /// Reusable scratch buffers for colored painting (0 allocs per steady paint).
+    paint_vs: Vec<usize>,
+    paint_xs: Vec<i32>,
+    paint_dx: Vec<i32>,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -345,6 +353,10 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             colored_painted: false,
             paint_line: (16, 0),
             prompting_reload: false,
+            span_cache: syntax::SpanCache::default(),
+            paint_vs: Vec::new(),
+            paint_xs: Vec::new(),
+            paint_dx: Vec::new(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -1211,11 +1223,12 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false });
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
         self.switch_to(self.docs.len() - 1);
     }
 
     fn switch_to(&mut self, i: usize) {
+        self.span_cache.invalidate();
         if i >= self.docs.len() {
             return;
         }
@@ -2216,6 +2229,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
                         EDITED.with(|f| f.set(true));
+                        a.doc_mut().rev = a.doc().rev.wrapping_add(1);
                         if !SUPPRESS.with(|f| f.get()) {
                             a.capture(Route::Record);
                         }
