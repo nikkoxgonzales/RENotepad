@@ -1,0 +1,416 @@
+use super::*;
+
+impl App {
+    // ------------------------------------------------------------ brackets
+
+    /// Outline the bracket at the caret and its partner. Invalidates the old
+    /// and new outlines; `paint_brackets` draws them after the control paints.
+    pub(super) fn update_brackets(&mut self) {
+        let e = self.edit();
+        if e.is_null() || !self.preview().is_null() {
+            return;
+        }
+        let (s, end) = self.sel();
+        let pair = if s == end { lines::match_bracket(&self.doc().shadow, s) } else { None };
+        self.doc_mut().brackets = pair;
+        unsafe {
+            let scroll = (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ));
+            let cells = self.bracket_cells(e);
+            // The caret event comes after each caret move: an outline that
+            // did not change needs no paint (a paint costs about 1 ms).
+            let key = |c: &[Option<RECT>; 2]| c.map(|r| r.map(|r| (r.left, r.top, r.right, r.bottom)));
+            if scroll == self.bracket_scroll && key(&cells) == key(&self.bracket_rects) {
+                return;
+            }
+            let mut old = self.bracket_rects;
+            if scroll != self.bracket_scroll && old.iter().any(Option::is_some) {
+                if scroll.1 != self.bracket_scroll.1 {
+                    InvalidateRect(e, std::ptr::null(), 0);
+                    old = [None, None];
+                } else {
+                    // The control scrolled the old outline along with the text.
+                    // A cell is one line high.
+                    for r in old.iter_mut().flatten() {
+                        OffsetRect(r, 0, (self.bracket_scroll.0 - scroll.0) as i32 * (r.bottom - r.top));
+                    }
+                }
+            }
+            for r in old.iter().chain(cells.iter()).flatten() {
+                InvalidateRect(e, r, 0);
+            }
+        }
+    }
+
+    /// The editor cells of the outlined brackets that show, in client coordinates.
+    pub(super) fn bracket_cells(&self, e: HWND) -> [Option<RECT>; 2] {
+        let Some((a, b)) = self.doc().brackets else { return [None, None] };
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let dc = GetDC(e);
+            let old = SelectObject(dc, self.font as _);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            SelectObject(dc, old);
+            ReleaseDC(e, dc);
+            let zoom = self.doc().zoom.max(1);
+            let line_h = (tm.tmHeight * zoom / 100).max(1);
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r != -1).then_some(((r & 0xFFFF) as i16 as i32, ((r >> 16) & 0xFFFF) as i16 as i32))
+            };
+            let cell = |i: usize| -> Option<RECT> {
+                let (x, y) = pos(i)?;
+                let w = match pos(i + 1) {
+                    Some((x2, y2)) if y2 == y && x2 > x => x2 - x,
+                    _ => (tm.tmAveCharWidth * zoom / 100).max(1),
+                };
+                let r = RECT { left: x, top: y, right: x + w, bottom: y + line_h };
+                (r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom).then_some(r)
+            };
+            [cell(a), cell(b)]
+        }
+    }
+
+    /// After the editor paints: draw the bracket outlines over it, into `into`
+    /// (the colored paint's memory DC), or on the screen when it is null.
+    pub(super) fn paint_brackets(&mut self, e: HWND, into: HDC) {
+        if e != self.edit() || !self.preview().is_null() {
+            return;
+        }
+        let cells = self.bracket_cells(e);
+        self.bracket_rects = cells;
+        self.bracket_scroll = unsafe { (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ)) };
+        if cells.iter().all(Option::is_none) {
+            return;
+        }
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let dc = if into.is_null() {
+                HideCaret(e);
+                GetDC(e)
+            } else {
+                into
+            };
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, view.left, view.top, view.right, view.bottom);
+            let brush = CreateSolidBrush(theme::palette().text_secondary);
+            for r in cells.iter().flatten() {
+                FrameRect(dc, r, brush);
+            }
+            DeleteObject(brush as _);
+            RestoreDC(dc, saved);
+            if into.is_null() {
+                ReleaseDC(e, dc);
+                ShowCaret(e);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ syntax colors
+
+    /// The active editor gets colors: the setting is on, the tab shows its
+    /// text (no preview), its file has a colored type (`syntax::kind`), no
+    /// IME composition runs and Windows high contrast is off.
+    pub(super) fn colors_on(&self) -> bool {
+        self.settings.syntax && self.composing != self.edit() && self.preview().is_null() && self.syntax_kind().is_some() && !theme::high_contrast()
+    }
+
+    /// The colored file type of the active tab, by its file name.
+    pub(super) fn syntax_kind(&self) -> Option<syntax::Kind> {
+        self.docs.get(self.cur).and_then(|d| d.path.as_deref()).and_then(syntax::kind)
+    }
+
+    /// The editor font at the editor's zoom. The control scales the font
+    /// height by the zoom and rounds it (measured to the pixel, SYNTAX.md).
+    pub(super) fn syntax_font(&mut self, e: HWND) -> HFONT {
+        let (mut num, mut den) = (0i32, 0i32);
+        unsafe { SendMessageW(e, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
+        if num <= 0 || den <= 0 {
+            (num, den) = (1, 1);
+        }
+        let key = (self.font as usize, num, den);
+        if self.syn_font.is_null() || self.syn_key != key {
+            unsafe {
+                if !self.syn_font.is_null() {
+                    DeleteObject(self.syn_font);
+                }
+                let mut lf: LOGFONTW = std::mem::zeroed();
+                GetObjectW(self.font, std::mem::size_of::<LOGFONTW>() as i32, &mut lf as *mut LOGFONTW as *mut _);
+                lf.lfHeight = scaled_height(lf.lfHeight, num, den);
+                self.syn_font = CreateFontIndirectW(&lf);
+            }
+            self.syn_key = key;
+        }
+        self.syn_font
+    }
+
+    /// WM_PAINT of a colored editor, double-buffered: the control paints into
+    /// a memory bitmap, the colors and the bracket outlines go on top, and one
+    /// BitBlt puts it on the screen. So no frame shows the text plain.
+    pub(super) fn paint_colored(&mut self, e: HWND) -> LRESULT {
+        unsafe {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(e, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(e, &mut rc);
+            let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+            if self.paint_buf.0.is_null() || self.paint_buf.2 != w || self.paint_buf.3 != h {
+                if !self.paint_buf.0.is_null() {
+                    DeleteDC(self.paint_buf.0);
+                    DeleteObject(self.paint_buf.1);
+                }
+                let dc = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, w, h);
+                SelectObject(dc, bmp);
+                self.paint_buf = (dc, bmp, w, h);
+            }
+            let p = ps.rcPaint;
+            // A paint with nothing to update (an internal paint) would still
+            // cost the control's whole draw.
+            if p.right <= p.left || p.bottom <= p.top {
+                EndPaint(e, &ps);
+                return 0;
+            }
+            let mdc = self.paint_buf.0;
+            let saved = SaveDC(mdc);
+            IntersectClipRect(mdc, p.left, p.top, p.right, p.bottom);
+            // The control's WM_PRINTCLIENT erase leaves the 16 px inset alone
+            // (EDIT has no class brush), and a new bitmap is black: fill it
+            // with the brush the control paints its background with.
+            let brush = SendMessageW(GetParent(e), WM_CTLCOLOREDIT, mdc as usize, e as isize) as HBRUSH;
+            FillRect(mdc, &p, if brush.is_null() { GetSysColorBrush(COLOR_WINDOW) } else { brush });
+            DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
+            self.paint_colors(e, mdc, &p);
+            RestoreDC(mdc, saved);
+            self.paint_brackets(e, mdc);
+            BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);
+            EndPaint(e, &ps);
+        }
+        self.colored_painted = true;
+        0
+    }
+
+    /// The colored spans of the lines in `clip`, over the control's paint in
+    /// `dc`. Positions come from GDI extents from the line start: one
+    /// EM_POSFROMCHAR costs 26 to 50 µs in a big file. A selected character, a
+    /// tab and a character at or above U+0300 keep the control's own paint.
+    // The line number j also gives the line's y and end: an index reads best.
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn paint_colors(&mut self, e: HWND, dc: HDC, clip: &RECT) {
+        let Some(kind) = self.syntax_kind() else { return };
+        let font = self.syntax_font(e);
+        let (bg, colors) = theme::syntax_colors();
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let (mut ss, mut se) = (0u32, 0u32);
+            SendMessageW(e, EM_GETSEL, &mut ss as *mut u32 as usize, &mut se as *mut u32 as isize);
+            let sel = (ss as usize, se as usize);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r as i32 != -1).then_some(((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32))
+            };
+            let line_index = |l: usize| -> Option<usize> {
+                let r = SendMessageW(e, EM_LINEINDEX, l, 0) as i32;
+                (r >= 0).then_some(r as usize)
+            };
+            let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+            let Some(l0) = line_index(first) else {
+                SelectObject(dc, old);
+                return;
+            };
+            let p0 = pos(l0);
+            let lh = match (p0, line_index(first + 1).and_then(pos)) {
+                (Some(a), Some(b)) if b.1 > a.1 => b.1 - a.1,
+                _ => tm.tmHeight.max(1),
+            };
+            let top = p0.map_or(view.top, |p| p.1);
+            self.paint_line = (lh, top);
+            with_edit_text(e, |t| {
+                let k_lo = ((clip.top.max(view.top) - top) / lh).max(0) as usize;
+                let k_hi = ((clip.bottom.min(view.bottom) - 1 - top) / lh).max(0) as usize;
+                let mut vs = Vec::with_capacity(k_hi - k_lo + 2);
+                for k in k_lo..=k_hi + 1 {
+                    match line_index(first + k) {
+                        Some(li) if li <= t.len() => vs.push(li),
+                        _ => break,
+                    }
+                }
+                if vs.is_empty() {
+                    return;
+                }
+                let lines = vs.len().min(k_hi - k_lo + 1);
+                let end_of = |j: usize| vs.get(j + 1).copied().unwrap_or(t.len()).min(t.len());
+                let spans = syntax::spans(kind, t, vs[0], end_of(lines - 1));
+                if spans.is_empty() {
+                    return;
+                }
+                let ext = |a: usize, b: usize| -> i32 {
+                    if b <= a {
+                        return 0;
+                    }
+                    let mut sz = SIZE::default();
+                    GetTextExtentPoint32W(dc, t[a..].as_ptr(), (b - a) as i32, &mut sz);
+                    sz.cx
+                };
+                let line_end = |j: usize| {
+                    let (ls, mut le) = (vs[j], end_of(j));
+                    while le > ls && (t[le - 1] == 10 || t[le - 1] == 13) {
+                        le -= 1;
+                    }
+                    le
+                };
+                // The horizontal scroll in pixels, from one visible character
+                // of the first line with text and no tab before it.
+                let mut xoff: Option<i32> = None;
+                for j in 0..lines {
+                    let (ls, le) = (vs[j], line_end(j));
+                    if le <= ls || le - ls > syntax::MAX_LINE {
+                        continue;
+                    }
+                    let y = top + (k_lo + j) as i32 * lh;
+                    let a = if le - ls > 256 { char_at(e, view.left, y + lh / 2, ls).min(le - 1) } else { ls };
+                    if t[ls..a].contains(&9) {
+                        continue;
+                    }
+                    if let Some((x, _)) = pos(a) {
+                        xoff = Some(ext(ls, a) - (x - view.left));
+                    }
+                    break;
+                }
+                let Some(xoff) = xoff else { return };
+                let x0 = view.left - xoff;
+                // The tab stop width, from a visible line that starts with a tab.
+                let mut tab: Option<Option<i32>> = None;
+                let mut xs: Vec<i32> = Vec::new();
+                let mut dx: Vec<i32> = Vec::new();
+                let mut j_span = 0;
+                for j in 0..lines {
+                    let (ls, le) = (vs[j], line_end(j));
+                    if le <= ls || le - ls > syntax::MAX_LINE {
+                        continue;
+                    }
+                    let y = top + (k_lo + j) as i32 * lh;
+                    while j_span < spans.len() && spans[j_span].1 <= ls {
+                        j_span += 1;
+                    }
+                    if j_span >= spans.len() || spans[j_span].0 >= le {
+                        continue;
+                    }
+                    // xs[i - fv]: the x of character i, for fv..=lv.
+                    let tabbed = t[ls..le].contains(&9);
+                    let (fv, lv) = if !tabbed {
+                        let (fv, base) = if le - ls > 256 && xoff > 0 {
+                            let mut fit = 0;
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[ls..].as_ptr(), (le - ls) as i32, xoff, &mut fit, std::ptr::null_mut(), &mut sz);
+                            let fv = (ls + fit.max(0) as usize).saturating_sub(1).max(ls);
+                            (fv, ext(ls, fv))
+                        } else {
+                            (ls, 0)
+                        };
+                        let lv = if le - fv > 256 {
+                            let mut fit = 0;
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[fv..].as_ptr(), (le - fv) as i32, (view.right - view.left) + xoff - base + 64, &mut fit, std::ptr::null_mut(), &mut sz);
+                            (fv + fit.max(0) as usize + 2).min(le)
+                        } else {
+                            le
+                        };
+                        dx.resize(lv - fv, 0);
+                        let mut sz = SIZE::default();
+                        if lv > fv {
+                            GetTextExtentExPointW(dc, t[fv..].as_ptr(), (lv - fv) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
+                        }
+                        xs.clear();
+                        xs.push(x0 + base);
+                        xs.extend(dx.iter().map(|d| x0 + base + d));
+                        (fv, lv)
+                    } else {
+                        let width = *tab.get_or_insert_with(|| {
+                            (0..lines).find(|&j| t.get(vs[j]) == Some(&9)).and_then(|j| pos(vs[j] + 1)).map(|(x, _)| x - x0).filter(|w| *w > 0)
+                        });
+                        // A very long tabbed line: plain. With no tab stop to measure
+                        // from, each tab costs one EM_POSFROMCHAR (26 to 50 µs in a big
+                        // file): a row of more than 64 tabs stays plain.
+                        if le - ls > 4096 || (width.is_none() && t[ls..le].iter().filter(|&&c| c == 9).count() > 64) {
+                            continue;
+                        }
+                        // Each tab moves to the next stop from the line start.
+                        // With no line that starts with a tab on the screen
+                        // (`key<TAB>= value`), the control gives the x after
+                        // each tab: one EM_POSFROMCHAR for each tab.
+                        xs.clear();
+                        let mut x = x0;
+                        xs.push(x);
+                        let mut i = ls;
+                        while i < le {
+                            if t[i] == 9 {
+                                x = match width {
+                                    Some(tw) => x0 + ((x - x0) / tw + 1) * tw,
+                                    // A tab at the row end: nothing is drawn after it.
+                                    None if i + 1 >= le => x,
+                                    None => match pos(i + 1) {
+                                        Some((px, _)) => px,
+                                        None => break,
+                                    },
+                                };
+                                xs.push(x);
+                                i += 1;
+                                continue;
+                            }
+                            let mut k = i;
+                            while k < le && t[k] != 9 {
+                                k += 1;
+                            }
+                            dx.resize(k - i, 0);
+                            let mut sz = SIZE::default();
+                            GetTextExtentExPointW(dc, t[i..].as_ptr(), (k - i) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut sz);
+                            xs.extend(dx.iter().map(|d| x + d));
+                            x += *dx.last().unwrap_or(&0);
+                            i = k;
+                        }
+                        // The control gave no x for a tab: plain.
+                        if xs.len() != le - ls + 1 {
+                            continue;
+                        }
+                        (ls, le)
+                    };
+                    let mut q = j_span;
+                    while q < spans.len() && spans[q].0 < le {
+                        let (s0, e0, role) = spans[q];
+                        q += 1;
+                        let (a, b) = (s0.max(ls).max(fv), e0.min(le).min(lv));
+                        let mut p = a;
+                        while p < b {
+                            let keep = |i: usize| (i >= sel.0 && i < sel.1) || t[i] == 9 || t[i] >= 0x300;
+                            if keep(p) {
+                                p += 1;
+                                continue;
+                            }
+                            let mut k = p;
+                            while k < b && !keep(k) {
+                                k += 1;
+                            }
+                            let (x, x_end) = (xs[p - fv], xs[k - fv]);
+                            let cell = RECT { left: x.max(view.left), top: y.max(view.top), right: x_end.min(view.right), bottom: (y + lh).min(view.bottom) };
+                            if cell.right > cell.left && cell.bottom > cell.top {
+                                SetTextColor(dc, colors[role as usize]);
+                                SetBkColor(dc, bg);
+                                ExtTextOutW(dc, x, y, ETO_OPAQUE | ETO_CLIPPED, &cell, t[p..].as_ptr(), (k - p) as u32, std::ptr::null());
+                            }
+                            p = k;
+                        }
+                    }
+                }
+            });
+            SelectObject(dc, old);
+        }
+    }
+
+}

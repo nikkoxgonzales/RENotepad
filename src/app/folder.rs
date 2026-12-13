@@ -1,0 +1,229 @@
+use super::*;
+
+impl App {
+    // ------------------------------------------------------------ folder pane
+
+    /// Lay out again after the pane showed, hid or changed width.
+    pub(super) fn relayout(&mut self) {
+        self.layout();
+        self.fit_scrollbars();
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+    }
+
+    /// A new root for the pane (None = no folder), with where it came from.
+    pub(super) fn set_root(&mut self, root: Option<std::path::PathBuf>, kind: settings::RootKind) {
+        self.assign_root(root, kind);
+        self.follow_tab();
+    }
+
+    /// Store a root without revealing: the caller continues with follow_tab.
+    pub(super) fn assign_root(&mut self, root: Option<std::path::PathBuf>, kind: settings::RootKind) {
+        self.settings.folder_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+        self.settings.folder_root_kind = kind;
+        self.explorer.set_root(root);
+        self.revealed = None;
+    }
+
+    /// Open a chosen folder in the pane and show it, or close it and hide the pane.
+    pub(super) fn set_folder(&mut self, root: Option<std::path::PathBuf>) {
+        self.settings.folder_pane = root.is_some();
+        let kind = if root.is_some() { settings::RootKind::Chosen } else { settings::RootKind::Automatic };
+        self.set_root(root, kind);
+        self.relayout();
+    }
+
+    /// File › Open folder...
+    pub(super) fn quick_open(&mut self) {
+        let root = self
+            .explorer
+            .root()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| {
+                self.doc()
+                    .path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
+            });
+        let Some(root) = root else {
+            self.set_message("Open a file or folder first.");
+            return;
+        };
+        if let Some(path) = quick_open::show(self.hwnd, &root, self.settings.show_hidden) {
+            self.open_path(&path.to_string_lossy(), None);
+        }
+    }
+
+    pub(super) fn open_folder(&mut self) {
+        let start = self.explorer.root().map(|r| r.to_path_buf()).or_else(|| self.doc().path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|d| d.to_path_buf()));
+        if let Some(dir) = filedlg::pick_folder(self.hwnd, start.as_deref()) {
+            self.set_folder(Some(dir.into()));
+        }
+    }
+
+    /// Show or hide the pane. Showing it with no root roots it at the active
+    /// file's folder (automatic), else asks for a folder (chosen).
+    /// false = the user cancelled.
+    pub(super) fn show_pane(&mut self, on: bool) -> bool {
+        if on && self.explorer.root().is_none() {
+            let dir = self.doc().path.as_deref().and_then(|p| std::path::Path::new(p).parent()).filter(|d| d.is_dir()).map(|d| d.to_path_buf());
+            let (root, kind) = match dir {
+                Some(d) => (d, settings::RootKind::Automatic),
+                None => match filedlg::pick_folder(self.hwnd, None) {
+                    Some(d) => (std::path::PathBuf::from(d), settings::RootKind::Chosen),
+                    None => return false,
+                },
+            };
+            self.settings.folder_pane = true;
+            self.set_root(Some(root), kind);
+        } else {
+            self.settings.folder_pane = on;
+            if on {
+                self.follow_tab();
+            }
+        }
+        self.relayout();
+        true
+    }
+
+    pub(super) fn pane_on(&self) -> bool {
+        self.settings.folder_pane && self.explorer.root().is_some()
+    }
+
+    pub(super) fn focus_in_tree(&self) -> bool {
+        let f = unsafe { GetFocus() };
+        !f.is_null() && (f == self.explorer.hwnd || unsafe { IsChild(self.explorer.hwnd, f) } != 0)
+    }
+
+    /// Ctrl+Shift+E: hidden → show and focus; shown → focus; focused → hide.
+    pub(super) fn folder_pane_key(&mut self) {
+        if !self.pane_on() {
+            if self.show_pane(true) && self.pane_shown() {
+                unsafe { SetFocus(self.explorer.hwnd) };
+            }
+        } else if self.focus_in_tree() {
+            self.show_pane(false);
+            unsafe { SetFocus(self.view()) };
+        } else if self.pane_shown() {
+            unsafe { SetFocus(self.explorer.hwnd) };
+        }
+    }
+
+    /// A command on the folder pane's selected item (or its root).
+    pub(super) fn tree_command(&mut self, id: u16) {
+        use explorer::*;
+        if id == CMD_OPEN_FOLDER {
+            return self.open_folder();
+        }
+        let Some(t) = self.explorer.target() else { return };
+        let folder = if t.kind == Kind::File { t.path.parent().map(|p| p.to_path_buf()) } else { Some(t.path.clone()) };
+        match id {
+            CMD_OPEN if t.kind == Kind::File => self.open_path(&t.path.to_string_lossy(), None),
+            CMD_OPEN | CMD_TOGGLE => self.explorer.toggle(),
+            CMD_NEW_WINDOW => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg(&t.path).spawn();
+                }
+            }
+            CMD_REVEAL => reveal_in_explorer(&t.path),
+            CMD_COPY_PATH => copy_text(self.hwnd, &t.path.to_string_lossy()),
+            CMD_NEW_FILE | CMD_NEW_FOLDER => {
+                if let Some(dir) = folder {
+                    if let Err(e) = self.explorer.create_new(&dir, id == CMD_NEW_FOLDER) {
+                        self.error(&e);
+                    }
+                }
+            }
+            CMD_RENAME => self.explorer.start_rename(),
+            CMD_DELETE if t.kind != Kind::Root => self.delete_path(&t.path),
+            CMD_SET_ROOT if t.kind != Kind::File => self.set_root(Some(t.path), settings::RootKind::Chosen),
+            CMD_REFRESH => self.explorer.refresh_all(),
+            CMD_COLLAPSE_ALL => self.explorer.collapse_all(),
+            CMD_SHOW_HIDDEN => {
+                self.settings.show_hidden = !self.settings.show_hidden;
+                self.explorer.show_hidden = self.settings.show_hidden;
+                self.explorer.refresh_all();
+            }
+            CMD_CLOSE_FOLDER => self.set_folder(None),
+            _ => {}
+        }
+    }
+
+    /// Delete from the pane: to the Recycle Bin. A tab of a deleted file stays
+    /// open, marked modified, so its text can still be saved.
+    pub(super) fn delete_path(&mut self, path: &std::path::Path) {
+        let inside = |d: &Doc| d.path.as_deref().is_some_and(|p| explorer::rel_components(path, std::path::Path::new(p)).is_some());
+        let unsaved = (0..self.docs.len()).any(|i| inside(&self.docs[i]) && self.doc_modified(i));
+        if unsaved {
+            let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            let msg = format!("{name} is open with unsaved changes.\n\nMove it to the Recycle Bin anyway? Its tab stays open, so you can still save the text.");
+            if dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("&Delete", IDYES), ("Cancel", IDCANCEL)]) != IDYES {
+                return;
+            }
+        }
+        if !explorer::recycle(self.hwnd, path) {
+            return;
+        }
+        self.explorer.forget(path);
+        for d in self.docs.iter_mut().filter(|d| inside(d)) {
+            unsafe { SendMessageW(d.edit, EM_SETMODIFY, 1, 0) };
+            d.hist.forget_saved();
+        }
+        self.update_title();
+        self.invalidate_chrome();
+    }
+
+    /// Run a folder pane action that came out of a tree notification.
+    pub(super) fn folder_action(&mut self, act: explorer::Action) {
+        use explorer::Action;
+        match act {
+            Action::Open(p) => self.open_path(&p.to_string_lossy(), None),
+            Action::Command(c) => self.tree_command(c),
+            Action::FocusEditor => unsafe {
+                SetFocus(self.view());
+            },
+            Action::FollowTab => self.follow_tab(),
+            Action::Drag(p) => unsafe {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
+                if GetKeyState(VK_LBUTTON as i32) < 0 {
+                    self.drag_file = Some(p);
+                    SetCapture(self.hwnd);
+                }
+            },
+            Action::Rename { id, name } => match self.explorer.rename(id, &name) {
+                Ok(Some((old, new))) => {
+                    let (old, new) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
+                    for d in &mut self.docs {
+                        if let Some(p) = d.path.as_mut() {
+                            if explorer::rel_components(std::path::Path::new(&old), std::path::Path::new(p.as_str())).is_some() {
+                                *p = format!("{new}{}", &p[old.len()..]);
+                            }
+                        }
+                    }
+                    self.revealed = None;
+                    self.update_title();
+                    self.invalidate_chrome();
+                }
+                Ok(None) => self.follow_tab(),
+                Err(e) => {
+                    self.error(&e);
+                    self.follow_tab();
+                }
+            },
+        }
+    }
+
+    /// Drop of a file dragged out of the pane: on the editor, or on the title bar
+    /// and the menu bar, opens it. The status bar and the pane do not.
+    pub(super) fn end_file_drag(&mut self, x: i32, y: i32) {
+        let Some(path) = self.drag_file.take() else { return };
+        unsafe { ReleaseCapture() };
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetClientRect(self.hwnd, &mut rc) };
+        let sh = if self.settings.status_bar { self.status.height() } else { 0 };
+        let on_target = x >= 0 && x < rc.right && y >= 0 && y < rc.bottom - sh && (y < self.chrome.top_height() || x >= self.editor_left());
+        if on_target {
+            self.open_path(&path.to_string_lossy(), None);
+        }
+    }
+
+}
