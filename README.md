@@ -29,7 +29,7 @@ Dark by default. No Copilot, no Bing, no sign-in, no telemetry. Just text.
 | Markdown | | formatting toolbar | read-only preview |
 | Folder pane | | | ✓ (off by default) |
 | Copilot, Bing search, sign-in | | ✓ | |
-| Size | built in | Store app | one exe, about 700 KB |
+| Size | built in | Store app | one exe, under 1 MB |
 
 RE:Notepad keeps what Windows 10's Notepad did and how it did it, and takes
 only the look from Windows 11.
@@ -48,8 +48,9 @@ It's the classic Notepad, minus the extras.
     dimmed window, with the main button in your accent color.
 - **Tabs:** a dot on a tab means unsaved changes. Opening a file that's
   already open switches to its tab.
-- **File:** New tab, New window, Open, Open folder, Recent files, Save, Save as (with an
-  Encoding picker), Save all, Page setup, Print, Close tab, Close window.
+- **File:** New tab, New window, Open, Open folder, Quick open (Ctrl+Shift+P),
+  Recent files, Save, Save as (with an Encoding picker), Save all, Page setup,
+  Print, Close tab, Close window.
 - **Edit:** Undo and Redo (many steps, Ctrl+Z / Ctrl+Y), Cut, Copy, Paste,
   Delete, Find, Find next/previous, Replace, Go to, Select all, Time/Date,
   Duplicate line (Ctrl+D), Format JSON (Shift+Alt+F), Font.
@@ -60,24 +61,27 @@ It's the classic Notepad, minus the extras.
   The tab is not marked as changed, and a save writes the formatted text.
   Turn it off with *gear › Format minified JSON files on open*. `.jsonl` files
   open as they are, one record on each line.
-- **Syntax colors:** config files show their parts in GitHub's dark or light
-  colors. Other files stay plain. Turn it off with *View › Syntax colors*.
-  - JSON: keys, strings, numbers, `true` / `false` / `null`, and `//` and
-    `/* */` comments. The files: `.json`, `.jsonc`, `.json5`, `.jsonl`,
-    `.ndjson`, `.geojson`, `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`,
-    `.jshintrc`, `.swcrc`.
-  - `.env` files (`.env`, `.env.local`, `.env.production`, `prod.env`…):
-    names, `export`, quoted values, `${VAR}` and `$VAR`, and `#` comments.
-  - INI files (`.ini`, `.cfg`, `.conf`, `.inf`, `.editorconfig`,
-    `.gitconfig`, `.npmrc`): `[sections]`, keys, quoted values, numbers,
-    `true` / `yes` / `on`…, and `;` and `#` comments.
-  - TOML (`.toml`, `Cargo.lock`): tables, keys, strings, numbers, dates and
-    comments. Java `.properties`: keys and comments.
+- **Syntax colors:** config and source code files show their parts in GitHub's
+  dark or light colors. Other files stay plain. Turn it off with *View › Syntax colors*.
+  - **Config & markup:** JSON (`.json`, `.jsonc`, `.json5`, `.jsonl`, `.ndjson`,
+    `.geojson`, `.har`, `.webmanifest`, `.babelrc`, `.eslintrc`, `.jshintrc`, `.swcrc`),
+    `.env` (`.env`, `.env.local`, `prod.env`…), INI (`.ini`, `.cfg`, `.conf`, `.inf`,
+    `.editorconfig`, `.gitconfig`, `.npmrc`), TOML (`.toml`, `Cargo.lock`),
+    Java `.properties`, YAML (`.yml`, `.yaml`), and XML / HTML (`.xml`, `.html`,
+    `.htm`, `.csproj`, `.svg`, `.xaml`, `.config`, `.manifest`).
+  - **Programming languages:** Python (`.py`, `.pyw`, `.pyi`), Rust (`.rs`),
+    JavaScript & TypeScript (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`),
+    C / C++ / C# / Java / Go (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.cs`, `.java`, `.go`),
+    Shell & PowerShell (`.sh`, `.bash`, `.zsh`, `.ps1`, `.psm1`, `.psd1`),
+    SQL (`.sql`), and CSS / SCSS (`.css`, `.scss`).
 
-  Only the lines on the screen are colored, so a 20 MB `.jsonl` or a 100,000-line
-  `.env` scrolls as fast as a small file. Code blocks for these file types in
-  the Markdown preview get the same colors.
-- **View:** Zoom, Status bar, Word wrap, Syntax colors, Folder pane, Markdown preview.
+  Only the lines on the screen are lexed and their spans are cached per document
+  revision (0 allocations on cache hits), so a 20 MB `.jsonl` or a 500 KB `.py`
+  file repaints and scrolls as fast as a small file. Code blocks in the Markdown
+  preview share the same palette.
+- **View:** Zoom, Status bar, Word wrap, Syntax colors, Follow tail (streams
+  appended lines from log files every 500 ms), Folder pane, Markdown preview.
+  Open files also check for external changes on disk when the window activates.
 - **Status bar:** line and column, the character count ("5 of 120
   characters" while text is selected), then zoom, line endings and encoding.
 - **Encodings:** ANSI, UTF-8, UTF-8 with BOM, UTF-16 LE/BE, detected the way
@@ -149,6 +153,7 @@ Ctrl+Shift+E. It shows one folder as a tree at the left of the window.
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0, Ctrl+wheel | Zoom in / out / reset |
 | Ctrl+Shift+M | Markdown preview |
 | Ctrl+Shift+E | Folder pane: show, focus, hide |
+| Ctrl+Shift+P | Quick open a file in the open folder |
 | F2, Del, F5 (in the folder pane) | Rename, Delete, Refresh |
 
 | Light mode | Windows 11 dialogs |
@@ -289,6 +294,20 @@ memory allocation per byte, and UTF-8 files decode with Windows' own converter.
 The large README is limited by Windows' RichEdit control, which reads the
 preview's 2.3 MB of formatted text.
 
+Hot-path lab benchmarks (`cargo test --release perf_report -- --ignored --nocapture --test-threads=1`):
+
+| Hot path | Time | Allocations |
+|---|---:|---:|
+| `syntax_py_500k_full` (lex 500 KB `.py` end-to-end) | 5.89 ms | 15 |
+| `syntax_py_500k_viewport` (lex 50 visible lines in 500 KB `.py`) | 0.07 ms | 8 |
+| `syntax_py_500k_cached` (cached viewport repaint hit) | 0.00 ms | 0 |
+| `quick_open_filter_4000` (fuzzy-rank 4,000 folder paths) | 0.55 ms | 5 |
+| `detect_5mb` / `decode_5mb` (UTF-8 detect + decode) | 0.30 ms / 5.33 ms | 0 / 1 |
+
+Steady-state colored repaints reuse scratch buffers and the viewport span cache
+with zero heap allocations, enforced by allocation ratchets in `src/perf.rs`
+and deterministic property/invariant tests in `src/invariants.rs`.
+
 ## Known limits
 
 - **Find and Replace** open as a small dialog, the Windows 10 way, rather than
@@ -367,7 +386,9 @@ count goes up.
 ### Project layout
 
 - `src/main.rs`: entry point and message loop.
-- `src/app.rs`: main window, tabs, menus and commands.
+- `src/app/`: main window (`mod.rs`), syntax-colored repaint & flicker-free caret
+  (`paint.rs`), folder pane wiring (`folder.rs`), file I/O & tailing (`files.rs`),
+  and find/replace (`find.rs`).
 - `src/chrome.rs`: the Windows 11 title bar and menu bar.
 - `src/status.rs`: the status bar.
 - `src/content_dialog.rs`: the Windows 11 dialog (card, accent button, dimmed
@@ -380,14 +401,18 @@ count goes up.
   unit-tested; the read-only RichEdit that shows it).
 - `src/explorer.rs`: the folder pane (tree, folder listing and watcher
   threads, file actions).
-- `src/syntax.rs`: the lexers for the syntax colors (JSON, .env, INI, TOML,
-  .properties), unit-tested.
+- `src/syntax.rs`: viewport lexers and `SpanCache` for config and programming
+  languages (JSON, .env, INI, TOML, .properties, YAML, XML/HTML, Python, Rust,
+  JS/TS, C/C++/C#/Java/Go, Shell/PS1, SQL, CSS), unit-tested.
+- `src/quick_open.rs`: zero-allocation fuzzy file switcher (`Ctrl+Shift+P`).
+- `src/invariants.rs`: deterministic property tests and historical bug-hunt regressions.
 - `src/encoding.rs`, `src/text.rs`: the pure rules, unit-tested.
 - `src/theme.rs`: dark and light palettes and drawing helpers.
 - `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`.
 - `assets/`: the icon, plus `make_icon.py`, which draws it (needs Pillow).
 - `installer/RENotepad.iss`: the Inno Setup installer.
-- `scripts/package.ps1`: builds the release assets.
+- `scripts/package.ps1`, `scripts/gen-manifests.ps1`: builds x64/ARM64 release
+  assets and Scoop/Winget manifests.
 - `docs/WIN10-NOTEPAD-SPEC.md`: the behavior spec, with the reverse-engineering
   evidence.
 - `re/`: the script that drove REA.
