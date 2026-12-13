@@ -25,6 +25,10 @@ pub enum Kind {
     Toml,
     /// Java `.properties`: `key=value`, `key: value` or `key value`, `\` continues a line.
     Properties,
+    /// YAML: `key: value`, `#` comments, strings, numbers, booleans, anchors.
+    Yaml,
+    /// XML and friends: `<tag attr="val">`, `<!-- comments -->`, CDATA, entities.
+    Xml,
 }
 
 /// A colored piece of text: [start, end) in UTF-16 units, and its role.
@@ -58,6 +62,8 @@ pub fn kind(path: &str) -> Option<Kind> {
         Some("ini" | "cfg" | "conf" | "inf") => Some(Kind::Ini),
         Some("toml") => Some(Kind::Toml),
         Some("properties") => Some(Kind::Properties),
+        Some("yml" | "yaml") => Some(Kind::Yaml),
+        Some("xml" | "csproj" | "vbproj" | "fsproj" | "props" | "targets" | "manifest" | "xaml" | "svg" | "plist" | "nuspec" | "config" | "resx") => Some(Kind::Xml),
         _ => None,
     }
 }
@@ -299,6 +305,10 @@ enum Open {
     Quote { q: u16, triple: bool },
     /// A `.properties` value whose line ends with a backslash.
     Cont,
+    /// An XML `<!-- ... -->` comment spanning multiple lines.
+    XmlComment,
+    /// An XML `<![CDATA[ ... ]]>` section spanning multiple lines.
+    XmlCdata,
 }
 
 /// A character that can open a multi-line token in this type: the search
@@ -308,7 +318,8 @@ fn opens_lines(k: Kind, c: u16) -> bool {
         Kind::Env => c == ch(b'"') || c == ch(b'\'') || c == ch(b'`'),
         Kind::Toml => c == ch(b'"') || c == ch(b'\''),
         Kind::Properties => c == ch(b'\\'),
-        Kind::Ini | Kind::Json => false,
+        Kind::Xml => c == ch(b'<'),
+        Kind::Ini | Kind::Json | Kind::Yaml => false,
     }
 }
 
@@ -480,6 +491,12 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
                 }
             };
         }
+        Open::XmlComment => {
+            return xml_line(&mut o, t, ls, le, Open::XmlComment);
+        }
+        Open::XmlCdata => {
+            return xml_line(&mut o, t, ls, le, Open::XmlCdata);
+        }
         Open::None => {}
     }
     let s = skip_ws(t, ls, le);
@@ -488,10 +505,10 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
     }
     let c = t[s];
     let comment = match k {
-        Kind::Env | Kind::Toml => c == ch(b'#'),
+        Kind::Env | Kind::Toml | Kind::Yaml => c == ch(b'#'),
         Kind::Ini => c == ch(b'#') || c == ch(b';'),
         Kind::Properties => c == ch(b'#') || c == ch(b'!'),
-        Kind::Json => false,
+        Kind::Json | Kind::Xml => false,
     };
     if comment {
         o.push(s, le, COMMENT);
@@ -514,6 +531,11 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
             toml_line(&mut o, t, s, le)
         }
         Kind::Properties => properties_line(&mut o, t, s, le),
+        Kind::Yaml => {
+            yaml_line(&mut o, t, s, le);
+            Open::None
+        }
+        Kind::Xml => xml_line(&mut o, t, ls, le, Open::None),
         Kind::Json => Open::None,
     }
 }
@@ -772,6 +794,275 @@ fn properties_line(o: &mut Out, t: &[u16], s: usize, le: usize) -> Open {
     } else {
         Open::None
     }
+}
+
+
+fn starts_with_bytes(t: &[u16], i: usize, le: usize, pat: &[u8]) -> bool {
+    i + pat.len() <= le && pat.iter().enumerate().all(|(k, &b)| t[i + k] == ch(b))
+}
+
+fn find_bytes(t: &[u16], from: usize, le: usize, pat: &[u8]) -> Option<usize> {
+    if pat.is_empty() || from + pat.len() > le {
+        return None;
+    }
+    (from..=le - pat.len()).find(|&i| starts_with_bytes(t, i, le, pat))
+}
+
+/// YAML line: document markers, list prefix, `key: value`, strings, constants,
+/// anchors/aliases, tags and `#` comments.
+fn yaml_line(o: &mut Out, t: &[u16], s: usize, le: usize) {
+    if (starts_with_bytes(t, s, le, b"---") || starts_with_bytes(t, s, le, b"..."))
+        && (s + 3 == le || is_ws(t[s + 3]))
+    {
+        o.push(s, s + 3, KEYWORD);
+        after_quote(o, t, s + 3, le, b"#");
+        return;
+    }
+    let mut p = s;
+    // Skip leading sequence marker `- ` (can nest: `- - key: val`).
+    while p < le && t[p] == ch(b'-') && (p + 1 == le || is_ws(t[p + 1])) {
+        p = skip_ws(t, p + 1, le);
+    }
+    if p >= le {
+        return;
+    }
+    if t[p] == ch(b'#') {
+        o.push(p, le, COMMENT);
+        return;
+    }
+    // Find `key:` where `:` is followed by end-of-line or whitespace.
+    let mut colon = None;
+    if t[p] == ch(b'"') || t[p] == ch(b'\'') {
+        let q = t[p];
+        let (end, closed) = quote_end(t, p + 1, le, q, false, q == ch(b'"'));
+        if closed {
+            let r = skip_ws(t, end, le);
+            if r < le && t[r] == ch(b':') && (r + 1 == le || is_ws(t[r + 1])) {
+                o.push(p, end, KEY);
+                colon = Some(r);
+            }
+        }
+    } else {
+        let mut i = p;
+        while i < le {
+            if t[i] == ch(b'#') && i > p && is_ws(t[i - 1]) {
+                break;
+            }
+            if t[i] == ch(b':') && (i + 1 == le || is_ws(t[i + 1])) {
+                let ke = trim_end(t, p, i);
+                if ke > p {
+                    o.push(p, ke, KEY);
+                    colon = Some(i);
+                }
+                break;
+            }
+            i += 1;
+        }
+    }
+    let v = match colon {
+        Some(c) => skip_ws(t, c + 1, le),
+        None => p,
+    };
+    if v >= le {
+        return;
+    }
+    yaml_value(o, t, v, le);
+}
+
+fn yaml_value(o: &mut Out, t: &[u16], mut i: usize, le: usize) {
+    if t[i] == ch(b'#') {
+        o.push(i, le, COMMENT);
+        return;
+    }
+    // Block scalar indicator: |, >, |-, >-, |+, >+
+    if t[i] == ch(b'|') || t[i] == ch(b'>') {
+        let mut e = i + 1;
+        if e < le && (t[e] == ch(b'-') || t[e] == ch(b'+')) {
+            e += 1;
+        }
+        if e == le || is_ws(t[e]) {
+            o.push(i, e, KEYWORD);
+            after_quote(o, t, e, le, b"#");
+            return;
+        }
+    }
+    // Quoted scalar
+    if t[i] == ch(b'"') || t[i] == ch(b'\'') {
+        let q = t[i];
+        let (end, _) = quote_end(t, i + 1, le, q, false, q == ch(b'"'));
+        o.push(i, end, STRING);
+        after_quote(o, t, end, le, b"#");
+        return;
+    }
+    // Anchor (&name), alias (*name), or tag (!tag)
+    if t[i] == ch(b'&') || t[i] == ch(b'*') || t[i] == ch(b'!') {
+        let role = if t[i] == ch(b'!') { ENTITY } else { VARIABLE };
+        let mut e = i + 1;
+        while e < le && !is_ws(t[e]) {
+            e += 1;
+        }
+        o.push(i, e, role);
+        let next = skip_ws(t, e, le);
+        if next < le {
+            yaml_value(o, t, next, le);
+        }
+        return;
+    }
+    // Flow collection: scan inline strings, numbers, booleans, comments
+    if t[i] == ch(b'[') || t[i] == ch(b'{') {
+        while i < le {
+            let c = t[i];
+            if c == ch(b'#') && i > 0 && is_ws(t[i - 1]) {
+                o.push(i, le, COMMENT);
+                return;
+            }
+            if c == ch(b'"') || c == ch(b'\'') {
+                let (end, _) = quote_end(t, i + 1, le, c, false, c == ch(b'"'));
+                o.push(i, end, STRING);
+                i = end;
+                continue;
+            }
+            let is_tok = |x: u16| !is_ws(x) && !matches!(x as u8, b',' | b']' | b'}' | b'[' | b'{' | b':') || x >= 128;
+            if is_tok(c) {
+                let mut j = i + 1;
+                while j < le && is_tok(t[j]) {
+                    j += 1;
+                }
+                let r = skip_ws(t, j, le);
+                if r < le && t[r] == ch(b':') {
+                    o.push(i, j, KEY);
+                } else if is_number(t, i, j) || ["true", "false", "null", "yes", "no", "on", "off", "~"].iter().any(|w| word_is(t, i, j, w)) {
+                    o.push(i, j, CONSTANT);
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        return;
+    }
+    // Plain scalar: split off trailing `#` comment after whitespace.
+    let mut c = le;
+    for j in (i + 1)..le {
+        if t[j] == ch(b'#') && is_ws(t[j - 1]) {
+            c = j;
+            break;
+        }
+    }
+    let ve = trim_end(t, i, c);
+    if is_number(t, i, ve) || ["true", "false", "null", "yes", "no", "on", "off", "~"].iter().any(|w| word_is(t, i, ve, w)) {
+        o.push(i, ve, CONSTANT);
+    }
+    o.push(c, le, COMMENT);
+}
+
+fn is_xml_name(c: u16) -> bool {
+    c >= 128 || (c as u8).is_ascii_alphanumeric() || matches!(c as u8, b'_' | b'-' | b'.' | b':')
+}
+
+/// XML line: comments, CDATA, processing instructions, tags, attributes,
+/// quoted values, and `&entity;` references.
+fn xml_line(o: &mut Out, t: &[u16], ls: usize, le: usize, mut open: Open) -> Open {
+    let mut i = ls;
+    while i < le {
+        match open {
+            Open::XmlComment => {
+                if let Some(end) = find_bytes(t, i, le, b"-->") {
+                    o.push(i, end + 3, COMMENT);
+                    i = end + 3;
+                    open = Open::None;
+                } else {
+                    o.push(i, le, COMMENT);
+                    return Open::XmlComment;
+                }
+            }
+            Open::XmlCdata => {
+                if let Some(end) = find_bytes(t, i, le, b"]]>") {
+                    o.push(i, end + 3, STRING);
+                    i = end + 3;
+                    open = Open::None;
+                } else {
+                    o.push(i, le, STRING);
+                    return Open::XmlCdata;
+                }
+            }
+            _ => {
+                let c = t[i];
+                if c == ch(b'<') {
+                    if starts_with_bytes(t, i, le, b"<!--") {
+                        if let Some(end) = find_bytes(t, i + 4, le, b"-->") {
+                            o.push(i, end + 3, COMMENT);
+                            i = end + 3;
+                        } else {
+                            o.push(i, le, COMMENT);
+                            return Open::XmlComment;
+                        }
+                    } else if starts_with_bytes(t, i, le, b"<![CDATA[") {
+                        if let Some(end) = find_bytes(t, i + 9, le, b"]]>") {
+                            o.push(i, end + 3, STRING);
+                            i = end + 3;
+                        } else {
+                            o.push(i, le, STRING);
+                            return Open::XmlCdata;
+                        }
+                    } else if i + 1 < le && (t[i + 1] == ch(b'?') || t[i + 1] == ch(b'!')) {
+                        let end = t[i + 2..le].iter().position(|&x| x == ch(b'>')).map_or(le, |k| i + 2 + k + 1);
+                        o.push(i, end, KEYWORD);
+                        i = end;
+                    } else {
+                        // Opening or closing tag: `<tag attr="val">` or `</tag>`
+                        let mut j = i + 1;
+                        if j < le && t[j] == ch(b'/') {
+                            j += 1;
+                        }
+                        let ns = j;
+                        while j < le && is_xml_name(t[j]) {
+                            j += 1;
+                        }
+                        if j > ns {
+                            o.push(ns, j, ENTITY);
+                        }
+                        while j < le && t[j] != ch(b'>') {
+                            if t[j] == ch(b'"') || t[j] == ch(b'\'') {
+                                let (end, _) = quote_end(t, j + 1, le, t[j], false, false);
+                                o.push(j, end, STRING);
+                                j = end;
+                            } else if is_xml_name(t[j]) {
+                                let a_s = j;
+                                while j < le && is_xml_name(t[j]) {
+                                    j += 1;
+                                }
+                                let r = skip_ws(t, j, le);
+                                if r < le && t[r] == ch(b'=') {
+                                    o.push(a_s, j, KEY);
+                                }
+                            } else {
+                                j += 1;
+                            }
+                        }
+                        i = (j + 1).min(le);
+                    }
+                } else if c == ch(b'&') {
+                    let mut j = i + 1;
+                    if j < le && t[j] == ch(b'#') {
+                        j += 1;
+                    }
+                    while j < le && t[j] < 128 && (t[j] as u8).is_ascii_alphanumeric() && j - i < 16 {
+                        j += 1;
+                    }
+                    if j > i + 1 && j < le && t[j] == ch(b';') {
+                        o.push(i, j + 1, CONSTANT);
+                        i = j + 1;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    open
 }
 
 #[cfg(test)]
@@ -1163,7 +1454,7 @@ mod tests {
                 s.push_str(parts[(seed >> 16) as usize % parts.len()]);
             }
             let t = w(&s);
-            for k in [Kind::Env, Kind::Ini, Kind::Toml, Kind::Properties] {
+            for k in [Kind::Env, Kind::Ini, Kind::Toml, Kind::Properties, Kind::Yaml, Kind::Xml] {
                 for from in 0..=t.len() {
                     let sp = spans(k, &t, from, t.len());
                     let mut last = 0;
@@ -1185,4 +1476,58 @@ mod tests {
             assert!(!is_json_family(p), "{p}");
         }
     }
+
+    #[test]
+    fn yaml_and_xml_file_names() {
+        for (p, k) in [
+            ("ci.yml", Kind::Yaml),
+            ("config.yaml", Kind::Yaml),
+            ("RENotepad.manifest", Kind::Xml),
+            ("App.csproj", Kind::Xml),
+            ("icon.svg", Kind::Xml),
+            ("web.config", Kind::Xml),
+            ("a.xml", Kind::Xml),
+        ] {
+            assert_eq!(kind(p), Some(k), "{p}");
+        }
+    }
+
+    #[test]
+    fn yaml_colors_keys_values_and_comments() {
+        let src = "---\nname: \"RENotepad\"\nport: 8080 # default\nenabled: true\nurl: https://example.com\n- item_key: &anc value\n";
+        let t = w(src);
+        let sp = spans(Kind::Yaml, &t, 0, t.len());
+        let find_role = |needle: &str| {
+            let at = src.find(needle).unwrap();
+            sp.iter().find(|&&(a, _, _)| a == at).map(|&(_, _, r)| r)
+        };
+        assert_eq!(find_role("---"), Some(KEYWORD));
+        assert_eq!(find_role("name"), Some(KEY));
+        assert_eq!(find_role("\"RENotepad\""), Some(STRING));
+        assert_eq!(find_role("8080"), Some(CONSTANT));
+        assert_eq!(find_role("# default"), Some(COMMENT));
+        assert_eq!(find_role("true"), Some(CONSTANT));
+        assert_eq!(find_role("url"), Some(KEY));
+        assert_eq!(find_role("item_key"), Some(KEY));
+        assert_eq!(find_role("&anc"), Some(VARIABLE));
+    }
+
+    #[test]
+    fn xml_colors_tags_attrs_comments_and_entities() {
+        let src = "<?xml version=\"1.0\"?>\n<!-- multi\nline -->\n<root id=\"42\">a &amp; b</root>\n";
+        let t = w(src);
+        let sp = spans(Kind::Xml, &t, 0, t.len());
+        let find_role = |needle: &str| {
+            let at = src.find(needle).unwrap();
+            sp.iter().find(|&&(a, _, _)| a == at).map(|&(_, _, r)| r)
+        };
+        assert_eq!(find_role("<?xml"), Some(KEYWORD));
+        assert_eq!(find_role("<!-- multi"), Some(COMMENT));
+        assert_eq!(find_role("line -->"), Some(COMMENT));
+        assert_eq!(find_role("root"), Some(ENTITY));
+        assert_eq!(find_role("id"), Some(KEY));
+        assert_eq!(find_role("\"42\""), Some(STRING));
+        assert_eq!(find_role("&amp;"), Some(CONSTANT));
+    }
 }
+
