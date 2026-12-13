@@ -21,6 +21,8 @@ mod markdown;
 mod mdhtml;
 #[cfg(test)]
 mod perf;
+#[cfg(test)]
+mod invariants;
 mod preview;
 mod print;
 mod quick_open;

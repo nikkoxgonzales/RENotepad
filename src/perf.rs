@@ -139,6 +139,24 @@ mod tests {
         assert!(n <= CEILING, "to_rtf made {n} allocations, ceiling {CEILING}");
     }
 
+    /// Cached viewport syntax spans allocate zero times on steady repaints.
+    #[test]
+    fn span_cache_hit_allocates_zero() {
+        let py: Vec<u16> = "def compute(x):\n    # comment\n    return x * 2 + \"ok\"\n".repeat(4000).encode_utf16().collect();
+        let mut cache = crate::syntax::SpanCache::default();
+        let _ = cache.get(1, crate::syntax::Kind::Python, &py, 1000, 4000);
+        let (_, n) = allocs(|| cache.get(1, crate::syntax::Kind::Python, &py, 1000, 4000).len());
+        assert_eq!(n, 0, "cached viewport span lookup allocated {n} times");
+    }
+
+    /// Filtering 4,000 files in Quick Open avoids per-candidate String allocations.
+    #[test]
+    fn quick_open_4000_allocations_stay_under_ceiling() {
+        let files: Vec<String> = (0..4000).map(|i| format!("src/module_{}/file_{}.rs", i % 40, i)).collect();
+        let (_, n) = allocs(|| crate::quick_open::filter_files(&files, "file_399", 60));
+        assert!(n <= 20, "quick_open filter_files made {n} allocations, ceiling 20");
+    }
+
     #[test]
     #[ignore]
     fn perf_report() {
@@ -160,6 +178,22 @@ mod tests {
         let enc = crate::encoding::detect(bytes);
         let (wtext, a) = allocs(|| crate::encoding::decode(bytes, enc));
         row("decode_5mb", min_ms(5, || crate::encoding::decode(bytes, enc)), a);
+
+        let py_src = "def compute(x):\n    # comment\n    msg = \"hello\"\n    return x * 2\n".repeat(8000);
+        let py_u16: Vec<u16> = py_src.encode_utf16().collect();
+        let (_, a) = allocs(|| crate::syntax::spans(crate::syntax::Kind::Python, &py_u16, 0, py_u16.len()));
+        row("syntax_py_500k_full", min_ms(10, || crate::syntax::spans(crate::syntax::Kind::Python, &py_u16, 0, py_u16.len())), a);
+        let vp_from = py_u16.len() / 2;
+        let vp_to = (vp_from + 3000).min(py_u16.len());
+        let (_, a) = allocs(|| crate::syntax::spans(crate::syntax::Kind::Python, &py_u16, vp_from, vp_to));
+        row("syntax_py_500k_viewport", min_ms(50, || crate::syntax::spans(crate::syntax::Kind::Python, &py_u16, vp_from, vp_to)), a);
+        let mut sc = crate::syntax::SpanCache::default();
+        let _ = sc.get(1, crate::syntax::Kind::Python, &py_u16, vp_from, vp_to);
+        let (_, a) = allocs(|| sc.get(1, crate::syntax::Kind::Python, &py_u16, vp_from, vp_to).len());
+        row("syntax_py_500k_cached", min_ms(1000, || sc.get(1, crate::syntax::Kind::Python, &py_u16, vp_from, vp_to).len()), a);
+        let qo_files: Vec<String> = (0..4000).map(|i| format!("src/module_{}/file_{}.rs", i % 40, i)).collect();
+        let (_, a) = allocs(|| crate::quick_open::filter_files(&qo_files, "file_399", 60));
+        row("quick_open_filter_4000", min_ms(20, || crate::quick_open::filter_files(&qo_files, "file_399", 60)), a);
 
         unsafe {
             let null = std::ptr::null_mut();
