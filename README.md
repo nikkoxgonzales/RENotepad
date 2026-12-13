@@ -395,6 +395,15 @@ count goes up.
 
 ![About RE:Notepad](docs/screenshots/about.png)
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers and reviewers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
+- **Approvers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
+
+**Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network request RE:Notepad makes is an optional check against GitHub's public Releases API (`api.github.com`) for newer versions, which sends no personal data and can be disabled under *Settings › Check for updates at startup*.
+
 ## Credits
 
 - [REA](https://github.com/morluto/rea) and [Ghidra](https://ghidra-sre.org/) for the reverse engineering.
