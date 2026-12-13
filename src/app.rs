@@ -78,6 +78,7 @@ const IDM_FOLDER_PANE: u16 = 56;
 const IDM_FOLDER_PANE_KEY: u16 = 57;
 const IDM_AUTO_FORMAT_JSON: u16 = 58;
 const IDM_SYNTAX: u16 = 59;
+const IDM_FOLLOW_TAIL: u16 = 60;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -95,6 +96,8 @@ const EDIT_PAD: i32 = 16;
 const PREVIEW_PAD: i32 = 32;
 /// Renders the preview again after its width stops changing.
 const PREVIEW_TIMER: usize = 7;
+/// Polls the active tab's file while Follow tail is enabled.
+const TAIL_TIMER: usize = 8;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -119,6 +122,8 @@ const MAX_FILE: u64 = 1 << 30;
 const WM_OPEN_LINK: u32 = WM_APP + 3;
 /// A folder pane action, posted out of the tree's notification: LPARAM = Box<explorer::Action>.
 const WM_FOLDER_ACTION: u32 = WM_APP + 6;
+/// Deferred external-file-change check posted from WM_ACTIVATE.
+const WM_CHECK_EXTERNAL: u32 = WM_APP + 7;
 
 // Find / Replace dialog control ids.
 const IDC_FIND_TEXT: u16 = 1152;
@@ -147,6 +152,10 @@ struct Doc {
     hist: undo::History,
     /// The bracket at the caret and its partner, outlined in the editor.
     brackets: Option<(usize, usize)>,
+    /// Last seen (mtime, len) on disk when loaded or saved, for change detection.
+    disk_stamp: Option<(std::time::SystemTime, u64)>,
+    /// Watch the file on disk and auto-reload to the bottom when it changes.
+    follow_tail: bool,
 }
 
 /// Where `capture` puts the change that it found.
@@ -260,6 +269,8 @@ pub struct App {
     colored_painted: bool,
     /// The line height and the y of the first visible line at the last colored paint.
     paint_line: (i32, i32),
+    /// Re-entrancy guard while the external-change reload prompt is open.
+    prompting_reload: bool,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -325,6 +336,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
+            prompting_reload: false,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -519,6 +531,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_STATUS_BAR, "&Status bar");
         add(view, IDM_WRAP, "&Word wrap");
         add(view, IDM_SYNTAX, "Syntax &colors");
+        add(view, IDM_FOLLOW_TAIL, "Follow &tail");
         sep(view);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
@@ -1600,7 +1613,7 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None });
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false });
         self.switch_to(self.docs.len() - 1);
     }
 
@@ -2080,6 +2093,7 @@ impl App {
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.encoding = enc;
+        d.disk_stamp = file_stamp(path);
         // The toggled `<details>` numbers belong to the text that this load replaced.
         d.details.clear();
         d.hist.reset();
@@ -2104,6 +2118,104 @@ impl App {
         true
     }
 
+
+    fn toggle_follow_tail(&mut self) {
+        if self.doc().path.is_none() {
+            return;
+        }
+        let on = !self.doc().follow_tail;
+        self.doc_mut().follow_tail = on;
+        if on {
+            unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
+            let e = self.edit();
+            let end = self.doc().shadow.len();
+            unsafe {
+                SendMessageW(e, EM_SETSEL, end, end as isize);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            }
+            self.set_message("Following tail.");
+        } else {
+            if !self.docs.iter().any(|d| d.follow_tail) {
+                unsafe { KillTimer(self.hwnd, TAIL_TIMER) };
+            }
+            self.set_message("");
+        }
+    }
+
+    /// Reload an unmodified file in Follow tail mode and scroll to its end.
+    fn reload_tail(&mut self, path: &str) {
+        let Ok(meta) = std::fs::metadata(path) else { return };
+        if meta.len() >= MAX_FILE {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let enc = self.doc().encoding;
+        let mut content = encoding::decode(&bytes, enc);
+        nul_to_space(&mut content);
+        let end = content.len();
+        let e = self.edit();
+        unsafe {
+            SendMessageW(e, WM_SETREDRAW, 0, 0);
+            SUPPRESS.with(|f| f.set(true));
+            set_edit_text(e, &content);
+            SUPPRESS.with(|f| f.set(false));
+            SendMessageW(e, EM_SETMODIFY, 0, 0);
+            SendMessageW(e, EM_SETSEL, end, end as isize);
+            SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            SendMessageW(e, WM_SETREDRAW, 1, 0);
+            InvalidateRect(e, std::ptr::null(), 1);
+        }
+        let d = self.doc_mut();
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        d.brackets = None;
+        d.shadow = content;
+        self.update_status();
+        self.fit_scrollbars();
+    }
+
+    fn poll_tail(&mut self) {
+        if !self.docs.iter().any(|d| d.follow_tail) {
+            unsafe { KillTimer(self.hwnd, TAIL_TIMER) };
+            return;
+        }
+        if !self.doc().follow_tail || self.modified() || !self.preview().is_null() {
+            return;
+        }
+        let Some(path) = self.doc().path.clone() else { return };
+        let Some(now) = file_stamp(&path) else { return };
+        if self.doc().disk_stamp != Some(now) {
+            self.reload_tail(&path);
+        }
+    }
+
+    /// Check whether the active tab's file changed on disk since last load/save.
+    fn check_external_change(&mut self) {
+        if self.prompting_reload {
+            return;
+        }
+        let Some(path) = self.doc().path.clone() else { return };
+        let Some(prev) = self.doc().disk_stamp else { return };
+        let Some(now) = file_stamp(&path) else { return };
+        if now == prev {
+            return;
+        }
+        // Update stamp first so we never prompt twice for the same disk version.
+        self.doc_mut().disk_stamp = Some(now);
+        if self.doc().follow_tail && !self.modified() {
+            self.reload_tail(&path);
+            return;
+        }
+        self.prompting_reload = true;
+        let msg = format!("{path}\n\nThis file has been modified by another program.\nDo you want to reload it?");
+        let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("Reload", IDYES), ("Keep mine", IDNO)]);
+        self.prompting_reload = false;
+        if ans == IDYES {
+            let enc = self.doc().encoding;
+            self.load(&path, Some(enc));
+        }
+    }
+
     fn write(&mut self, path: &str, enc: Encoding) -> bool {
         let content = get_edit_text(self.edit());
         let bytes = match encoding::encode(&content, enc, false) {
@@ -2124,6 +2236,7 @@ impl App {
         let moved = d.path.as_deref().map(|p| std::path::Path::new(p).parent()) != Some(std::path::Path::new(path).parent());
         d.path = Some(path.to_string());
         d.encoding = enc;
+        d.disk_stamp = file_stamp(path);
         settings::add_recent(path);
         if moved {
             // Pictures and relative links resolve against the new folder.
@@ -2555,6 +2668,8 @@ impl App {
             en(IDM_PIN, self.doc().path.is_some());
             ck(IDM_WRAP, self.settings.wrap);
             ck(IDM_SYNTAX, self.settings.syntax);
+            en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
+            ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
@@ -2665,6 +2780,7 @@ impl App {
                     self.settings.syntax = !self.settings.syntax;
                     InvalidateRect(self.edit(), std::ptr::null(), 0);
                 }
+                IDM_FOLLOW_TAIL => self.toggle_follow_tail(),
                 IDM_FONT => self.choose_font(),
                 IDM_ZOOM_IN => self.set_zoom(self.doc().zoom + 10),
                 IDM_ZOOM_OUT => self.set_zoom(self.doc().zoom - 10),
@@ -2793,6 +2909,12 @@ fn nul_to_space(text: &mut [u16]) {
     for c in text.iter_mut().filter(|c| **c == 0) {
         *c = b' ' as u16;
     }
+}
+
+/// Last-modified time and byte length on disk, used to detect external edits.
+fn file_stamp(path: &str) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -3096,6 +3218,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             EndPaint(hwnd, &ps);
             0
         }
+        WM_TIMER if wparam == TAIL_TIMER => {
+            a.poll_tail();
+            0
+        }
+        WM_CHECK_EXTERNAL => {
+            a.check_external_change();
+            0
+        }
         WM_TIMER if wparam == PREVIEW_TIMER => {
             KillTimer(hwnd, PREVIEW_TIMER);
             let p = a.preview();
@@ -3118,6 +3248,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.invalidate_chrome();
             if a.window_active {
                 SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.hwnd } else { a.view() });
+                if !a.prompting_reload {
+                    PostMessageW(hwnd, WM_CHECK_EXTERNAL, 0, 0);
+                }
             } else {
                 a.tree_had_focus = a.focus_in_tree();
             }
