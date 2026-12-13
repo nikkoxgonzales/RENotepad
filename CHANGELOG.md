@@ -2,6 +2,21 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.13.0:
+  - Syntax colors for code and markup files: YAML, XML, Python, Rust,
+    JavaScript/TypeScript, C/C++, C#, Java, Go, Shell/PowerShell, SQL, CSS,
+    and HTML join JSON, `.env`, INI, TOML, and `.properties` under
+    *View › Syntax colors*, backed by a cached line lexer and reusable paint
+    buffers so large files stay fast.
+  - Quick Open (`Ctrl+Shift+P` or *File › Quick open*): fuzzy-search and
+    open any file in the active folder pane root (or the current file's
+    folder) with a theme-aware dark/light picker.
+  - External file change detection on window focus (prompts to reload or keep
+    your edits when a file changes on disk) and *View › Follow tail* to
+    auto-reload and track appended log files.
+  - Native Windows ARM64 releases (`RENotepad-0.13.0-arm64-setup.exe` and
+    portable zip) alongside x64, plus a Scoop/Winget manifest generator and
+    published Code signing policy.
 - 2026-12-10 — 0.12.1:
   - Colored files (JSON, `.env`, INI, TOML) no longer flicker. Before, each
     repaint first cleared part of the editor to the background color for a
