@@ -11,7 +11,16 @@
 #define AppExe "RENotepad.exe"
 #define AppPublisher "Nikko Gonzales"
 #define AppURL "https://github.com/nikkoxgonzales/RENotepad"
-#define ExePath AddBackslash(SourcePath) + "..\target\release\" + AppExe
+#ifndef Arch
+  #define Arch "x64"
+#endif
+#ifndef ExePath
+  #if Arch == "arm64"
+    #define ExePath AddBackslash(SourcePath) + "..\target\aarch64-pc-windows-msvc\release\" + AppExe
+  #else
+    #define ExePath AddBackslash(SourcePath) + "..\target\release\" + AppExe
+  #endif
+#endif
 #ifndef AppVersion
   #define AppVersion GetStringFileInfo(ExePath, "ProductVersion")
 #endif
@@ -38,8 +47,13 @@ DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 LicenseFile=..\LICENSE
 SetupIconFile=..\assets\RENotepad.ico
@@ -51,7 +65,11 @@ CloseApplications=yes
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
+#if Arch == "arm64"
+OutputBaseFilename={#AppName}-{#AppVersion}-arm64-setup
+#else
 OutputBaseFilename={#AppName}-{#AppVersion}-setup
+#endif
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

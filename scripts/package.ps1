@@ -1,12 +1,16 @@
 # Builds the release assets into dist\:
-#   RENotepad-<version>-setup.exe     installer (Inno Setup)
-#   RENotepad-<version>-portable.zip  the exe + license, no install
+#   RENotepad-<version>[-arm64]-setup.exe     installer (Inno Setup)
+#   RENotepad-<version>[-arm64]-portable.zip  the exe + license, no install
 #   SHA256SUMS.txt
 # Inno Setup is fetched on first run (pinned version, hash-checked) and kept
 # in .tools\innosetup in portable mode: nothing is installed system-wide.
 # The release workflow (.github/workflows/release.yml) runs this same script.
-# Usage: pwsh scripts/package.ps1 [-SkipBuild]
-param([switch]$SkipBuild)
+# Usage: pwsh scripts/package.ps1 [-Arch x64|arm64] [-SkipBuild] [-KeepDist]
+param(
+  [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
+  [switch]$SkipBuild,
+  [switch]$KeepDist
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -32,32 +36,40 @@ if (-not (Test-Path $iscc)) {
 }
 
 # ---- build
+$target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { $null }
 if (-not $SkipBuild) {
   $cargo = if (Get-Command cargo -ErrorAction SilentlyContinue) { 'cargo' } else { Join-Path $HOME '.cargo\bin\cargo.exe' }
-  & $cargo build --release
+  if ($target) {
+    & $cargo build --release --target $target
+  } else {
+    & $cargo build --release
+  }
   if ($LASTEXITCODE) { throw 'cargo build failed' }
 }
-$exe = Join-Path $root 'target\release\RENotepad.exe'
+$exe = if ($target) { Join-Path $root "target\$target\release\RENotepad.exe" } else { Join-Path $root 'target\release\RENotepad.exe' }
 $exeVersion = (Get-Item $exe).VersionInfo.ProductVersion
 if ($exeVersion -ne $version) { throw "exe says $exeVersion, Cargo.toml says ${version}: rebuild" }
 
 # ---- assets
 $dist = Join-Path $root 'dist'
-if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
-New-Item -ItemType Directory $dist | Out-Null
+if (-not $KeepDist -and (Test-Path $dist)) { Remove-Item $dist -Recurse -Force }
+New-Item -ItemType Directory -Force $dist | Out-Null
 
-$stage = Join-Path $dist 'portable'
+$suffix = if ($Arch -eq 'arm64') { '-arm64' } else { '' }
+$stage = Join-Path $dist "portable-$Arch"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
-$zip = Join-Path $dist "RENotepad-$version-portable.zip"
+$zip = Join-Path $dist "RENotepad-$version$suffix-portable.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
 Remove-Item $stage -Recurse
 
-& $iscc /Q "/DAppVersion=$version" installer\RENotepad.iss
+& $iscc /Q "/DAppVersion=$version" "/DArch=$Arch" "/DExePath=$exe" installer\RENotepad.iss
 if ($LASTEXITCODE) { throw 'Inno Setup compile failed' }
 
-Get-ChildItem $dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+Get-ChildItem $dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
   "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
 } | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding utf8NoBOM
-Get-ChildItem $dist | ForEach-Object { '{0,10:N0}  {1}' -f $_.Length, $_.Name }
+Get-ChildItem $dist -File | ForEach-Object { '{0,10:N0}  {1}' -f $_.Length, $_.Name }

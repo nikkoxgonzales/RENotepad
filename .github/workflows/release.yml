@@ -15,12 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Rust toolchain
-        run: rustup update stable --no-self-update && rustup default stable
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-pc-windows-msvc
       - name: Unit tests
         run: cargo test --locked
-      - name: Build installer and portable zip
+      - name: Build x64 and ARM64 installers and portable zips
         shell: pwsh
-        run: ./scripts/package.ps1
+        run: |
+          ./scripts/package.ps1 -Arch x64
+          ./scripts/package.ps1 -Arch arm64 -KeepDist
       - name: Publish the release
         shell: pwsh
         env:
@@ -43,8 +45,10 @@ jobs:
 
           **Portable**: ``RENotepad-$v-portable.zip``. Unzip anywhere and run ``RENotepad.exe``.
 
+          **ARM64** (Snapdragon / Windows on ARM): ``RENotepad-$v-arm64-setup.exe`` and ``RENotepad-$v-arm64-portable.zip``.
+
           The files aren't code-signed yet, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums. See the [Code signing policy](https://github.com/nikkoxgonzales/RENotepad#code-signing-policy).
           "@ | Add-Content "$env:RUNNER_TEMP/notes.md"
           $assets = (Get-ChildItem dist -File).FullName
-          if ($assets.Count -ne 3) { throw "expected 3 release files in dist, found $($assets.Count)" }
+          if ($assets.Count -ne 5) { throw "expected 5 release files in dist, found $($assets.Count)" }
           gh release create $env:GITHUB_REF_NAME @assets --title "RENotepad $v" --notes-file "$env:RUNNER_TEMP/notes.md" --generate-notes
