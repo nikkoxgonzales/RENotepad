@@ -46,6 +46,7 @@ const SMOKE_ALPHA: u32 = 77;
 pub struct Input<'a> {
     pub text: &'a str,
     pub numeric: bool,
+    pub password: bool,
     /// Runs when the first button is pressed; `Err(message)` keeps the dialog open
     /// and shows the message.
     pub check: &'a dyn Fn(&str) -> Result<(), String>,
@@ -575,7 +576,7 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
         if let (Some(input), Some(rc)) = (&spec.input, st.input_rc) {
             let s = |v: i32| muldiv(v, dpi as i32, 96);
             let eh = line_height(st.text_font);
-            let style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32 | if input.numeric { ES_NUMBER as u32 } else { 0 };
+            let style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32 | if input.numeric { ES_NUMBER as u32 } else { 0 } | if input.password { ES_PASSWORD as u32 } else { 0 };
             let edit_cls = wide("EDIT");
             let text = wide(input.text);
             let edit = CreateWindowExW(

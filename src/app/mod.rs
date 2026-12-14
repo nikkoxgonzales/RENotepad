@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -150,13 +150,57 @@ const IDC_REPLACE_ONE: u16 = 1024;
 const IDC_REPLACE_ALL: u16 = 1025;
 
 /// One tab: its own edit control (so undo stays per tab), file and encoding.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DocKind {
+    Text,
+    Markdown,
+    Rtf,
+    Docx,
+    Csv,
+    Spreadsheet,
+    Zip,
+    Pdf,
+    Image(image_view::ImageKind),
+}
+
+pub(crate) fn route_doc_kind(path: &str) -> DocKind {
+    if let Some(k) = image_view::detect(path) {
+        return DocKind::Image(k);
+    }
+    if pdf_view::is_pdf(path) {
+        return DocKind::Pdf;
+    }
+    if table_view::is_csv_tsv(path) {
+        return DocKind::Csv;
+    }
+    if table_view::is_spreadsheet(path) {
+        return DocKind::Spreadsheet;
+    }
+    if table_view::is_zip(path) {
+        return DocKind::Zip;
+    }
+    if preview::is_rtf(path) {
+        return DocKind::Rtf;
+    }
+    if docx_view::is_docx(path) {
+        return DocKind::Docx;
+    }
+    if markdown::is_markdown(path) {
+        return DocKind::Markdown;
+    }
+    DocKind::Text
+}
+
 struct Doc {
     edit: HWND,
-    /// The Markdown preview while this tab shows it, else null. Made from the
-    /// editor text on each switch to it, and destroyed on the way back.
+    kind: DocKind,
+    /// The RichEdit preview (Markdown, RTF, or DOCX) while this tab shows it, else null.
     preview: HWND,
     image_view: HWND,
     image_kind: Option<image_view::ImageKind>,
+    table_view: HWND,
+    pdf_view: HWND,
+    docx_doc: Option<docx_lite::Document>,
     image_hex_readonly: bool,
     binary_readonly: bool,
     gate: HWND,
@@ -636,18 +680,38 @@ impl App {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.image_view)
     }
 
+    fn table_view(&self) -> HWND {
+        self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.table_view)
+    }
+
+    fn pdf_view(&self) -> HWND {
+        self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.pdf_view)
+    }
+
     fn gate(&self) -> HWND {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.gate)
     }
 
     fn overlay_active(&self) -> bool {
-        !self.preview().is_null() || !self.image_view().is_null() || !self.gate().is_null()
+        !self.preview().is_null()
+            || !self.image_view().is_null()
+            || !self.table_view().is_null()
+            || !self.pdf_view().is_null()
+            || !self.gate().is_null()
     }
 
     fn view(&self) -> HWND {
         let g = self.gate();
         if !g.is_null() {
             return g;
+        }
+        let pdf = self.pdf_view();
+        if !pdf.is_null() {
+            return pdf;
+        }
+        let tv = self.table_view();
+        if !tv.is_null() {
+            return tv;
         }
         let iv = self.image_view();
         if !iv.is_null() {
@@ -875,10 +939,12 @@ impl App {
             let edit = self.edit();
             let p = self.preview();
             let iv = self.image_view();
+            let tv = self.table_view();
+            let pdf = self.pdf_view();
             let g = self.gate();
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let mut hdwp = BeginDeferWindowPos(6);
+            let mut hdwp = BeginDeferWindowPos(8);
             let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
                 if !hdwp.is_null() {
                     hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
@@ -919,6 +985,12 @@ impl App {
             }
             if !iv.is_null() {
                 defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            }
+            if !tv.is_null() {
+                defer(tv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            }
+            if !pdf.is_null() {
+                defer(pdf, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
             }
             if !g.is_null() {
                 defer(g, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
@@ -1105,6 +1177,7 @@ impl App {
     fn chrome_layout(&mut self) -> Layout {
         let w = self.client_width();
         let md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
+        let doc_kind = self.docs.get(self.cur).map_or(DocKind::Text, |d| d.kind);
         self.chrome.preview = if !self.gate().is_null() {
             None
         } else if let Some(kind) = self.docs.get(self.cur).and_then(|d| d.image_kind) {
@@ -1113,6 +1186,10 @@ impl App {
             } else {
                 Some(ModeButton::ViewImage)
             }
+        } else if doc_kind == DocKind::Csv {
+            Some(if !self.table_view().is_null() { ModeButton::ViewRaw } else { ModeButton::ViewTable })
+        } else if doc_kind == DocKind::Rtf {
+            Some(if !self.preview().is_null() { ModeButton::ViewRaw } else { ModeButton::MarkdownPreview })
         } else if md {
             Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
         } else {
@@ -1244,6 +1321,18 @@ impl App {
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
+        } else if !self.pdf_view().is_null() {
+            self.status.set(status::POS, &pdf_view::status_text(self.pdf_view()));
+            self.status.set(status::CHARS, "");
+            self.status.set(status::ZOOM, "");
+            self.status.set(status::EOL, "");
+            self.status.set(status::ENCODING, "");
+        } else if !self.table_view().is_null() {
+            self.status.set(status::POS, &table_view::status_text(self.table_view()));
+            self.status.set(status::CHARS, "");
+            self.status.set(status::ZOOM, "");
+            self.status.set(status::EOL, "");
+            self.status.set(status::ENCODING, "");
         } else if !self.image_view().is_null() {
             self.status.set(status::POS, &image_view::status_text(self.image_view()));
             self.status.set(status::CHARS, "");
@@ -1252,7 +1341,11 @@ impl App {
             self.status.set(status::ENCODING, "");
         } else {
             let pos = if !self.preview().is_null() {
-                "Markdown preview".into()
+                match self.doc().kind {
+                    DocKind::Rtf => "RTF preview".into(),
+                    DocKind::Docx => self.doc().docx_doc.as_ref().map_or_else(|| "DOCX preview".into(), docx_view::status_text),
+                    _ => "Markdown preview".into(),
+                }
             } else if self.doc().image_hex_readonly {
                 format!("Ln {ln}, Col {col} (Hex, read-only)")
             } else if self.doc().binary_readonly {
@@ -1560,7 +1653,7 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
         self.switch_to(self.docs.len() - 1);
     }
 
@@ -1573,7 +1666,11 @@ impl App {
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
-                let has_overlay = !d.preview.is_null() || !d.image_view.is_null() || !d.gate.is_null();
+                let has_overlay = !d.preview.is_null()
+                    || !d.image_view.is_null()
+                    || !d.table_view.is_null()
+                    || !d.pdf_view.is_null()
+                    || !d.gate.is_null();
                 if k != i || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
@@ -1582,6 +1679,12 @@ impl App {
                 }
                 if k != i && !d.image_view.is_null() {
                     ShowWindow(d.image_view, SW_HIDE);
+                }
+                if k != i && !d.table_view.is_null() {
+                    ShowWindow(d.table_view, SW_HIDE);
+                }
+                if k != i && !d.pdf_view.is_null() {
+                    ShowWindow(d.pdf_view, SW_HIDE);
                 }
                 if k != i && !d.gate.is_null() {
                     ShowWindow(d.gate, SW_HIDE);
@@ -1629,6 +1732,12 @@ impl App {
             }
             if !d.image_view.is_null() {
                 DestroyWindow(d.image_view);
+            }
+            if !d.table_view.is_null() {
+                DestroyWindow(d.table_view);
+            }
+            if !d.pdf_view.is_null() {
+                DestroyWindow(d.pdf_view);
             }
             if !d.gate.is_null() {
                 DestroyWindow(d.gate);
@@ -1705,8 +1814,21 @@ impl App {
     fn render_preview(&self, i: usize) {
         let d = &self.docs[i];
         if !d.preview.is_null() {
-            let dir = d.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
-            preview::render(d.preview, &String::from_utf16_lossy(&get_edit_text(d.edit)), dir, &d.details);
+            match d.kind {
+                DocKind::Rtf => {
+                    let raw = String::from_utf16_lossy(&get_edit_text(d.edit));
+                    preview::render_rtf_stream(d.preview, raw.as_bytes());
+                }
+                DocKind::Docx => {
+                    if let Some(ref doc) = d.docx_doc {
+                        preview::render_docx(d.preview, doc);
+                    }
+                }
+                _ => {
+                    let dir = d.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
+                    preview::render(d.preview, &String::from_utf16_lossy(&get_edit_text(d.edit)), dir, &d.details);
+                }
+            }
         }
     }
 
@@ -1715,12 +1837,22 @@ impl App {
         if !iv.is_null() {
             unsafe { DestroyWindow(iv) };
         }
+        let tv = std::mem::replace(&mut self.doc_mut().table_view, std::ptr::null_mut());
+        if !tv.is_null() {
+            unsafe { DestroyWindow(tv) };
+        }
+        let pdf = std::mem::replace(&mut self.doc_mut().pdf_view, std::ptr::null_mut());
+        if !pdf.is_null() {
+            unsafe { DestroyWindow(pdf) };
+        }
         let g = std::mem::replace(&mut self.doc_mut().gate, std::ptr::null_mut());
         if !g.is_null() {
             unsafe { DestroyWindow(g) };
         }
         let d = self.doc_mut();
+        d.kind = DocKind::Text;
         d.image_kind = None;
+        d.docx_doc = None;
         d.image_hex_readonly = false;
         d.binary_readonly = false;
         d.pending_gate = None;
@@ -1797,6 +1929,24 @@ impl App {
     fn close_gated(&mut self, gate_hwnd: HWND) {
         let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
         self.close_tab(idx);
+    }
+
+    fn toggle_table_view(&mut self) {
+        if self.doc().kind != DocKind::Csv {
+            return;
+        }
+        if !self.table_view().is_null() {
+            let tv = std::mem::replace(&mut self.doc_mut().table_view, std::ptr::null_mut());
+            unsafe { DestroyWindow(tv) };
+            self.switch_to(self.cur);
+        } else {
+            let text = String::from_utf16_lossy(&get_edit_text(self.edit()));
+            let path = self.doc().path.as_deref().unwrap_or("data.csv");
+            let model = table_view::parse_csv_tsv(&text, path);
+            let tv = table_view::create(self.hwnd, model);
+            self.doc_mut().table_view = tv;
+            self.switch_to(self.cur);
+        }
     }
 
     fn toggle_image_view(&mut self) {
@@ -1981,6 +2131,12 @@ impl App {
             if !d.preview.is_null() {
                 theme::apply_control(d.preview, "DarkMode_Explorer");
                 self.render_preview(i);
+            }
+            if !d.table_view.is_null() {
+                table_view::retheme(d.table_view);
+            }
+            if !d.pdf_view.is_null() {
+                pdf_view::retheme(d.pdf_view);
             }
         }
         // A new theme resets the control's text rect: put the inset back.
@@ -2257,9 +2413,27 @@ impl App {
                 }
                 IDM_FOLLOW_TAIL => self.toggle_follow_tail(),
                 IDM_FONT => self.choose_font(),
-                IDM_ZOOM_IN => self.set_zoom(self.doc().zoom + 10),
-                IDM_ZOOM_OUT => self.set_zoom(self.doc().zoom - 10),
-                IDM_ZOOM_RESET => self.set_zoom(100),
+                IDM_ZOOM_IN => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::zoom_in(self.pdf_view());
+                    } else {
+                        self.set_zoom(self.doc().zoom + 10);
+                    }
+                }
+                IDM_ZOOM_OUT => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::zoom_out(self.pdf_view());
+                    } else {
+                        self.set_zoom(self.doc().zoom - 10);
+                    }
+                }
+                IDM_ZOOM_RESET => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::zoom_fit_width(self.pdf_view());
+                    } else {
+                        self.set_zoom(100);
+                    }
+                }
                 IDM_LINE_NUMBERS => {
                     self.settings.line_numbers = !self.settings.line_numbers;
                     self.layout();
@@ -2293,6 +2467,10 @@ impl App {
                 IDM_PREVIEW => {
                     if self.doc().image_kind.is_some() {
                         self.toggle_image_view();
+                    } else if self.doc().kind == DocKind::Csv {
+                        self.toggle_table_view();
+                    } else if matches!(self.doc().kind, DocKind::Pdf | DocKind::Spreadsheet | DocKind::Zip | DocKind::Docx) {
+                        // Read-only native document viewers stay in their formatted view.
                     } else {
                         self.set_preview(self.preview().is_null());
                     }
@@ -2971,7 +3149,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.open_gated_hex(wparam as HWND);
             0
         }
-        image_view::WM_IMAGE_STATUS => {
+        image_view::WM_IMAGE_STATUS | table_view::WM_TABLE_STATUS | pdf_view::WM_PDF_STATUS => {
             a.update_status();
             0
         }
@@ -3003,6 +3181,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.chrome.set_dpi(a.dpi);
             a.status.set_dpi(a.dpi);
             a.explorer.set_dpi(a.dpi);
+            for d in &a.docs {
+                if !d.table_view.is_null() {
+                    table_view::set_dpi(d.table_view, a.dpi);
+                }
+                if !d.pdf_view.is_null() {
+                    pdf_view::set_dpi(d.pdf_view, a.dpi);
+                }
+            }
             a.make_font();
             if a.update_available {
                 a.sync_update_menu_dot();
@@ -3543,5 +3729,28 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         super::write_file(&path, b"hello").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+}
+
+#[cfg(test)]
+mod viewer_routing_tests {
+    use super::*;
+
+    #[test]
+    fn routes_all_document_and_media_formats() {
+        assert_eq!(route_doc_kind("report.pdf"), DocKind::Pdf);
+        assert_eq!(route_doc_kind("data.csv"), DocKind::Csv);
+        assert_eq!(route_doc_kind("data.TSV"), DocKind::Csv);
+        assert_eq!(route_doc_kind("letter.rtf"), DocKind::Rtf);
+        assert_eq!(route_doc_kind("memo.docx"), DocKind::Docx);
+        assert_eq!(route_doc_kind("budget.xlsx"), DocKind::Spreadsheet);
+        assert_eq!(route_doc_kind("legacy.xls"), DocKind::Spreadsheet);
+        assert_eq!(route_doc_kind("binary.xlsb"), DocKind::Spreadsheet);
+        assert_eq!(route_doc_kind("calc.ods"), DocKind::Spreadsheet);
+        assert_eq!(route_doc_kind("bundle.zip"), DocKind::Zip);
+        assert_eq!(route_doc_kind("README.md"), DocKind::Markdown);
+        assert_eq!(route_doc_kind("notes.txt"), DocKind::Text);
+        assert!(matches!(route_doc_kind("photo.png"), DocKind::Image(image_view::ImageKind::Raster(_))));
+        assert!(matches!(route_doc_kind("icon.svg"), DocKind::Image(image_view::ImageKind::Svg)));
     }
 }

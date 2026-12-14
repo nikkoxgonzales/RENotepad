@@ -2,6 +2,14 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.15.0:
+  - Native Document & Media Viewing (all phases) with zero WebView2, Electron, or external PDF DLLs:
+    - **PDF viewer (`.pdf`)**: built on Windows 10/11 `Windows.Data.Pdf` + Win32 COM `PdfCreateRenderer` (`IPdfRendererNative::RenderPageToDeviceContext`) directly into Direct2D, with vertical scrolling, crisp >400% zoom, Fit width (`Ctrl+0` / `W`) & Fit page (`F` / `P`), password prompt for protected PDFs, and `Page X of Y` in the status bar.
+    - **Virtual Table viewer (`.csv`, `.tsv`)**: native Win32 virtual `SysListView32` (`LVS_OWNERDATA`) with delimiter auto-detection (`,`, `;`, tab), right-aligned numeric columns, dark/light custom-drawn headers & alternating rows, DPI scaling, and live **Table ↔ Raw text** toggle.
+    - **RTF viewer (`.rtf`)**: native RichEdit streaming (`EM_STREAMIN` / `SF_RTF`) with live **Preview ↔ Raw text** toggle.
+    - **Spreadsheets (`.xlsx`, `.xls`, `.xlsb`, `.ods`)**: pure-Rust `calamine` feeding the virtual `SysListView32` table viewer with a compact themed bottom sheet-switcher bar.
+    - **Word (`.docx`)**: pure-Rust `docx-lite` streaming headings, bold/italic/underline runs, lists, and tables directly into RE:Notepad's existing RichEdit preview.
+    - **ZIP Archive Peek (`.zip`)**: pure-Rust `zip` listing archive entries (name/path, uncompressed size, compressed size, ratio, modified date) in the virtual `SysListView32` table viewer.
 - 2026-12-14 — 0.14.3:
   - Left sidebar UX overhaul: added a compact 28px custom-painted sidebar header
     with root folder title and quick action buttons (New file, New folder,
@@ -23,7 +31,8 @@
     transaction and SWP_NOCOPYBITS on the editor/gutter/viewer panes during drag.
   - Tracked exact physical pixel width during splitter drags (avoiding 96-DPI
     round-trip quantization jumps and redundant vertical-move layouts), invalidated
-    only the splitter strip, and skipped top-chrome repaints when cPaint is below
+    only the splitter strip, and skipped top-chrome repaints when 
+cPaint is below
     the tab/menu bar.
 - 2026-12-14 — 0.14.1:
   - Non-blocking in-tab binary & non-text file gate (VS Code style): opening

@@ -49,6 +49,7 @@ const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 const GLYPH_CODE: u16 = 0xE943;
 const GLYPH_IMAGE: u16 = 0xEB9F;
+const GLYPH_TABLE: u16 = 0xF0E2;
 const GLYPH_NEW_FILE: u16 = 0xE7C3;
 const GLYPH_NEW_FOLDER: u16 = 0xE8F4;
 const GLYPH_COLLAPSE_ALL: u16 = 0xE73F;
@@ -73,8 +74,10 @@ pub enum ModeButton {
     ViewCode = 2,
     ViewHex = 3,
     ViewImage = 4,
+    ViewTable = 5,
+    ViewRaw = 6,
 }
-const PREVIEW_LABELS: [&str; 5] = ["Preview", "Edit", "View code", "View hex", "View image"];
+const PREVIEW_LABELS: [&str; 7] = ["Preview", "Edit", "View code", "View hex", "View image", "Table", "Raw text"];
 const PREVIEW_PAD: i32 = 10;
 const PREVIEW_GAP: i32 = 8;
 const DEFAULT_BTN_LABEL: &str = "Set as default";
@@ -133,7 +136,7 @@ pub struct Chrome {
     glyph_16: HFONT,
     icon: HICON,
     menu_w: [i32; 3],
-    preview_w: [i32; 5],
+    preview_w: [i32; 7],
     default_btn_w: i32,
     /// The active tab mode toggle button (Markdown or Image).
     pub preview: Option<ModeButton>,
@@ -174,7 +177,7 @@ impl Chrome {
             glyph_16: null,
             icon: null,
             menu_w: [0; 3],
-            preview_w: [0; 5],
+            preview_w: [0; 7],
             default_btn_w: 0,
             preview: None,
             show_default_btn: false,
@@ -435,7 +438,8 @@ impl Chrome {
                 let g = match mode {
                     ModeButton::MarkdownPreview => GLYPH_PLAY,
                     ModeButton::MarkdownEdit => GLYPH_EDIT,
-                    ModeButton::ViewCode | ModeButton::ViewHex => GLYPH_CODE,
+                    ModeButton::ViewCode | ModeButton::ViewHex | ModeButton::ViewRaw => GLYPH_CODE,
+                    ModeButton::ViewTable => GLYPH_TABLE,
                     ModeButton::ViewImage => GLYPH_IMAGE,
                 };
                 glyph(mem, self.glyph_12, g, &icon, p.text);

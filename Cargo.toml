@@ -1,6 +1,6 @@
 [package]
 name = "renotepad"
-version = "0.14.3"
+version = "0.15.0"
 edition = "2021"
 authors = ["Nikko Gonzales"]
 description = "RE:Notepad: Windows 10 Notepad, reverse-engineered and rebuilt in Rust, with the Windows 11 look and a Markdown preview. Dark by default, nothing else added."
@@ -57,12 +57,22 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
+    "Data_Pdf",
+    "Foundation",
+    "Storage",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Pdf",
 ] }
 # Already pulled in by `windows`; named here because the #[interface] macro
 # (jumplist.rs, the shell's undocumented jump list object) refers to it.
 windows-core = "0.62"
 # The Markdown preview (markdown.rs). No default features: no HTML writer, no SIMD.
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Phase 2 native document & archive viewers (pure Rust, minimal features).
+calamine = "0.40"
+docx-lite = "0.2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 # Compiles the generated .rc (icon + version info) with the Windows SDK's rc.exe.

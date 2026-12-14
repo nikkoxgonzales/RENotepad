@@ -10,6 +10,7 @@ mod assoc;
 mod chrome;
 mod content_dialog;
 mod dialogs;
+mod docx_view;
 mod encoding;
 mod explorer;
 mod filedlg;
@@ -23,6 +24,7 @@ mod jumplist;
 mod lines;
 mod markdown;
 mod mdhtml;
+mod pdf_view;
 #[cfg(test)]
 mod perf;
 #[cfg(test)]
@@ -33,6 +35,7 @@ mod quick_open;
 mod settings;
 mod status;
 mod syntax;
+mod table_view;
 mod text;
 mod theme;
 mod undo;

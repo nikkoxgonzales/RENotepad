@@ -67,13 +67,35 @@ A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), ren
 - External links open in the default browser; relative `.md` links open in a new tab.
 - Offline by design: local images render from disk, while remote image URLs display alt text without making network requests.
 
+### Document & Media Preview
+
+RE:Notepad opens common documents, tables, images, and archives directly in native read-only viewers—with zero Electron, WebView2, or external PDF runtime bloat—while preserving instant raw-source toggling where applicable.
+
+| Format | Mode | Raw Toggle | Native Engine |
+|---|---|---|---|
+| **Markdown** (`.md`) | Editable + Read-Only Preview | Preview ↔ Edit (`Ctrl+Shift+M`) | `pulldown-cmark` → RichEdit |
+| **PDF** (`.pdf`) | Read-Only Preview | — | `Windows.Data.Pdf` + Direct2D COM (`IPdfRendererNative`) |
+| **CSV / TSV** (`.csv`, `.tsv`) | Read-Only Table + Editable Raw | Table ↔ Raw text | Virtual `SysListView32` (`LVS_OWNERDATA`) |
+| **RTF** (`.rtf`) | Read-Only Preview + Editable Raw | Preview ↔ Raw text | Native RichEdit (`EM_STREAMIN` / `SF_RTF`) |
+| **Images** (`.png`, `.jpg`, `.bmp`, `.gif`, `.webp`, `.ico`, `.tif`) | Read-Only Viewer | View image ↔ View hex | Windows Imaging Component (WIC) |
+| **SVG** (`.svg`, `.svgz`) | Read-Only Vector + Editable XML | View image ↔ View code | Direct2D (`ID2D1DeviceContext5::CreateSvgDocument`) |
+| **Spreadsheets** (`.xlsx`, `.xls`, `.xlsb`, `.ods`) | Read-Only Multi-Sheet Table | — | Pure-Rust `calamine` → virtual `SysListView32` + sheet bar |
+| **Word** (`.docx`) | Read-Only Formatted Preview | — | Pure-Rust `docx-lite` → RichEdit |
+| **ZIP Archives** (`.zip`) | Read-Only Entry Listing | — | Pure-Rust `zip` → virtual `SysListView32` |
+
+- **PDF viewer:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering), Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and `Page X of Y` in the status bar.
+- **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, opens 100k+ row CSV/TSV files instantaneously, and includes a compact themed bottom sheet-switcher bar for multi-sheet spreadsheets.
+- **Binary & large file gate:** Unrecognized binary files and multi-megabyte text files open with a non-blocking confirmation card offering read-only text or instant hex preview.
+
 ### Folder pane & Quick Open
 
-An optional left-hand directory tree (`Ctrl+Shift+E`, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`).
+An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focus, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`).
 
 ![Folder pane alongside a Markdown file](docs/screenshots/folder-pane.png)
 
-- Double-click or press `Enter` to open files in a tab; the active file is highlighted in bold and tracks tab switches.
+- **Custom 28 px sidebar header:** Shows the active root folder name with quick-action buttons for *New file*, *New folder*, *Collapse all*, and the folder menu.
+- **Single-click navigation:** Single-click (or press `Enter`) to open files in a tab and expand or collapse folders; the active file is highlighted in bold and tracks tab switches.
+- **Prompt-first creation:** *New file* and *New folder* prompt with live filename validation before touching disk, opening newly created files immediately.
 - Automatically follows the folder of opened files unless a root directory was explicitly pinned via *File › Open folder*, command line, or *Set as root*.
 - Lazy-loaded subdirectories with live filesystem watching (`ReadDirectoryChangesW`). Hidden items remain hidden unless enabled via *Show hidden items*.
 - Context menu actions: Open in new window, Reveal in File Explorer, Copy path, New file, New folder, Rename (`F2`), and Delete to Recycle Bin (`Del`). Open tabs update automatically on rename and stay open as modified if deleted on disk.

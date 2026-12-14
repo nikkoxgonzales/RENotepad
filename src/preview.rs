@@ -12,6 +12,16 @@ use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEA
 use windows_sys::Win32::UI::Controls::NMHDR;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+const EM_STREAMIN: u32 = WM_USER + 73;
+const SF_RTF: usize = 0x0002;
+
+#[repr(C, packed(4))]
+struct EditStream {
+    cookie: usize,
+    error: u32,
+    callback: Option<unsafe extern "system" fn(usize, *mut u8, i32, *mut i32) -> u32>,
+}
+
 const EM_GETTEXTRANGE: u32 = WM_USER + 75;
 const EM_SETBKGNDCOLOR: u32 = WM_USER + 67;
 const EM_SETEVENTMASK: u32 = WM_USER + 69;
@@ -207,6 +217,104 @@ pub fn render(h: HWND, md: &str, dir: Option<&Path>, toggled: &[u32]) {
 }
 
 /// Replace the control's content with `rtf`, at the same scroll position.
+
+pub fn is_rtf(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
+}
+
+/// Streams raw RTF bytes directly into RichEdit via EM_STREAMIN (SF_RTF).
+pub fn render_rtf_stream(h: HWND, rtf_bytes: &[u8]) {
+    let (bg, c) = colors();
+    let raw_str = String::from_utf8_lossy(rtf_bytes);
+    let has_explicit_colortbl = raw_str.contains(r"\colortbl");
+    let effective_bg = if theme::is_dark() && has_explicit_colortbl {
+        theme::rgb(0xf6, 0xf8, 0xfa)
+    } else {
+        bg
+    };
+
+    struct Cursor<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    unsafe extern "system" fn stream_cb(cookie: usize, buf: *mut u8, cb: i32, pcb: *mut i32) -> u32 {
+        let cur = &mut *(cookie as *mut Cursor<'_>);
+        let avail = cur.data.len().saturating_sub(cur.pos);
+        let n = (cb.max(0) as usize).min(avail);
+        if n > 0 {
+            std::ptr::copy_nonoverlapping(cur.data.as_ptr().add(cur.pos), buf, n);
+            cur.pos += n;
+        }
+        *pcb = n as i32;
+        0
+    }
+
+    let mut cursor = Cursor { data: rtf_bytes, pos: 0 };
+    let mut es = EditStream {
+        cookie: &mut cursor as *mut Cursor<'_> as usize,
+        error: 0,
+        callback: Some(stream_cb),
+    };
+    unsafe {
+        SendMessageW(h, WM_SETREDRAW, 0, 0);
+        SendMessageW(h, EM_SETBKGNDCOLOR, 0, effective_bg as isize);
+        SendMessageW(h, EM_SETREADONLY, 0, 0);
+        SendMessageW(h, EM_STREAMIN, SF_RTF, &mut es as *mut EditStream as isize);
+        if theme::is_dark() && !has_explicit_colortbl {
+            #[repr(C, packed(4))]
+            struct CharFormat2W {
+                cb_size: u32,
+                dw_mask: u32,
+                dw_effects: u32,
+                y_height: i32,
+                y_offset: i32,
+                cr_text_color: u32,
+                b_char_set: u8,
+                b_pitch_and_family: u8,
+                sz_face_name: [u16; 32],
+                w_weight: u16,
+                s_spacing: i16,
+                cr_back_color: u32,
+                lcid: u32,
+                dw_cookie: u32,
+                s_style: i16,
+                w_kerning: u16,
+                b_underline_type: u8,
+                b_animation: u8,
+                b_rev_author: u8,
+                b_underline_color: u8,
+            }
+            const EM_SETCHARFORMAT: u32 = WM_USER + 68;
+            const SCF_ALL: usize = 0x0004;
+            const CFM_COLOR: u32 = 0x4000_0000;
+            let mut cf: CharFormat2W = std::mem::zeroed();
+            cf.cb_size = std::mem::size_of::<CharFormat2W>() as u32;
+            cf.dw_mask = CFM_COLOR;
+            cf.cr_text_color = c.text;
+            SendMessageW(h, EM_SETCHARFORMAT, SCF_ALL, &cf as *const CharFormat2W as isize);
+        }
+        SendMessageW(h, EM_SETREADONLY, 1, 0);
+        SendMessageW(h, WM_SETREDRAW, 1, 0);
+        windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 1);
+    }
+}
+
+/// Renders a parsed DOCX document into the existing RichEdit preview control.
+pub fn render_docx(h: HWND, doc: &docx_lite::Document) {
+    let (bg, c) = colors();
+    let width = text_width(h);
+    let rtf = crate::docx_view::to_rtf(doc, &c, width);
+    unsafe {
+        SetWindowLongPtrW(h, GWLP_USERDATA, width as isize);
+        SendMessageW(h, WM_SETREDRAW, 0, 0);
+        SendMessageW(h, EM_SETBKGNDCOLOR, 0, bg as isize);
+    }
+    load_rtf(h, rtf);
+}
+
 pub(crate) fn load_rtf(h: HWND, rtf: String) {
     let mut rtf = rtf.into_bytes();
     rtf.push(0);

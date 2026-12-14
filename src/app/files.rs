@@ -71,9 +71,16 @@ impl App {
                 return false;
             }
         };
-        if forced.is_none() && len < gate::threshold() {
-            if let Some(kind) = image_view::detect(path) {
-                return self.load_image(path, kind);
+        if forced.is_none() {
+            match route_doc_kind(path) {
+                DocKind::Image(kind) if len < gate::threshold() => return self.load_image(path, kind),
+                DocKind::Pdf => return self.load_pdf(path),
+                DocKind::Spreadsheet => return self.load_spreadsheet(path),
+                DocKind::Zip => return self.load_zip(path),
+                DocKind::Docx => return self.load_docx(path),
+                DocKind::Csv => return self.load_csv(path),
+                DocKind::Rtf if len < gate::threshold() => return self.load_rtf(path),
+                _ => {}
             }
         }
         let gate_kind = if forced.is_none() {
@@ -102,6 +109,7 @@ impl App {
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.encoding = Encoding::Utf8;
+        d.kind = DocKind::Image(kind);
         d.image_kind = Some(kind);
         d.image_view = iv;
         d.image_hex_readonly = false;
@@ -111,6 +119,119 @@ impl App {
         settings::add_recent(path);
         add_to_shell_recent(path);
         self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+
+    pub(super) fn load_pdf(&mut self, path: &str) -> bool {
+        let pv = pdf_view::create(self.hwnd, path);
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.kind = DocKind::Pdf;
+        d.encoding = Encoding::Utf8;
+        d.pdf_view = pv;
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        settings::add_recent(path);
+        add_to_shell_recent(path);
+        self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_csv(&mut self, path: &str) -> bool {
+        if !self.load_text(path, None, false) {
+            return false;
+        }
+        let text = String::from_utf16_lossy(&self.doc().shadow);
+        let model = table_view::parse_csv_tsv(&text, path);
+        let tv = table_view::create(self.hwnd, model);
+        let d = self.doc_mut();
+        d.kind = DocKind::Csv;
+        d.table_view = tv;
+        self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_spreadsheet(&mut self, path: &str) -> bool {
+        let model = match table_view::load_spreadsheet(path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error(&format!("{path}
+{e}"));
+                return false;
+            }
+        };
+        let tv = table_view::create(self.hwnd, model);
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.kind = DocKind::Spreadsheet;
+        d.encoding = Encoding::Utf8;
+        d.table_view = tv;
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        settings::add_recent(path);
+        add_to_shell_recent(path);
+        self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_zip(&mut self, path: &str) -> bool {
+        let model = match table_view::load_zip(path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error(&format!("{path}
+{e}"));
+                return false;
+            }
+        };
+        let tv = table_view::create(self.hwnd, model);
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.kind = DocKind::Zip;
+        d.encoding = Encoding::Utf8;
+        d.table_view = tv;
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        settings::add_recent(path);
+        add_to_shell_recent(path);
+        self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_rtf(&mut self, path: &str) -> bool {
+        if !self.load_text(path, None, false) {
+            return false;
+        }
+        self.doc_mut().kind = DocKind::Rtf;
+        self.set_preview(true);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_docx(&mut self, path: &str) -> bool {
+        let doc = match docx_view::load_docx(path) {
+            Ok(d) => d,
+            Err(e) => {
+                self.error(&format!("{path}
+{e}"));
+                return false;
+            }
+        };
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.kind = DocKind::Docx;
+        d.encoding = Encoding::Utf8;
+        d.docx_doc = Some(doc);
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        settings::add_recent(path);
+        add_to_shell_recent(path);
+        self.set_preview(true);
         self.follow_tab();
         true
     }
@@ -165,6 +286,7 @@ impl App {
         }
         let d = self.doc_mut();
         d.path = Some(path.to_string());
+        d.kind = if markdown::is_markdown(path) { DocKind::Markdown } else { DocKind::Text };
         d.encoding = enc;
         d.disk_stamp = file_stamp(path);
         // The toggled `<details>` numbers belong to the text that this load replaced.

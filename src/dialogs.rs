@@ -198,7 +198,7 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
         text: "Line number",
         buttons: &[("Go to", IDOK), ("Cancel", IDCANCEL)],
         icon: false,
-        input: Some(Input { text: &current, numeric: true, check: &check }),
+        input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
     };
     let answer = content_dialog::show(owner, &spec);
     if answer.id == IDOK { answer.input.trim().parse().ok() } else { None }
@@ -213,7 +213,33 @@ pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&s
         text: &text,
         buttons: &[("Create", IDOK), ("Cancel", IDCANCEL)],
         icon: false,
-        input: Some(Input { text: "", numeric: false, check }),
+        input: Some(Input { text: "", numeric: false, password: false, check }),
+    };
+    let answer = content_dialog::show(owner, &spec);
+    (answer.id == IDOK).then_some(answer.input)
+}
+
+
+/// Prompt for a PDF password using the native Windows 11-style content dialog.
+pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option<String> {
+    let check = |s: &str| {
+        if s.is_empty() {
+            Err("Enter the document password.".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let text = match err {
+        Some(e) => format!("{filename} is password-protected.
+{e}"),
+        None => format!("{filename} is password-protected. Enter the password to open it."),
+    };
+    let spec = Spec {
+        title: "Password required",
+        text: &text,
+        buttons: &[("Open", IDOK), ("Cancel", IDCANCEL)],
+        icon: false,
+        input: Some(Input { text: "", numeric: false, password: true, check: &check }),
     };
     let answer = content_dialog::show(owner, &spec);
     (answer.id == IDOK).then_some(answer.input)
