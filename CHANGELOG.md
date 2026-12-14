@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.13.1:
+  - Subtle update notifications: when a newer release is available on startup,
+    a small accent dot appears on the settings gear instead of a status-bar
+    banner. Opening Settings clears the gear dot for the rest of the session
+    (until restart), while *Check for updates* keeps a matching dot.
 - 2026-12-14 — 0.13.0:
   - Syntax colors for code and markup files: YAML, XML, Python, Rust,
     JavaScript/TypeScript, C/C++, C#, Java, Go, Shell/PowerShell, SQL, CSS,

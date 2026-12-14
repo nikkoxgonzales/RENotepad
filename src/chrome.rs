@@ -111,6 +111,8 @@ pub struct Chrome {
     pub open_menu: Option<usize>,
     /// Underline menu mnemonics (menu opened from the keyboard).
     pub show_accel: bool,
+    /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
+    pub update_dot: bool,
     first_tab: usize,
 }
 
@@ -141,6 +143,7 @@ impl Chrome {
             pressed: Hit::Nothing,
             open_menu: None,
             show_accel: false,
+            update_dot: false,
             first_tab: 0,
         };
         c.set_dpi(dpi);
@@ -315,13 +318,23 @@ impl Chrome {
             }
 
             for (i, r) in l.menus.iter().enumerate() {
-                if self.open_menu == Some(i) {
+                let bg = if self.open_menu == Some(i) {
                     theme::round_rect(mem, *r, self.s(4), false, p.pressed, p.surface);
+                    p.pressed
                 } else if self.hover == Hit::Menu(i) {
                     theme::round_rect(mem, *r, self.s(4), false, p.hover, p.surface);
-                }
+                    p.hover
+                } else {
+                    p.surface
+                };
                 if i == SETTINGS_MENU {
                     glyph(mem, self.glyph_16, GLYPH_SETTINGS, r, p.text);
+                    if self.update_dot {
+                        let scale = self.dpi as f32 / 96.0;
+                        let cx = (r.left + r.right) as f32 / 2.0 + 8.5 * scale;
+                        let cy = (r.top + r.bottom) as f32 / 2.0 - 6.5 * scale;
+                        theme::circle(mem, cx, cy, 3.0 * scale, p.accent, bg);
+                    }
                 } else {
                     let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | if self.show_accel { 0 } else { DT_HIDEPREFIX };
                     text(mem, self.menu_font, MENU_LABELS[i], r, p.text, flags);

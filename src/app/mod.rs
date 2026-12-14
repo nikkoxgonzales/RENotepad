@@ -287,6 +287,10 @@ pub struct App {
     paint_vs: Vec<usize>,
     paint_xs: Vec<i32>,
     paint_dx: Vec<i32>,
+    /// A newer release was found; shows a subtle dot on Settings › Check for updates.
+    update_available: bool,
+    /// Cached premultiplied ARGB dot bitmap attached to IDM_CHECK_UPDATES.
+    update_dot_bmp: HBITMAP,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -357,6 +361,8 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             paint_vs: Vec::new(),
             paint_xs: Vec::new(),
             paint_dx: Vec::new(),
+            update_available: false,
+            update_dot_bmp: std::ptr::null_mut(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -1010,6 +1016,31 @@ impl App {
         dialogs::message_box(self.hwnd, "Import pinned files from Notepad", &text, &[("OK", IDOK)]);
     }
 
+    fn sync_update_menu_dot(&mut self) {
+        unsafe {
+            let old = self.update_dot_bmp;
+            let new_bmp = if self.update_available {
+                let size = GetSystemMetricsForDpi(SM_CXMENUCHECK, self.dpi).max(self.s(15));
+                let radius = 3.0 * self.dpi as f32 / 96.0;
+                theme::dot_bitmap(size, radius, theme::palette().accent)
+            } else {
+                std::ptr::null_mut()
+            };
+            self.update_dot_bmp = new_bmp;
+            let mut mii: MENUITEMINFOW = std::mem::zeroed();
+            mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+            mii.fMask = MIIM_BITMAP;
+            mii.hbmpItem = new_bmp;
+            SetMenuItemInfoW(self.menus[SETTINGS_MENU], IDM_CHECK_UPDATES as u32, 0, &mii);
+            if !old.is_null() {
+                DeleteObject(old);
+            }
+        }
+    }
+
+    /// A finished update check. The startup check stays subtle: a dot on the
+    /// settings gear (dismissed when clicked, until restart) and a dot on
+    /// Settings › Check for updates. A manual check always answers.
     fn update_result(&mut self, outcome: update::Outcome, manual: bool) {
         use update::Outcome::*;
         let current = update::current();
@@ -1017,18 +1048,25 @@ impl App {
             self.set_message("");
         }
         match (outcome, manual) {
-            (Available { version, .. }, false) => {
-                // Clicking it runs the check from the menu, which offers the download.
-                self.set_message(&format!("Update available: {version}"));
-                self.status.link = true;
+            (Available { .. }, false) => {
+                self.update_available = true;
+                self.chrome.update_dot = true;
+                self.sync_update_menu_dot();
+                self.invalidate_chrome();
             }
             (Available { version, url }, true) => {
+                self.update_available = true;
+                self.sync_update_menu_dot();
                 let text = format!("{APP_NAME} {version} is available. You have {current}.\n\nThe download page has the installer and the portable version.");
                 if dialogs::message_box(self.hwnd, "Update available", &text, &[("&Download", IDOK), ("Later", IDCANCEL)]) == IDOK {
                     open_url(self.hwnd, &url);
                 }
             }
             (UpToDate, true) => {
+                self.update_available = false;
+                self.chrome.update_dot = false;
+                self.sync_update_menu_dot();
+                self.invalidate_chrome();
                 let text = format!("You're up to date. {APP_NAME} {current} is the latest version.");
                 dialogs::message_box(self.hwnd, "Check for updates", &text, &[("OK", IDOK)]);
             }
@@ -1463,6 +1501,9 @@ impl App {
     fn toggle_dark(&mut self) {
         self.settings.dark = !self.settings.dark;
         theme::set_app_dark(self.settings.dark);
+        if self.update_available {
+            self.sync_update_menu_dot();
+        }
         theme::apply_window(self.hwnd);
         self.explorer.apply_theme();
         for (i, d) in self.docs.iter().enumerate() {
@@ -1506,6 +1547,9 @@ impl App {
         let mut keyboard = from_keyboard;
         let mut picked;
         loop {
+            if i == SETTINGS_MENU && self.chrome.update_dot {
+                self.chrome.update_dot = false;
+            }
             self.chrome.open_menu = Some(i);
             self.chrome.show_accel = keyboard;
             self.chrome.hover = Hit::Nothing;
@@ -2331,6 +2375,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.status.set_dpi(a.dpi);
             a.explorer.set_dpi(a.dpi);
             a.make_font();
+            if a.update_available {
+                a.sync_update_menu_dot();
+            }
             a.invalidate_chrome();
             0
         }
@@ -2349,6 +2396,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            if !a.update_dot_bmp.is_null() {
+                DeleteObject(a.update_dot_bmp);
+                a.update_dot_bmp = std::ptr::null_mut();
+            }
             if !a.hook.is_null() {
                 UnhookWinEvent(a.hook);
             }

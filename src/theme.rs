@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateSolidBrush, EnumFontFamiliesExW, FillRect, GetDC, GetStockObject, ReleaseDC, SetBkColor,
-    SetDCBrushColor, SetPixelV, SetTextColor, CLEARTYPE_QUALITY, DC_BRUSH, DEFAULT_CHARSET, HBRUSH, HDC, HFONT, LOGFONTW,
-    TEXTMETRICW,
+    CreateDIBSection, CreateFontIndirectW, CreateSolidBrush, EnumFontFamiliesExW, FillRect, GetDC, GetStockObject, ReleaseDC,
+    SetBkColor, SetDCBrushColor, SetPixelV, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
+    DC_BRUSH, DEFAULT_CHARSET, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC, HFONT, LOGFONTW, TEXTMETRICW,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
@@ -49,6 +49,8 @@ pub struct Palette {
     pub close_hover: COLORREF,
     pub close_pressed: COLORREF,
     pub close_text: COLORREF,
+    /// Subtle accent color for update notification dots.
+    pub accent: COLORREF,
 }
 
 const DARK_PALETTE: Palette = Palette {
@@ -67,6 +69,7 @@ const DARK_PALETTE: Palette = Palette {
     close_hover: rgb(196, 43, 28),
     close_pressed: rgb(200, 60, 49),
     close_text: rgb(255, 255, 255),
+    accent: rgb(96, 205, 255),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -85,6 +88,7 @@ const LIGHT_PALETTE: Palette = Palette {
     close_hover: rgb(196, 43, 28),
     close_pressed: rgb(200, 60, 49),
     close_text: rgb(255, 255, 255),
+    accent: rgb(0, 103, 192),
 };
 
 static DARK: AtomicBool = AtomicBool::new(true);
@@ -210,6 +214,57 @@ pub fn circle(hdc: HDC, cx: f32, cy: f32, r: f32, fg: COLORREF, bg: COLORREF) {
         for px in (cx - r).floor() as i32..(cx + r).ceil() as i32 {
             unsafe { disc_pixel(hdc, px, py, cx, cy, r, fg, bg) };
         }
+    }
+}
+
+/// 32-bit premultiplied BGRA bitmap of a centered antialiased dot, for native
+/// menu items (MIIM_BITMAP). Caller owns the returned HBITMAP (DeleteObject).
+pub fn dot_bitmap(size: i32, radius: f32, color: COLORREF) -> HBITMAP {
+    if size <= 0 || radius <= 0.0 {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hbmp = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if hbmp.is_null() || bits.is_null() {
+            return std::ptr::null_mut();
+        }
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+        let r_ch = color & 0xFF;
+        let g_ch = (color >> 8) & 0xFF;
+        let b_ch = (color >> 16) & 0xFF;
+        let c = size as f32 / 2.0;
+        let r2 = radius * radius;
+        for py in 0..size {
+            for px in 0..size {
+                let mut n = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let dx = px as f32 + (sx as f32 + 0.5) / 4.0 - c;
+                        let dy = py as f32 + (sy as f32 + 0.5) / 4.0 - c;
+                        if dx * dx + dy * dy <= r2 {
+                            n += 1;
+                        }
+                    }
+                }
+                let a = (n * 255 + 8) / 16;
+                let bp = (b_ch * a + 127) / 255;
+                let gp = (g_ch * a + 127) / 255;
+                let rp = (r_ch * a + 127) / 255;
+                pixels[(py * size + px) as usize] = bp | (gp << 8) | (rp << 16) | (a << 24);
+            }
+        }
+        hbmp
     }
 }
 
@@ -398,5 +453,34 @@ pub fn dialog_color_msg(msg: u32, wparam: WPARAM) -> Option<isize> {
             dialog_ctlcolor(msg, wparam as HDC)
         }
         _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, DIBSECTION};
+
+    #[test]
+    fn dot_bitmap_renders_centered_disc() {
+        assert!(dot_bitmap(0, 3.0, DARK_PALETTE.accent).is_null());
+        assert!(dot_bitmap(16, 0.0, DARK_PALETTE.accent).is_null());
+        let hbmp = dot_bitmap(16, 3.0, DARK_PALETTE.accent);
+        assert!(!hbmp.is_null());
+        unsafe {
+            let mut ds: DIBSECTION = std::mem::zeroed();
+            let got = GetObjectW(hbmp, std::mem::size_of::<DIBSECTION>() as i32, (&mut ds as *mut DIBSECTION).cast());
+            assert_eq!(got as usize, std::mem::size_of::<DIBSECTION>());
+            assert_eq!(ds.dsBm.bmWidth, 16);
+            assert_eq!(ds.dsBm.bmHeight, 16);
+            let pixels = std::slice::from_raw_parts(ds.dsBm.bmBits as *const u32, 16 * 16);
+            // Corner is fully transparent.
+            assert_eq!(pixels[0], 0);
+            // Center pixel is fully opaque with DARK_PALETTE.accent (rgb(96, 205, 255) -> BGRA 0xFF60CDFF).
+            let center = pixels[8 * 16 + 8];
+            assert_eq!(center, 0xFF60CDFF);
+            DeleteObject(hbmp);
+        }
     }
 }
