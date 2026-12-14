@@ -14,3 +14,6 @@ desktop.ini
 *.swp
 *~
 *.bak
+
+# Viewer benchmark fixtures: scripts/gen-viewer-fixtures.ps1 makes them
+tests/fixtures/viewers/
