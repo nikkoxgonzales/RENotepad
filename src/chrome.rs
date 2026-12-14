@@ -46,6 +46,7 @@ const GLYPH_PLAY: u16 = 0xE768;
 const GLYPH_EDIT: u16 = 0xE70F;
 const GLYPH_OPEN_PANE: u16 = 0xE8A0;
 const GLYPH_CLOSE_PANE: u16 = 0xE89F;
+const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 /// The folder pane button at the left end of the menu bar.
 const PANE_W: i32 = 36;
 /// The Markdown preview button: its labels, and its gaps at 96 DPI.
@@ -62,6 +63,7 @@ pub enum Hit {
     NewTab,
     Menu(usize),
     Preview,
+    LineNumbers,
     Pane,
     Min,
     Max,
@@ -85,8 +87,10 @@ pub struct Layout {
     pub new_tab: RECT,
     pub buttons: [RECT; 3],
     pub menus: [RECT; MENU_COUNT],
-    /// The Markdown preview button, left of the gear, when it shows and fits.
+    /// The Markdown preview button, left of line numbers / gear, when it shows and fits.
     pub preview: Option<RECT>,
+    /// The line numbers quick toggle button, left of the gear, when it shows and fits.
+    pub line_numbers: Option<RECT>,
     /// The folder pane button, left of File, when it shows.
     pub pane: Option<RECT>,
 }
@@ -103,6 +107,8 @@ pub struct Chrome {
     preview_w: [i32; 2],
     /// The active tab is Markdown: Some(previewing) shows the preview button.
     pub preview: Option<bool>,
+    /// Some(on) shows the line numbers toggle button (hidden during Markdown preview).
+    pub line_numbers: Option<bool>,
     /// Some(on) shows the folder pane button; on draws its "close" glyph.
     /// None hides it: no folder and no saved file, so a click could only ask for a folder.
     pub pane: Option<bool>,
@@ -138,6 +144,7 @@ impl Chrome {
             menu_w: [0; 3],
             preview_w: [0; 2],
             preview: None,
+            line_numbers: None,
             pane: None,
             hover: Hit::Nothing,
             pressed: Hit::Nothing,
@@ -230,12 +237,18 @@ impl Chrome {
             x += w + s(MENU_GAP);
         }
         menus[SETTINGS_MENU] = rect(width - s(44), y0, width - s(8), y1);
-        let preview = self.preview.and_then(|on| {
-            let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[on as usize];
+        let line_numbers = self.line_numbers.and_then(|_| {
             let right = menus[SETTINGS_MENU].left - s(MENU_GAP);
+            let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
-        Layout { tabs, new_tab, buttons, menus, preview, pane }
+        let preview = self.preview.and_then(|on| {
+            let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[on as usize];
+            let anchor = line_numbers.map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let right = anchor - s(MENU_GAP);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        });
+        Layout { tabs, new_tab, buttons, menus, preview, line_numbers, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -264,6 +277,9 @@ impl Chrome {
         }
         if l.preview.is_some_and(|r| contains(&r, x, y)) {
             return Hit::Preview;
+        }
+        if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::LineNumbers;
         }
         if l.pane.is_some_and(|r| contains(&r, x, y)) {
             return Hit::Pane;
@@ -348,6 +364,15 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 glyph(mem, self.glyph_16, if on { GLYPH_CLOSE_PANE } else { GLYPH_OPEN_PANE }, &r, p.text);
+            }
+
+            if let (Some(r), Some(on)) = (l.line_numbers, self.line_numbers) {
+                if self.pressed == Hit::LineNumbers {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == Hit::LineNumbers || on {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                glyph(mem, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
             }
 
             if let (Some(r), Some(on)) = (l.preview, self.preview) {

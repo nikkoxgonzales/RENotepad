@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.13.2:
+  - Line numbers gutter (*View › Line numbers*) with a persistent quick toggle
+    button in the menu bar. Auto-sizes to the file's digit count, scales with
+    editor zoom and DPI, handles word wrap cleanly, highlights the active line,
+    and jumps to a line when clicked.
 - 2026-12-14 — 0.13.1:
   - Subtle update notifications: when a newer release is available on startup,
     a small accent dot appears on the settings gear instead of a status-bar

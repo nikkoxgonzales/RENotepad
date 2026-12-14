@@ -49,6 +49,8 @@ pub struct Settings {
     pub format_json: bool,
     /// Color config files (JSON, .env, INI, TOML, .properties) in the editor (View › Syntax colors).
     pub syntax: bool,
+    /// Show line numbers in a gutter left of the editor (View › Line numbers).
+    pub line_numbers: bool,
     pub match_case: bool,
     pub wrap_around: bool,
     pub search_up: bool,
@@ -83,6 +85,7 @@ impl Default for Settings {
             check_updates: true,
             format_json: true,
             syntax: true,
+            line_numbers: false,
             match_case: false,
             wrap_around: false,
             search_up: false,
@@ -197,6 +200,7 @@ impl Settings {
         s.check_updates = flag("fCheckUpdates", s.check_updates);
         s.format_json = flag("fFormatJson", s.format_json);
         s.syntax = flag("fSyntaxColors", s.syntax);
+        s.line_numbers = flag("fLineNumbers", s.line_numbers);
         s.match_case = flag("fMatchCase", s.match_case);
         s.wrap_around = flag("fWrapAround", s.wrap_around);
         s.search_up = flag("fReverse", s.search_up);
@@ -236,6 +240,7 @@ impl Settings {
         k.set_dword("fCheckUpdates", self.check_updates as i32);
         k.set_dword("fFormatJson", self.format_json as i32);
         k.set_dword("fSyntaxColors", self.syntax as i32);
+        k.set_dword("fLineNumbers", self.line_numbers as i32);
         k.set_dword("fMatchCase", self.match_case as i32);
         k.set_dword("fWrapAround", self.wrap_around as i32);
         k.set_dword("fReverse", self.search_up as i32);

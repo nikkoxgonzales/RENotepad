@@ -15,6 +15,7 @@ use crate::encoding::{self, Encoding};
 use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
+use crate::gutter::{self, Gutter};
 use crate::{filedlg, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -87,6 +88,7 @@ const IDM_AUTO_FORMAT_JSON: u16 = 58;
 const IDM_SYNTAX: u16 = 59;
 const IDM_FOLLOW_TAIL: u16 = 60;
 const IDM_QUICK_OPEN: u16 = 61;
+const IDM_LINE_NUMBERS: u16 = 62;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -256,6 +258,7 @@ pub struct App {
     /// the scroll position then (first visible line, horizontal position).
     bracket_rects: [Option<RECT>; 2],
     bracket_scroll: (isize, i32),
+    gutter: Gutter,
     explorer: Explorer,
     /// Dragging the pane splitter: pointer x minus the pane width at the press.
     split_drag: Option<i32>,
@@ -345,6 +348,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             global_accel: accelerators(true),
             bracket_rects: [None, None],
             bracket_scroll: (0, 0),
+            gutter: Gutter::empty(),
             explorer: Explorer::empty(),
             split_drag: None,
             drag_file: None,
@@ -391,6 +395,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         DragAcceptFiles(hwnd, 1);
         a.status = Status::create(hwnd, a.dpi);
+        a.gutter = Gutter::create(hwnd);
         a.explorer = Explorer::create(hwnd, TREE_ID, a.dpi, a.settings.show_hidden);
         if a.settings.folder_pane {
             // The pane comes back with a root that still exists. If the saved
@@ -560,6 +565,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_WRAP, "&Word wrap");
         add(view, IDM_SYNTAX, "Syntax &colors");
         add(view, IDM_FOLLOW_TAIL, "Follow &tail");
+        add(view, IDM_LINE_NUMBERS, "&Line numbers");
         sep(view);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
@@ -673,7 +679,146 @@ impl App {
         rc.right
     }
 
-    fn layout(&self) {
+    pub fn active_edit(&self) -> HWND {
+        if self.docs.is_empty() || !self.preview().is_null() {
+            std::ptr::null_mut()
+        } else {
+            self.edit()
+        }
+    }
+
+    fn gutter_width(&mut self) -> i32 {
+        if !self.settings.line_numbers || self.docs.is_empty() || !self.preview().is_null() || self.gutter.hwnd.is_null() {
+            return 0;
+        }
+        let e = self.edit();
+        if e.is_null() {
+            return 0;
+        }
+        let lines = unsafe { SendMessageW(e, EM_GETFILELINECOUNT, 0, 0).max(1) as usize };
+        let font = self.syntax_font(e);
+        gutter::calc_width(self.gutter.hwnd, font, self.dpi, lines)
+    }
+
+    fn sync_gutter(&mut self) {
+        if !self.settings.line_numbers || self.docs.is_empty() || !self.preview().is_null() {
+            return;
+        }
+        let w = self.gutter_width();
+        if w != self.gutter.width {
+            self.layout();
+        } else {
+            self.gutter.invalidate();
+        }
+    }
+
+    pub fn paint_gutter(&mut self, hwnd: HWND) {
+        let e = self.active_edit();
+        unsafe {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+            let mem = CreateCompatibleDC(hdc);
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            let old_bmp = SelectObject(mem, bmp);
+
+            let p = theme::palette();
+            let (bg, _) = theme::syntax_colors();
+            theme::fill(mem, &rc, bg);
+            theme::fill(mem, &RECT { left: rc.right - 1, top: 0, right: rc.right, bottom: rc.bottom }, p.separator);
+
+            if !e.is_null() {
+                let font = self.syntax_font(e);
+                let old_font = SelectObject(mem, font);
+                SetBkMode(mem, TRANSPARENT as i32);
+                let mut tm: TEXTMETRICW = std::mem::zeroed();
+                GetTextMetricsW(mem, &mut tm);
+                let line_h = tm.tmHeight.max(1);
+
+                let mut view: RECT = std::mem::zeroed();
+                SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+
+                let first_vis = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+                let total_vis = SendMessageW(e, EM_GETLINECOUNT, 0, 0).max(1) as usize;
+                let (sel_start, _) = self.sel();
+                let caret_line = SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0).max(0) as usize;
+
+                let mut prev_file_line = if first_vis > 0 {
+                    let prev_ch = SendMessageW(e, EM_LINEINDEX, first_vis - 1, 0);
+                    (prev_ch >= 0).then(|| SendMessageW(e, EM_FILELINEFROMCHAR, prev_ch as usize, 0).max(0) as usize)
+                } else {
+                    None
+                };
+
+                let right_pad = self.s(10) + 1;
+                let mut vis = first_vis;
+                while vis < total_vis {
+                    let y = view.top + (vis - first_vis) as i32 * line_h;
+                    if y >= rc.bottom {
+                        break;
+                    }
+                    let ch = SendMessageW(e, EM_LINEINDEX, vis, 0);
+                    if ch < 0 {
+                        break;
+                    }
+                    let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
+                    if prev_file_line != Some(file_line) && y + line_h > 0 {
+                        let label = (file_line + 1).to_string();
+                        let label_w: Vec<u16> = label.encode_utf16().collect();
+                        SetTextColor(mem, if file_line == caret_line { p.text_secondary } else { p.text_inactive });
+                        let mut tr = RECT { left: 0, top: y, right: (rc.right - right_pad).max(0), bottom: y + line_h };
+                        DrawTextW(mem, label_w.as_ptr(), label_w.len() as i32, &mut tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    prev_file_line = Some(file_line);
+                    vis += 1;
+                }
+                SelectObject(mem, old_font);
+            }
+
+            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(hwnd, &ps);
+        }
+    }
+
+    pub fn click_gutter(&mut self, y: i32) {
+        let e = self.active_edit();
+        if e.is_null() {
+            return;
+        }
+        let font = self.syntax_font(e);
+        unsafe {
+            let dc = GetDC(e);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            SelectObject(dc, old);
+            ReleaseDC(e, dc);
+            let line_h = tm.tmHeight.max(1);
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let first_vis = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as i32;
+            let total_vis = SendMessageW(e, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+            let vis = (first_vis + (y - view.top).div_euclid(line_h)).clamp(0, total_vis - 1) as usize;
+            let ch = SendMessageW(e, EM_LINEINDEX, vis, 0);
+            if ch >= 0 {
+                SetFocus(e);
+                SendMessageW(e, EM_SETSEL, ch as usize, ch as isize);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            }
+        }
+        self.update_status();
+        self.update_brackets();
+        self.gutter.invalidate();
+    }
+
+    fn layout(&mut self) {
+        let gw = self.gutter_width();
+        self.gutter.width = gw;
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rc);
@@ -694,6 +839,13 @@ impl App {
                 if focus == tree || IsChild(tree, focus) != 0 {
                     SetFocus(self.view());
                 }
+            }
+            if gw > 0 {
+                MoveWindow(self.gutter.hwnd, left, top, gw, height, 1);
+                ShowWindow(self.gutter.hwnd, SW_SHOWNA);
+                self.gutter.invalidate();
+            } else if !self.gutter.hwnd.is_null() {
+                ShowWindow(self.gutter.hwnd, SW_HIDE);
             }
             let edit = self.edit();
             if !edit.is_null() {
@@ -724,7 +876,7 @@ impl App {
             let top = self.chrome.top_height();
             let sh = if self.settings.status_bar { self.status.height() } else { 0 };
             let height = (rc.bottom - sh - top).max(0);
-            let left = self.editor_left();
+            let left = self.editor_left() + self.gutter.width;
             // An unneeded scrollbar is pushed past the window edge / under the status bar.
             let (v, h) = self.bars;
             let extra_w = if v { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
@@ -842,6 +994,7 @@ impl App {
         let w = self.client_width();
         let md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
         self.chrome.preview = md.then(|| !self.preview().is_null());
+        self.chrome.line_numbers = self.preview().is_null().then_some(self.settings.line_numbers);
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         // No root and an untitled tab: the button could only ask for a folder
@@ -970,6 +1123,9 @@ impl App {
         self.status.set(status::ZOOM, &format!("{}%", self.doc().zoom));
         self.status.set(status::EOL, eol);
         self.status.set(status::ENCODING, self.doc().encoding.label());
+        if self.settings.line_numbers {
+            self.gutter.invalidate();
+        }
     }
 
     fn set_message(&mut self, msg: &str) {
@@ -1440,6 +1596,7 @@ impl App {
             }
         }
         self.fit_scrollbars();
+        self.sync_gutter();
         self.update_status();
     }
 
@@ -1673,6 +1830,7 @@ impl App {
             ck(IDM_SYNTAX, self.settings.syntax);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
+            ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
@@ -1788,6 +1946,11 @@ impl App {
                 IDM_ZOOM_IN => self.set_zoom(self.doc().zoom + 10),
                 IDM_ZOOM_OUT => self.set_zoom(self.doc().zoom - 10),
                 IDM_ZOOM_RESET => self.set_zoom(100),
+                IDM_LINE_NUMBERS => {
+                    self.settings.line_numbers = !self.settings.line_numbers;
+                    self.layout();
+                    self.invalidate_chrome();
+                }
                 IDM_STATUS_BAR => {
                     self.settings.status_bar = !self.settings.status_bar;
                     self.layout();
@@ -2119,7 +2282,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             match a.hit(x, y) {
                 Hit::Tab(i) => a.switch_to(i),
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -2150,6 +2313,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
+                    Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
                 }
@@ -2286,6 +2450,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     if matches!(code, EN_CHANGE | EN_HSCROLL | EN_VSCROLL) {
                         a.fit_scrollbars();
+                        a.sync_gutter();
                     }
                 }
                 return 0;
@@ -2378,6 +2543,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if a.update_available {
                 a.sync_update_menu_dot();
             }
+            a.layout();
             a.invalidate_chrome();
             0
         }
@@ -2586,6 +2752,7 @@ unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     if changed {
         if let Some(a) = try_app() {
             a.update_brackets();
+            a.sync_gutter();
         }
     }
     ShowCaret(hwnd);
@@ -2774,10 +2941,19 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             a.paint_brackets(hwnd, std::ptr::null_mut());
         }
     }
-    if msg == WM_MOUSEWHEEL && (wparam & 0x0008) != 0 {
-        // MK_CONTROL: the control just zoomed itself.
+    if msg == WM_MOUSEWHEEL {
         if let Some(a) = try_app() {
-            a.sync_zoom();
+            if (wparam & 0x0008) != 0 {
+                // MK_CONTROL: the control just zoomed itself.
+                a.sync_zoom();
+            } else {
+                a.sync_gutter();
+            }
+        }
+    }
+    if msg == WM_VSCROLL {
+        if let Some(a) = try_app() {
+            a.sync_gutter();
         }
     }
     r

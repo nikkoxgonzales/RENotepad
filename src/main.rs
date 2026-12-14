@@ -13,6 +13,7 @@ mod encoding;
 mod explorer;
 mod filedlg;
 mod frontmatter;
+mod gutter;
 mod highlight;
 mod json;
 mod jumplist;
