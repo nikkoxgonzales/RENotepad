@@ -8,8 +8,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Posted to main window when active sheet / table status changes (wparam = table_view HWND).
@@ -17,6 +17,9 @@ pub const WM_TABLE_STATUS: u32 = WM_APP + 12;
 
 const CLASS: &str = "RENotepadTableView";
 const LV_ID: usize = 301;
+const HEADER_H: i32 = 30;
+const ROW_H: i32 = 28;
+const CELL_PAD_X: i32 = 12;
 const SHEET_BAR_H: i32 = 30;
 const SHEET_TAB_PAD: i32 = 14;
 const SHEET_TAB_GAP: i32 = 4;
@@ -552,17 +555,63 @@ pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableM
 }
 
 // ---------------------------------------------------------------------------
-// Win32 Virtual SysListView32 Container + Owner-Drawn Sheet Switcher Bar
+// Win32 Virtual SysListView32 Container + Custom-Painted Header + Sheet Bar
 // ---------------------------------------------------------------------------
+
+struct TableColors {
+    canvas: u32,
+    odd_row: u32,
+    selected_row: u32,
+    row_divider: u32,
+    text: u32,
+    selected_text: u32,
+    header_bg: u32,
+    header_text: u32,
+    header_sep: u32,
+    header_border: u32,
+}
+
+fn table_colors() -> TableColors {
+    if theme::is_dark() {
+        TableColors {
+            canvas: theme::rgb(24, 24, 24),
+            odd_row: theme::rgb(29, 29, 31),
+            selected_row: theme::rgb(38, 79, 120),
+            row_divider: theme::rgb(44, 44, 44),
+            text: theme::rgb(230, 230, 230),
+            selected_text: theme::rgb(255, 255, 255),
+            header_bg: theme::rgb(37, 37, 38),
+            header_text: theme::rgb(228, 228, 228),
+            header_sep: theme::rgb(56, 56, 56),
+            header_border: theme::rgb(58, 58, 58),
+        }
+    } else {
+        TableColors {
+            canvas: theme::rgb(255, 255, 255),
+            odd_row: theme::rgb(248, 249, 251),
+            selected_row: theme::rgb(218, 234, 250),
+            row_divider: theme::rgb(232, 232, 232),
+            text: theme::rgb(31, 31, 31),
+            selected_text: theme::rgb(20, 20, 20),
+            header_bg: theme::rgb(243, 243, 243),
+            header_text: theme::rgb(31, 31, 31),
+            header_sep: theme::rgb(220, 220, 220),
+            header_border: theme::rgb(216, 216, 216),
+        }
+    }
+}
 
 struct TableState {
     model: TableModel,
     lv: HWND,
     font: HFONT,
+    header_font: HFONT,
+    row_img_list: HIMAGELIST,
     dpi: u32,
     scratch: Vec<u16>,
     tab_rects: Vec<RECT>,
     hover_tab: Option<usize>,
+    tracking_mouse: bool,
 }
 
 impl TableState {
@@ -578,10 +627,13 @@ impl TableState {
         }
     }
 
-    fn make_font(&mut self) {
+    fn make_fonts(&mut self) {
         unsafe {
             if !self.font.is_null() {
                 DeleteObject(self.font);
+            }
+            if !self.header_font.is_null() {
+                DeleteObject(self.header_font);
             }
             let mut lf: LOGFONTW = std::mem::zeroed();
             lf.lfHeight = -muldiv(95, self.dpi as i32, 720);
@@ -591,23 +643,40 @@ impl TableState {
                 *d = s;
             }
             self.font = CreateFontIndirectW(&lf);
+
+            lf.lfHeight = -muldiv(92, self.dpi as i32, 720);
+            lf.lfWeight = 600;
+            self.header_font = CreateFontIndirectW(&lf);
+
             if !self.lv.is_null() {
                 SendMessageW(self.lv, WM_SETFONT, self.font as usize, 1);
             }
         }
     }
 
+    fn apply_row_height(&mut self) {
+        unsafe {
+            let row_h = self.s(ROW_H).max(20);
+            let new_il = ImageList_Create(1, row_h, ILC_COLOR32, 1, 0);
+            if new_il != 0 && !self.lv.is_null() {
+                SendMessageW(self.lv, LVM_SETIMAGELIST, LVSIL_SMALL as usize, new_il as isize);
+            }
+            if self.row_img_list != 0 {
+                ImageList_Destroy(self.row_img_list);
+            }
+            self.row_img_list = new_il;
+        }
+    }
+
     fn apply_colors(&self) {
         unsafe {
-            let p = theme::palette();
-            let bg = if theme::is_dark() { theme::rgb(24, 24, 24) } else { theme::rgb(255, 255, 255) };
+            let tc = table_colors();
             theme::apply_control(self.lv, "DarkMode_Explorer");
-            SendMessageW(self.lv, LVM_SETBKCOLOR, 0, bg as isize);
-            SendMessageW(self.lv, LVM_SETTEXTBKCOLOR, 0, bg as isize);
-            SendMessageW(self.lv, LVM_SETTEXTCOLOR, 0, p.text as isize);
+            SendMessageW(self.lv, LVM_SETBKCOLOR, 0, tc.canvas as isize);
+            SendMessageW(self.lv, LVM_SETTEXTBKCOLOR, 0, tc.canvas as isize);
+            SendMessageW(self.lv, LVM_SETTEXTCOLOR, 0, tc.text as isize);
             let hdr = SendMessageW(self.lv, LVM_GETHEADER, 0, 0) as HWND;
             if !hdr.is_null() {
-                theme::apply_control(hdr, "DarkMode_ItemsView");
                 InvalidateRect(hdr, std::ptr::null(), 1);
             }
             InvalidateRect(self.lv, std::ptr::null(), 1);
@@ -626,13 +695,14 @@ impl TableState {
             };
 
             let hdc = GetDC(self.lv);
-            let old_font = SelectObject(hdc, self.font);
-            let min_w = self.s(64);
-            let max_w = self.s(360);
-            let pad = self.s(26);
+            let min_w = self.s(72);
+            let max_w = self.s(380);
+            let pad = self.s(CELL_PAD_X * 2 + 12);
 
             for (c, hdr) in sheet.headers.iter().enumerate() {
+                let old_hdr_font = SelectObject(hdc, self.header_font);
                 let mut w_px = measure_text_w(hdc, hdr) + pad;
+                SelectObject(hdc, self.font);
                 for r in sheet.rows.iter().take(60) {
                     if let Some(cell) = r.get(c) {
                         let sample = if cell.len() > 80 { &cell[..cell.floor_char_boundary(80)] } else { cell.as_str() };
@@ -642,6 +712,7 @@ impl TableState {
                         }
                     }
                 }
+                SelectObject(hdc, old_hdr_font);
                 let width = w_px.clamp(min_w, max_w);
                 let mut wide_hdr = wide(hdr);
                 let fmt = if sheet.right_align.get(c).copied().unwrap_or(false) {
@@ -657,12 +728,15 @@ impl TableState {
                 col.iSubItem = c as i32;
                 SendMessageW(self.lv, LVM_INSERTCOLUMNW, c, &col as *const LVCOLUMNW as isize);
             }
-            SelectObject(hdc, old_font);
             ReleaseDC(self.lv, hdc);
 
             let count = sheet.rows.len().min(i32::MAX as usize);
             SendMessageW(self.lv, LVM_SETITEMCOUNT, count, (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize);
             SendMessageW(self.lv, WM_SETREDRAW, 1, 0);
+            let hdr = SendMessageW(self.lv, LVM_GETHEADER, 0, 0) as HWND;
+            if !hdr.is_null() {
+                InvalidateRect(hdr, std::ptr::null(), 1);
+            }
             InvalidateRect(self.lv, std::ptr::null(), 1);
         }
     }
@@ -701,7 +775,6 @@ impl TableState {
             SetDCBrushColor(hdc, p.separator);
             FillRect(hdc, &line, GetStockObject(DC_BRUSH) as HBRUSH);
 
-            let old_font = SelectObject(hdc, self.font);
             SetBkMode(hdc, TRANSPARENT as i32);
             self.tab_rects.clear();
 
@@ -712,6 +785,10 @@ impl TableState {
             let bottom = bar.bottom - self.s(3);
 
             for (i, sheet) in self.model.sheets.iter().enumerate() {
+                let active = i == self.model.active_sheet;
+                let hovered = self.hover_tab == Some(i);
+                let tab_font = if active { self.header_font } else { self.font };
+                let old_font = SelectObject(hdc, tab_font);
                 let tw = measure_text_w(hdc, &sheet.name);
                 let w = tw + pad_x * 2;
                 let tr = RECT {
@@ -720,8 +797,6 @@ impl TableState {
                     right: x + w,
                     bottom,
                 };
-                let active = i == self.model.active_sheet;
-                let hovered = self.hover_tab == Some(i);
                 if active {
                     theme::round_rect(hdc, tr, self.s(4), false, p.surface, p.strip);
                     let acc = RECT {
@@ -745,10 +820,10 @@ impl TableState {
                     &mut tr_text,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
+                SelectObject(hdc, old_font);
                 self.tab_rects.push(tr);
                 x += w + gap;
             }
-            SelectObject(hdc, old_font);
         }
     }
 }
@@ -758,6 +833,88 @@ unsafe fn measure_text_w(hdc: HDC, s: &str) -> i32 {
     let mut r: RECT = std::mem::zeroed();
     DrawTextW(hdc, w.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
     r.right - r.left
+}
+
+unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hdr, &mut rc);
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+
+    let tc = table_colors();
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old_bmp = SelectObject(mem, bmp);
+
+    SetDCBrushColor(mem, tc.header_bg);
+    FillRect(mem, &rc, GetStockObject(DC_BRUSH) as HBRUSH);
+
+    let old_font = SelectObject(mem, st.header_font);
+    SetBkMode(mem, TRANSPARENT as i32);
+    SetTextColor(mem, tc.header_text);
+
+    let pad_x = st.s(CELL_PAD_X);
+    let sep_inset = st.s(6);
+    let count = SendMessageW(hdr, HDM_GETITEMCOUNT, 0, 0) as i32;
+    let mut text_buf = [0u16; 256];
+
+    for i in 0..count {
+        let mut item_rc: RECT = std::mem::zeroed();
+        if SendMessageW(hdr, HDM_GETITEMRECT, i as usize, &mut item_rc as *mut RECT as isize) == 0 {
+            continue;
+        }
+        if item_rc.right <= 0 || item_rc.left >= rc.right {
+            continue;
+        }
+
+        let sep = RECT {
+            left: item_rc.right - 1,
+            top: (item_rc.top + sep_inset).min(item_rc.bottom - 1),
+            right: item_rc.right,
+            bottom: (item_rc.bottom - sep_inset).max(item_rc.top + 1),
+        };
+        SetDCBrushColor(mem, tc.header_sep);
+        FillRect(mem, &sep, GetStockObject(DC_BRUSH) as HBRUSH);
+
+        let mut hdi: HDITEMW = std::mem::zeroed();
+        hdi.mask = HDI_TEXT | HDI_FORMAT;
+        hdi.pszText = text_buf.as_mut_ptr();
+        hdi.cchTextMax = text_buf.len() as i32;
+        if SendMessageW(hdr, HDM_GETITEMW, i as usize, &mut hdi as *mut HDITEMW as isize) != 0 {
+            let mut tr = RECT {
+                left: item_rc.left + pad_x,
+                top: item_rc.top,
+                right: (item_rc.right - pad_x).max(item_rc.left + pad_x),
+                bottom: (item_rc.bottom - 1).max(item_rc.top),
+            };
+            let align = if (hdi.fmt & HDF_RIGHT) != 0 { DT_RIGHT } else { DT_LEFT };
+            DrawTextW(
+                mem,
+                text_buf.as_ptr(),
+                -1,
+                &mut tr,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+    }
+
+    let bot = RECT {
+        left: rc.left,
+        top: (rc.bottom - 1).max(rc.top),
+        right: rc.right,
+        bottom: rc.bottom,
+    };
+    SetDCBrushColor(mem, tc.header_border);
+    FillRect(mem, &bot, GetStockObject(DC_BRUSH) as HBRUSH);
+
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_font);
+    SelectObject(mem, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
 }
 
 fn ensure_class() {
@@ -790,10 +947,13 @@ pub fn create(parent: HWND, model: TableModel) -> HWND {
             model,
             lv: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
+            header_font: std::ptr::null_mut(),
+            row_img_list: 0,
             dpi,
             scratch: Vec::with_capacity(256),
             tab_rects: Vec::new(),
             hover_tab: None,
+            tracking_mouse: false,
         });
         let class = wide(CLASS);
         CreateWindowExW(
@@ -828,7 +988,8 @@ pub fn set_dpi(hwnd: HWND, dpi: u32) {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TableState;
         if let Some(st) = ptr.as_mut() {
             st.dpi = dpi.max(96);
-            st.make_font();
+            st.make_fonts();
+            st.apply_row_height();
             st.layout(hwnd);
             InvalidateRect(hwnd, std::ptr::null(), 1);
         }
@@ -850,17 +1011,55 @@ unsafe extern "system" fn header_subclass(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _uid: usize,
-    _ref_data: usize,
+    uid: usize,
+    ref_data: usize,
 ) -> LRESULT {
-    if msg == WM_ERASEBKGND {
-        let hdc = wparam as HDC;
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
-        let p = theme::palette();
-        SetDCBrushColor(hdc, p.surface);
-        FillRect(hdc, &rc, GetStockObject(DC_BRUSH) as HBRUSH);
-        return 1;
+    let parent = ref_data as HWND;
+    let ptr = if !parent.is_null() {
+        GetWindowLongPtrW(parent, GWLP_USERDATA) as *const TableState
+    } else {
+        std::ptr::null()
+    };
+
+    match msg {
+        HDM_LAYOUT => {
+            let layout = lparam as *mut HDLAYOUT;
+            if !layout.is_null() {
+                let orig_top = if !(*layout).prc.is_null() { (*(*layout).prc).top } else { 0 };
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if let Some(st) = ptr.as_ref() {
+                    let h = st.s(HEADER_H).max(22);
+                    if !(*layout).pwpos.is_null() {
+                        (*(*layout).pwpos).cy = h;
+                    }
+                    if !(*layout).prc.is_null() {
+                        (*(*layout).prc).top = orig_top + h;
+                    }
+                }
+                return res;
+            }
+        }
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if let Some(st) = ptr.as_ref() {
+                paint_header_dc(hwnd, hdc, st);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        WM_PRINTCLIENT => {
+            if let Some(st) = ptr.as_ref() {
+                paint_header_dc(hwnd, wparam as HDC, st);
+            }
+            return 0;
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(header_subclass), uid);
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+        _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
@@ -901,14 +1100,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 dialogs::hinstance(),
                 std::ptr::null(),
             );
-            let ex = LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_HEADERDRAGDROP;
+            let ex = LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP;
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex as isize);
             st.lv = lv;
             let hdr = SendMessageW(lv, LVM_GETHEADER, 0, 0) as HWND;
             if !hdr.is_null() {
-                SetWindowSubclass(hdr, Some(header_subclass), 1, 0);
+                SetWindowSubclass(hdr, Some(header_subclass), 1, hwnd as usize);
             }
-            st.make_font();
+            st.make_fonts();
+            st.apply_row_height();
             st.apply_colors();
             st.populate_sheet();
             0
@@ -936,6 +1136,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEMOVE => {
             if st.model.show_sheet_bar {
+                if !st.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut tme);
+                    st.tracking_mouse = true;
+                }
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let hit = st.tab_rects.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
@@ -943,6 +1153,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     st.hover_tab = hit;
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            st.tracking_mouse = false;
+            if st.hover_tab.is_some() {
+                st.hover_tab = None;
+                InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
@@ -995,71 +1213,159 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 if hdr.code == NM_CUSTOMDRAW {
                     let cd = &mut *(lparam as *mut NMLVCUSTOMDRAW);
-                    match cd.nmcd.dwDrawStage {
-                        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW as isize,
-                        CDDS_ITEMPREPAINT => {
-                            let p = theme::palette();
-                            let dark = theme::is_dark();
-                            let even_bg = if dark { theme::rgb(24, 24, 24) } else { theme::rgb(255, 255, 255) };
-                            let odd_bg = if dark { theme::rgb(30, 30, 30) } else { theme::rgb(247, 248, 250) };
-                            cd.clrText = p.text;
-                            cd.clrTextBk = if cd.nmcd.dwItemSpec % 2 == 1 { odd_bg } else { even_bg };
-                            return CDRF_NEWFONT as isize;
-                        }
-                        _ => {}
+                    let stage = cd.nmcd.dwDrawStage;
+                    if stage == CDDS_PREPAINT {
+                        return (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize;
                     }
-                }
-            } else if !st.lv.is_null() {
-                let lv_hdr = SendMessageW(st.lv, LVM_GETHEADER, 0, 0) as HWND;
-                if hdr.hwndFrom == lv_hdr && hdr.code == NM_CUSTOMDRAW {
-                    let cd = &mut *(lparam as *mut NMCUSTOMDRAW);
-                    match cd.dwDrawStage {
-                        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW as isize,
-                        CDDS_ITEMPREPAINT => {
-                            let p = theme::palette();
-                            SetDCBrushColor(cd.hdc, p.surface);
-                            FillRect(cd.hdc, &cd.rc, GetStockObject(DC_BRUSH) as HBRUSH);
-                            let div = RECT {
-                                left: cd.rc.right - 1,
-                                top: cd.rc.top + 4,
-                                right: cd.rc.right,
-                                bottom: cd.rc.bottom - 4,
-                            };
-                            SetDCBrushColor(cd.hdc, p.separator);
-                            FillRect(cd.hdc, &div, GetStockObject(DC_BRUSH) as HBRUSH);
-                            let bot = RECT {
-                                left: cd.rc.left,
-                                top: cd.rc.bottom - 1,
-                                right: cd.rc.right,
-                                bottom: cd.rc.bottom,
-                            };
-                            FillRect(cd.hdc, &bot, GetStockObject(DC_BRUSH) as HBRUSH);
+                    if stage == CDDS_ITEMPREPAINT {
+                        return (CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize;
+                    }
+                    if stage == (CDDS_SUBITEM | CDDS_ITEMPREPAINT) {
+                        let row = cd.nmcd.dwItemSpec;
+                        let col = cd.iSubItem as usize;
+                        let mut cell_rc: RECT = std::mem::zeroed();
+                        cell_rc.top = cd.iSubItem;
+                        cell_rc.left = if col == 0 { LVIR_LABEL as i32 } else { LVIR_BOUNDS as i32 };
+                        if SendMessageW(st.lv, LVM_GETSUBITEMRECT, row, &mut cell_rc as *mut RECT as isize) == 0 {
+                            return CDRF_DODEFAULT as isize;
+                        }
+                        if col == 0 {
+                            let mut row_rc: RECT = std::mem::zeroed();
+                            row_rc.left = LVIR_BOUNDS as i32;
+                            if SendMessageW(st.lv, LVM_GETITEMRECT, row, &mut row_rc as *mut RECT as isize) != 0 {
+                                cell_rc.left = row_rc.left;
+                            }
+                        }
 
-                            let col_idx = cd.dwItemSpec;
-                            if let Some(sheet) = st.model.sheets.get(st.model.active_sheet) {
-                                if let Some(title) = sheet.headers.get(col_idx) {
-                                    let right = sheet.right_align.get(col_idx).copied().unwrap_or(false);
-                                    let old_f = SelectObject(cd.hdc, st.font);
-                                    SetBkMode(cd.hdc, TRANSPARENT as i32);
-                                    SetTextColor(cd.hdc, p.text);
-                                    let mut tr = cd.rc;
-                                    tr.left += st.s(8);
-                                    tr.right -= st.s(8);
-                                    let wt = wide(title);
+                        let tc = table_colors();
+                        let selected = (SendMessageW(st.lv, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+                        let bg = if selected {
+                            tc.selected_row
+                        } else if row % 2 == 1 {
+                            tc.odd_row
+                        } else {
+                            tc.canvas
+                        };
+                        let fg = if selected { tc.selected_text } else { tc.text };
+
+                        let hdc = cd.nmcd.hdc;
+                        SetDCBrushColor(hdc, bg);
+                        FillRect(hdc, &cell_rc, GetStockObject(DC_BRUSH) as HBRUSH);
+
+                        if !selected {
+                            let div = RECT {
+                                left: cell_rc.left,
+                                top: (cell_rc.bottom - 1).max(cell_rc.top),
+                                right: cell_rc.right,
+                                bottom: cell_rc.bottom,
+                            };
+                            SetDCBrushColor(hdc, tc.row_divider);
+                            FillRect(hdc, &div, GetStockObject(DC_BRUSH) as HBRUSH);
+                        }
+
+                        if let Some(sheet) = st.model.sheets.get(st.model.active_sheet) {
+                            if let Some(text) = sheet.rows.get(row).and_then(|r| r.get(col)) {
+                                if !text.is_empty() {
+                                    st.scratch.clear();
+                                    for ch in text.chars().take(512) {
+                                        let c = if ch == '\r' || ch == '\n' { ' ' } else { ch };
+                                        let mut buf = [0u16; 2];
+                                        st.scratch.extend_from_slice(c.encode_utf16(&mut buf));
+                                    }
+                                    st.scratch.push(0);
+
+                                    let pad_x = st.s(CELL_PAD_X);
+                                    let mut tr = RECT {
+                                        left: cell_rc.left + pad_x,
+                                        top: cell_rc.top,
+                                        right: (cell_rc.right - pad_x).max(cell_rc.left + pad_x),
+                                        bottom: (cell_rc.bottom - 1).max(cell_rc.top),
+                                    };
+                                    let right = sheet.right_align.get(col).copied().unwrap_or(false);
                                     let align = if right { DT_RIGHT } else { DT_LEFT };
+                                    let old_font = SelectObject(hdc, st.font);
+                                    SetBkMode(hdc, TRANSPARENT as i32);
+                                    SetTextColor(hdc, fg);
                                     DrawTextW(
-                                        cd.hdc,
-                                        wt.as_ptr(),
+                                        hdc,
+                                        st.scratch.as_ptr(),
                                         -1,
                                         &mut tr,
                                         align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                                     );
-                                    SelectObject(cd.hdc, old_f);
+                                    SelectObject(hdc, old_font);
                                 }
                             }
-                            return CDRF_SKIPDEFAULT as isize;
                         }
-                        _ => {}
+                        return CDRF_SKIPDEFAULT as isize;
+                    }
+                    if stage == CDDS_ITEMPOSTPAINT {
+                        let row = cd.nmcd.dwItemSpec;
+                        let mut row_rc: RECT = std::mem::zeroed();
+                        row_rc.left = LVIR_BOUNDS as i32;
+                        let mut lv_rc: RECT = std::mem::zeroed();
+                        GetClientRect(st.lv, &mut lv_rc);
+                        if SendMessageW(st.lv, LVM_GETITEMRECT, row, &mut row_rc as *mut RECT as isize) != 0
+                            && row_rc.right < lv_rc.right
+                        {
+                            let tc = table_colors();
+                            let selected = (SendMessageW(st.lv, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+                            let bg = if selected {
+                                tc.selected_row
+                            } else if row % 2 == 1 {
+                                tc.odd_row
+                            } else {
+                                tc.canvas
+                            };
+                            let hdc = cd.nmcd.hdc;
+                            let trail = RECT {
+                                left: row_rc.right,
+                                top: row_rc.top,
+                                right: lv_rc.right,
+                                bottom: row_rc.bottom,
+                            };
+                            SetDCBrushColor(hdc, bg);
+                            FillRect(hdc, &trail, GetStockObject(DC_BRUSH) as HBRUSH);
+                            if !selected {
+                                let div = RECT {
+                                    left: trail.left,
+                                    top: (trail.bottom - 1).max(trail.top),
+                                    right: trail.right,
+                                    bottom: trail.bottom,
+                                };
+                                SetDCBrushColor(hdc, tc.row_divider);
+                                FillRect(hdc, &div, GetStockObject(DC_BRUSH) as HBRUSH);
+                            }
+                        }
+                        return CDRF_DODEFAULT as isize;
+                    }
+                    if stage == CDDS_POSTPAINT {
+                        let mut lv_rc: RECT = std::mem::zeroed();
+                        GetClientRect(st.lv, &mut lv_rc);
+                        let count = SendMessageW(st.lv, LVM_GETITEMCOUNT, 0, 0) as usize;
+                        let empty_top = if count > 0 {
+                            let mut last_rc: RECT = std::mem::zeroed();
+                            last_rc.left = LVIR_BOUNDS as i32;
+                            if SendMessageW(st.lv, LVM_GETITEMRECT, count - 1, &mut last_rc as *mut RECT as isize) != 0 {
+                                last_rc.bottom
+                            } else {
+                                lv_rc.bottom
+                            }
+                        } else {
+                            st.s(HEADER_H)
+                        };
+                        if empty_top < lv_rc.bottom {
+                            let tc = table_colors();
+                            let empty_rc = RECT {
+                                left: 0,
+                                top: empty_top.max(st.s(HEADER_H)),
+                                right: lv_rc.right,
+                                bottom: lv_rc.bottom,
+                            };
+                            SetDCBrushColor(cd.nmcd.hdc, tc.canvas);
+                            FillRect(cd.nmcd.hdc, &empty_rc, GetStockObject(DC_BRUSH) as HBRUSH);
+                        }
+                        return CDRF_DODEFAULT as isize;
                     }
                 }
             }
@@ -1069,6 +1375,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !st.font.is_null() {
                 DeleteObject(st.font);
                 st.font = std::ptr::null_mut();
+            }
+            if !st.header_font.is_null() {
+                DeleteObject(st.header_font);
+                st.header_font = std::ptr::null_mut();
+            }
+            if st.row_img_list != 0 {
+                ImageList_Destroy(st.row_img_list);
+                st.row_img_list = 0;
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));

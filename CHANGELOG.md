@@ -2,6 +2,12 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.15.1:
+  - **Table viewer UI polish (`.csv`, `.tsv`, `.xlsx`/`.xls`/`.xlsb`/`.ods`, `.zip`)**:
+    - Subclassed and custom-painted `SysHeader32` (`WM_PAINT`, `WM_PRINTCLIENT`, `HDM_LAYOUT`) with a 30 px DPI-scaled header bar matching the sidebar header, readable semibold text (`#E4E4E4` dark / `#1F1F1F` light), subtle surface fill (`#252526` dark / `#F3F3F3` light), column separators, and a crisp bottom hairline — fixing unreadable dark-on-dark column headers in Dark Mode.
+    - Removed `LVS_EX_GRIDLINES` completely and switched to `NM_CUSTOMDRAW` for subtle theme-aware row dividers (`#2C2C2C` dark / `#E8E8E8` light), gentle alternating row tinting on populated rows only, and clean empty-canvas fill below the last row (eliminating bright white gridlines and trailing vertical column rules).
+    - Increased row height to 28 px logical (DPI-scaled) with 12 px horizontal cell padding for left-aligned text and right-aligned numeric columns, and polished the bottom sheet-switcher bar styling in both Dark and Light modes.
+  - Visually verified all 9 native viewer formats (`.csv`, `.tsv`, `.xlsx`, `.zip`, `.pdf`, `.rtf`, `.docx`, `.png`, `.svg`) in both Dark and Light modes.
 - 2026-12-14 — 0.15.0:
   - Native Document & Media Viewing (all phases) with zero WebView2, Electron, or external PDF DLLs:
     - **PDF viewer (`.pdf`)**: built on Windows 10/11 `Windows.Data.Pdf` + Win32 COM `PdfCreateRenderer` (`IPdfRendererNative::RenderPageToDeviceContext`) directly into Direct2D, with vertical scrolling, crisp >400% zoom, Fit width (`Ctrl+0` / `W`) & Fit page (`F` / `P`), password prompt for protected PDFs, and `Page X of Y` in the status bar.
