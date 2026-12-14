@@ -77,7 +77,7 @@ fn format_count(n: usize) -> String {
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
         let rem = s.len() - i;
-        if i > 0 && rem % 3 == 0 {
+        if i > 0 && rem.is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -113,7 +113,7 @@ pub fn detect_delimiter(text: &str, path: &str) -> u8 {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
 
-    let candidates = [b'\t', b',', b';'];
+    let candidates = *b"\t,;";
     let mut best_delim = if ext_tsv { b'\t' } else { b',' };
     let mut best_score: i64 = -1;
 
@@ -259,7 +259,7 @@ pub fn is_numeric_cell(s: &str) -> bool {
 
 fn detect_right_align(col_count: usize, rows: &[Vec<String>]) -> Vec<bool> {
     let mut right = vec![false; col_count];
-    for c in 0..col_count {
+    for (c, slot) in right.iter_mut().enumerate().take(col_count) {
         let mut non_empty = 0usize;
         let mut numeric = 0usize;
         for r in rows.iter().take(200) {
@@ -277,7 +277,7 @@ fn detect_right_align(col_count: usize, rows: &[Vec<String>]) -> Vec<bool> {
             }
         }
         if non_empty > 0 && numeric * 10 >= non_empty * 8 {
-            right[c] = true;
+            *slot = true;
         }
     }
     right
@@ -586,7 +586,7 @@ impl TableState {
             let mut lf: LOGFONTW = std::mem::zeroed();
             lf.lfHeight = -muldiv(95, self.dpi as i32, 720);
             lf.lfWeight = 400;
-            lf.lfQuality = CLEARTYPE_QUALITY as u8;
+            lf.lfQuality = CLEARTYPE_QUALITY;
             for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
                 *d = s;
             }

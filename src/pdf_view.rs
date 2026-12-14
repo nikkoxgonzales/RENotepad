@@ -659,7 +659,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
         let mut lf: LOGFONTW = std::mem::zeroed();
         lf.lfHeight = -muldiv(100, dpi as i32, 720);
         lf.lfWeight = 400;
-        lf.lfQuality = CLEARTYPE_QUALITY as u8;
+        lf.lfQuality = CLEARTYPE_QUALITY;
         for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
             *d = s;
         }

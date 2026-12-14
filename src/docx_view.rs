@@ -49,7 +49,7 @@ fn push_rtf_escaped(out: &mut String, text: &str) {
             c => {
                 let mut buf = [0u16; 2];
                 for u in c.encode_utf16(&mut buf) {
-                    let _ = write!(out, "\\u{}?", *u as i16);
+                    let _ = writeln!(out, "\\u{}?", *u as i16);
                 }
             }
         }
@@ -117,7 +117,7 @@ fn write_paragraph(
 
     if let Some((level, marker)) = list_marker {
         let indent = 360 + (level.min(6) as i32) * 320;
-        let _ = write!(out, "\\pard\\cf1\\f0\\fs22\\li{indent}\\fi-240\\sa90\\sl276\\slmult1 ");
+        let _ = writeln!(out, "\\pard\\cf1\\f0\\fs22\\li{indent}\\fi-240\\sa90\\sl276\\slmult1 ");
         out.push_str("\\cf2 ");
         push_rtf_escaped(out, &marker);
         out.push_str("\\cf1 ");
@@ -169,9 +169,9 @@ fn write_table(out: &mut String, table: &Table, width_twips: i32) {
             if ri == 0 {
                 out.push_str("\\clcbpat4");
             }
-            let _ = write!(
+            let _ = writeln!(
                 out,
-                "\\clbrdrt\\brdrs\\brdrw10\\brdrcf3\\clbrdrl\\brdrs\\brdrw10\\brdrcf3\\clbrdrb\\brdrs\\brdrw10\\brdrcf3\\clbrdrr\\brdrs\\brdrw10\\brdrcf3\\cellx{right}\n"
+                "\\clbrdrt\\brdrs\\brdrw10\\brdrcf3\\clbrdrl\\brdrs\\brdrw10\\brdrcf3\\clbrdrb\\brdrs\\brdrw10\\brdrcf3\\clbrdrr\\brdrs\\brdrw10\\brdrcf3\\cellx{right}"
             );
         }
         for ci in 0..max_cols {
@@ -256,7 +256,7 @@ pub fn to_rtf(doc: &Document, colors: &Colors, width_twips: i32) -> String {
     if !doc.footnotes.is_empty() {
         out.push_str("\\pard\\brdrb\\brdrs\\brdrw10\\brdrcf3\\sb180\\sa100\\par\n");
         for (i, note) in doc.footnotes.iter().enumerate() {
-            let _ = write!(out, "\\pard\\cf2\\f0\\fs19\\sa60 [{}] ", i + 1);
+            let _ = writeln!(out, "\\pard\\cf2\\f0\\fs19\\sa60 [{}] ", i + 1);
             for (pi, p) in note.paragraphs.iter().enumerate() {
                 if pi > 0 {
                     out.push(' ');

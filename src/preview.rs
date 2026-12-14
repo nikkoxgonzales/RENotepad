@@ -216,8 +216,6 @@ pub fn render(h: HWND, md: &str, dir: Option<&Path>, toggled: &[u32]) {
     load_rtf(h, rtf);
 }
 
-/// Replace the control's content with `rtf`, at the same scroll position.
-
 pub fn is_rtf(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -315,6 +313,7 @@ pub fn render_docx(h: HWND, doc: &docx_lite::Document) {
     load_rtf(h, rtf);
 }
 
+/// Replace the control's content with `rtf`, at the same scroll position.
 pub(crate) fn load_rtf(h: HWND, rtf: String) {
     let mut rtf = rtf.into_bytes();
     rtf.push(0);
