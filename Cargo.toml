@@ -1,6 +1,6 @@
 [package]
 name = "renotepad"
-version = "0.13.2"
+version = "0.14.0"
 edition = "2021"
 authors = ["Nikko Gonzales"]
 description = "RE:Notepad: Windows 10 Notepad, reverse-engineered and rebuilt in Rust, with the Windows 11 look and a Markdown preview. Dark by default, nothing else added."
@@ -44,9 +44,19 @@ windows-sys = { version = "0.61", features = [
 # Only for the Vista-style file dialog (IFileDialogCustomize = the Encoding combo).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
 ] }
 # Already pulled in by `windows`; named here because the #[interface] macro
 # (jumplist.rs, the shell's undocumented jump list object) refers to it.

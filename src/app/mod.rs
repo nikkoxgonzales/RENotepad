@@ -9,14 +9,14 @@ mod folder;
 mod paint;
 
 use crate::quick_open;
-use crate::chrome::{Chrome, Hit, Layout, TabView, MENU_COUNT, SETTINGS_MENU};
+use crate::chrome::{Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
 use crate::dialogs::{self, Template, BUTTON, EDIT, LABEL_OFFSET};
 use crate::encoding::{self, Encoding};
 use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{filedlg, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
+use crate::{assoc, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, preview, print, syntax, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
     GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
 };
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, PathCompactPathExW, SHAddToRecentDocs, SetWindowSubclass, HDROP, SHARD_PATHW};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -89,6 +89,8 @@ const IDM_SYNTAX: u16 = 59;
 const IDM_FOLLOW_TAIL: u16 = 60;
 const IDM_QUICK_OPEN: u16 = 61;
 const IDM_LINE_NUMBERS: u16 = 62;
+const IDM_FILE_ASSOC: u16 = 63;
+const IDM_SET_DEFAULT: u16 = 64;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -119,6 +121,7 @@ const EM_FILELINEINDEX: u32 = 0x1514;
 const EM_GETFILELINECOUNT: u32 = 0x1517;
 const EM_GETZOOM: u32 = 0x04E0;
 const EM_SETZOOM: u32 = 0x04E1;
+const EM_SETREADONLY: u32 = 0x00CF;
 const ES_EX_ALLOWEOL_ALL: usize = 0x3;
 const ES_EX_CONVERT_EOL_ON_PASTE: usize = 0x4;
 const ES_EX_ZOOMABLE: usize = 0x10;
@@ -151,6 +154,12 @@ struct Doc {
     /// The Markdown preview while this tab shows it, else null. Made from the
     /// editor text on each switch to it, and destroyed on the way back.
     preview: HWND,
+    image_view: HWND,
+    image_kind: Option<image_view::ImageKind>,
+    image_hex_readonly: bool,
+    gate: HWND,
+    pending_large: Option<(String, Option<Encoding>)>,
+    large_mode: bool,
     path: Option<String>,
     encoding: Encoding,
     zoom: i32,
@@ -408,6 +417,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
                 }
             }
         }
+        a.chrome.show_default_btn = !assoc::is_default_txt();
         a.make_font();
         a.new_tab();
         a.hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, std::ptr::null_mut(), Some(caret_event), GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
@@ -579,6 +589,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
         sep(settings);
         add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
+        add(settings, IDM_FILE_ASSOC, "File &associations...");
         sep(settings);
         add(settings, IDM_ABOUT, &format!("&About {APP_NAME}"));
         ([file, edit, view, settings], recent)
@@ -608,8 +619,27 @@ impl App {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.preview)
     }
 
-    /// What the active tab shows: its preview or its editor. Takes the focus.
+    fn image_view(&self) -> HWND {
+        self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.image_view)
+    }
+
+    fn gate(&self) -> HWND {
+        self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.gate)
+    }
+
+    fn overlay_active(&self) -> bool {
+        !self.preview().is_null() || !self.image_view().is_null() || !self.gate().is_null()
+    }
+
     fn view(&self) -> HWND {
+        let g = self.gate();
+        if !g.is_null() {
+            return g;
+        }
+        let iv = self.image_view();
+        if !iv.is_null() {
+            return iv;
+        }
         let p = self.preview();
         if p.is_null() { self.edit() } else { p }
     }
@@ -688,7 +718,7 @@ impl App {
     }
 
     fn gutter_width(&mut self) -> i32 {
-        if !self.settings.line_numbers || self.docs.is_empty() || !self.preview().is_null() || self.gutter.hwnd.is_null() {
+        if !self.settings.line_numbers || self.docs.is_empty() || self.overlay_active() || self.gutter.hwnd.is_null() {
             return 0;
         }
         let e = self.edit();
@@ -701,7 +731,7 @@ impl App {
     }
 
     fn sync_gutter(&mut self) {
-        if !self.settings.line_numbers || self.docs.is_empty() || !self.preview().is_null() {
+        if !self.settings.line_numbers || self.docs.is_empty() || self.overlay_active() {
             return;
         }
         let w = self.gutter_width();
@@ -863,6 +893,14 @@ impl App {
                     SetTimer(self.hwnd, PREVIEW_TIMER, 150, None);
                 }
             }
+            let iv = self.image_view();
+            if !iv.is_null() {
+                MoveWindow(iv, left, top, (rc.right - left).max(0), height, 1);
+            }
+            let g = self.gate();
+            if !g.is_null() {
+                MoveWindow(g, left, top, (rc.right - left).max(0), height, 1);
+            }
             MoveWindow(self.status.hwnd, 0, rc.bottom - sh, rc.right, sh, 1);
             ShowWindow(self.status.hwnd, if self.settings.status_bar { SW_SHOWNA } else { SW_HIDE });
         }
@@ -993,8 +1031,20 @@ impl App {
     fn chrome_layout(&mut self) -> Layout {
         let w = self.client_width();
         let md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
-        self.chrome.preview = md.then(|| !self.preview().is_null());
-        self.chrome.line_numbers = self.preview().is_null().then_some(self.settings.line_numbers);
+        self.chrome.preview = if !self.gate().is_null() {
+            None
+        } else if let Some(kind) = self.docs.get(self.cur).and_then(|d| d.image_kind) {
+            if !self.image_view().is_null() {
+                Some(if kind.is_svg() { ModeButton::ViewCode } else { ModeButton::ViewHex })
+            } else {
+                Some(ModeButton::ViewImage)
+            }
+        } else if md {
+            Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
+        } else {
+            None
+        };
+        self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         // No root and an untitled tab: the button could only ask for a folder
@@ -1117,12 +1167,32 @@ impl App {
             3 => "Unix (LF)",
             _ => "Windows (CRLF)",
         };
-        let pos = if self.preview().is_null() { format!("Ln {ln}, Col {col}") } else { "Markdown preview".into() };
-        self.status.set(status::POS, &pos);
-        self.status.set(status::CHARS, &chars);
-        self.status.set(status::ZOOM, &format!("{}%", self.doc().zoom));
-        self.status.set(status::EOL, eol);
-        self.status.set(status::ENCODING, self.doc().encoding.label());
+        if !self.gate().is_null() {
+            self.status.set(status::POS, "Large file");
+            self.status.set(status::CHARS, "");
+            self.status.set(status::ZOOM, "");
+            self.status.set(status::EOL, "");
+            self.status.set(status::ENCODING, "");
+        } else if !self.image_view().is_null() {
+            self.status.set(status::POS, &image_view::status_text(self.image_view()));
+            self.status.set(status::CHARS, "");
+            self.status.set(status::ZOOM, "");
+            self.status.set(status::EOL, "");
+            self.status.set(status::ENCODING, "");
+        } else {
+            let pos = if !self.preview().is_null() {
+                "Markdown preview".into()
+            } else if self.doc().image_hex_readonly {
+                format!("Ln {ln}, Col {col} (Hex, read-only)")
+            } else {
+                format!("Ln {ln}, Col {col}")
+            };
+            self.status.set(status::POS, &pos);
+            self.status.set(status::CHARS, &chars);
+            self.status.set(status::ZOOM, &format!("{}%", self.doc().zoom));
+            self.status.set(status::EOL, eol);
+            self.status.set(status::ENCODING, self.doc().encoding.label());
+        }
         if self.settings.line_numbers {
             self.gutter.invalidate();
         }
@@ -1417,7 +1487,7 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, image_hex_readonly: false, gate: std::ptr::null_mut(), pending_large: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
         self.switch_to(self.docs.len() - 1);
     }
 
@@ -1430,11 +1500,18 @@ impl App {
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
-                if k != i || !d.preview.is_null() {
+                let has_overlay = !d.preview.is_null() || !d.image_view.is_null() || !d.gate.is_null();
+                if k != i || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
                 if k != i && !d.preview.is_null() {
                     ShowWindow(d.preview, SW_HIDE);
+                }
+                if k != i && !d.image_view.is_null() {
+                    ShowWindow(d.image_view, SW_HIDE);
+                }
+                if k != i && !d.gate.is_null() {
+                    ShowWindow(d.gate, SW_HIDE);
                 }
             }
             self.layout();
@@ -1476,6 +1553,12 @@ impl App {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
                 DestroyWindow(d.preview);
+            }
+            if !d.image_view.is_null() {
+                DestroyWindow(d.image_view);
+            }
+            if !d.gate.is_null() {
+                DestroyWindow(d.gate);
             }
         }
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
@@ -1551,6 +1634,119 @@ impl App {
         if !d.preview.is_null() {
             let dir = d.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
             preview::render(d.preview, &String::from_utf16_lossy(&get_edit_text(d.edit)), dir, &d.details);
+        }
+    }
+
+    pub(super) fn clear_image_and_gate(&mut self) {
+        let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
+        if !iv.is_null() {
+            unsafe { DestroyWindow(iv) };
+        }
+        let g = std::mem::replace(&mut self.doc_mut().gate, std::ptr::null_mut());
+        if !g.is_null() {
+            unsafe { DestroyWindow(g) };
+        }
+        let d = self.doc_mut();
+        d.image_kind = None;
+        d.image_hex_readonly = false;
+        d.pending_large = None;
+    }
+
+    pub(super) fn show_gate(&mut self, path: &str, size: u64, forced: Option<Encoding>) {
+        let g = gate::create(self.hwnd, path, size);
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.gate = g;
+        d.pending_large = Some((path.to_string(), forced));
+        d.large_mode = true;
+        self.switch_to(self.cur);
+        self.follow_tab();
+    }
+
+    fn open_gated(&mut self, gate_hwnd: HWND) {
+        let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
+        self.switch_to(idx);
+        let Some((path, forced)) = self.doc_mut().pending_large.take() else { return };
+        if forced.is_none() {
+            if let Some(kind) = image_view::detect(&path) {
+                self.clear_image_and_gate();
+                let _ = self.load_image(&path, kind);
+                return;
+            }
+        }
+        let _ = self.load_text(&path, forced, true);
+    }
+
+    fn close_gated(&mut self, gate_hwnd: HWND) {
+        let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
+        self.close_tab(idx);
+    }
+
+    fn toggle_image_view(&mut self) {
+        let Some(kind) = self.doc().image_kind else { return };
+        let Some(path) = self.doc().path.clone() else { return };
+        if !self.image_view().is_null() {
+            let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
+            unsafe { DestroyWindow(iv) };
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.error(&format!("{path}\n{e}"));
+                    return;
+                }
+            };
+            let (content, readonly) = if kind.is_svg() {
+                let enc = encoding::detect(&bytes);
+                let mut c = encoding::decode(&bytes, enc);
+                nul_to_space(&mut c);
+                self.doc_mut().encoding = enc;
+                (c, false)
+            } else {
+                let hex = image_view::format_hex(&bytes, 256 * 1024);
+                (hex.encode_utf16().collect::<Vec<u16>>(), true)
+            };
+            let e = self.edit();
+            unsafe {
+                SendMessageW(e, WM_SETREDRAW, 0, 0);
+                SUPPRESS.with(|f| f.set(true));
+                SendMessageW(e, EM_SETREADONLY, 0, 0);
+                set_edit_text(e, &content);
+                SendMessageW(e, EM_SETREADONLY, readonly as usize, 0);
+                SUPPRESS.with(|f| f.set(false));
+                SendMessageW(e, EM_EMPTYUNDOBUFFER, 0, 0);
+                SendMessageW(e, EM_SETMODIFY, 0, 0);
+                SendMessageW(e, EM_SETSEL, 0, 0);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+                SendMessageW(e, WM_SETREDRAW, 1, 0);
+            }
+            self.doc_mut().shadow = content;
+            self.doc_mut().hist.reset();
+            self.doc_mut().image_hex_readonly = readonly;
+            self.switch_to(self.cur);
+        } else {
+            let bytes = if kind.is_svg() {
+                String::from_utf16_lossy(&get_edit_text(self.edit())).into_bytes()
+            } else {
+                match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.error(&format!("{path}\n{e}"));
+                        return;
+                    }
+                }
+            };
+            unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
+            self.doc_mut().image_hex_readonly = false;
+            self.doc_mut().image_view = image_view::create(self.hwnd, kind, &bytes);
+            self.switch_to(self.cur);
+        }
+    }
+
+    fn refresh_default_btn(&mut self) {
+        let show = !assoc::is_default_txt();
+        if self.chrome.show_default_btn != show {
+            self.chrome.show_default_btn = show;
+            self.invalidate_chrome();
         }
     }
 
@@ -1976,7 +2172,19 @@ impl App {
                 IDM_CLEAR_RECENT => settings::set_recent(&[]),
                 // By design: it works on any tab, not only .md, and
                 // Save As to a .txt name keeps the preview on. Print prints the text, as Notepad does.
-                IDM_PREVIEW => self.set_preview(self.preview().is_null()),
+                IDM_PREVIEW => {
+                    if self.doc().image_kind.is_some() {
+                        self.toggle_image_view();
+                    } else {
+                        self.set_preview(self.preview().is_null());
+                    }
+                }
+                IDM_FILE_ASSOC => {
+                    if assoc::show_dialog(self.hwnd) {
+                        self.refresh_default_btn();
+                    }
+                }
+                IDM_SET_DEFAULT => assoc::open_default_apps(),
                 IDM_OPEN_FOLDER => self.open_folder(),
                 IDM_QUICK_OPEN => self.quick_open(),
                 IDM_FOLDER_PANE => {
@@ -2036,20 +2244,20 @@ static SHELL_RECENT_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic:
 fn add_to_shell_recent(path: &str) {
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{channel, Sender};
-    static WORKER: std::sync::OnceLock<Sender<Vec<u16>>> = std::sync::OnceLock::new();
+    static WORKER: std::sync::OnceLock<Sender<String>> = std::sync::OnceLock::new();
     let tx = WORKER.get_or_init(|| {
-        let (tx, rx) = channel::<Vec<u16>>();
+        let (tx, rx) = channel::<String>();
         std::thread::spawn(move || unsafe {
             CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
             for p in rx {
-                SHAddToRecentDocs(SHARD_PATHW as u32, p.as_ptr().cast());
+                jumplist::add_recent(&p);
                 SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
             }
         });
         tx
     });
     SHELL_RECENT_PENDING.fetch_add(1, Ordering::Acquire);
-    if tx.send(wide(path)).is_err() {
+    if tx.send(path.to_string()).is_err() {
         SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
     }
 }
@@ -2261,7 +2469,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -2282,7 +2490,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             match a.hit(x, y) {
                 Hit::Tab(i) => a.switch_to(i),
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -2314,6 +2522,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
+                        Hit::DefaultApp => a.command(IDM_SET_DEFAULT),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
                 }
@@ -2422,8 +2631,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_ACTIVATEAPP => {
-            if wparam != 0 && !a.prompting_reload && IsWindowVisible(hwnd) != 0 {
-                PostMessageW(hwnd, WM_CHECK_EXTERNAL, 0, 0);
+            if wparam != 0 && IsWindowVisible(hwnd) != 0 {
+                a.refresh_default_btn();
+                if !a.prompting_reload {
+                    PostMessageW(hwnd, WM_CHECK_EXTERNAL, 0, 0);
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -2509,6 +2721,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         jumplist::WM_JUMPLIST_RESULT => {
             a.jumplist_result(wparam, jumplist::Tally::from_code(lparam as u32));
+            0
+        }
+        gate::WM_GATE_OPEN => {
+            a.open_gated(wparam as HWND);
+            0
+        }
+        gate::WM_GATE_CLOSE => {
+            a.close_gated(wparam as HWND);
+            0
+        }
+        image_view::WM_IMAGE_STATUS => {
+            a.update_status();
             0
         }
         WM_DROPFILES => {

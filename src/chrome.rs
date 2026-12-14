@@ -47,12 +47,24 @@ const GLYPH_EDIT: u16 = 0xE70F;
 const GLYPH_OPEN_PANE: u16 = 0xE8A0;
 const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
+const GLYPH_CODE: u16 = 0xE943;
+const GLYPH_IMAGE: u16 = 0xEB9F;
 /// The folder pane button at the left end of the menu bar.
 const PANE_W: i32 = 36;
-/// The Markdown preview button: its labels, and its gaps at 96 DPI.
-const PREVIEW_LABELS: [&str; 2] = ["Preview", "Edit"];
+/// The mode toggle button (Markdown preview/edit or Image view/code/hex).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModeButton {
+    MarkdownPreview = 0,
+    MarkdownEdit = 1,
+    ViewCode = 2,
+    ViewHex = 3,
+    ViewImage = 4,
+}
+const PREVIEW_LABELS: [&str; 5] = ["Preview", "Edit", "View code", "View hex", "View image"];
 const PREVIEW_PAD: i32 = 10;
 const PREVIEW_GAP: i32 = 8;
+const DEFAULT_BTN_LABEL: &str = "Set as default";
+const DEFAULT_BTN_PAD: i32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -64,6 +76,7 @@ pub enum Hit {
     Menu(usize),
     Preview,
     LineNumbers,
+    DefaultApp,
     Pane,
     Min,
     Max,
@@ -91,6 +104,8 @@ pub struct Layout {
     pub preview: Option<RECT>,
     /// The line numbers quick toggle button, left of the gear, when it shows and fits.
     pub line_numbers: Option<RECT>,
+    /// Subtle Set as default button on the right side of the menu bar.
+    pub default_btn: Option<RECT>,
     /// The folder pane button, left of File, when it shows.
     pub pane: Option<RECT>,
 }
@@ -104,9 +119,12 @@ pub struct Chrome {
     glyph_16: HFONT,
     icon: HICON,
     menu_w: [i32; 3],
-    preview_w: [i32; 2],
-    /// The active tab is Markdown: Some(previewing) shows the preview button.
-    pub preview: Option<bool>,
+    preview_w: [i32; 5],
+    default_btn_w: i32,
+    /// The active tab mode toggle button (Markdown or Image).
+    pub preview: Option<ModeButton>,
+    /// Subtle Set as default button when RENotepad is not the .txt default.
+    pub show_default_btn: bool,
     /// Some(on) shows the line numbers toggle button (hidden during Markdown preview).
     pub line_numbers: Option<bool>,
     /// Some(on) shows the folder pane button; on draws its "close" glyph.
@@ -142,8 +160,10 @@ impl Chrome {
             glyph_16: null,
             icon: null,
             menu_w: [0; 3],
-            preview_w: [0; 2],
+            preview_w: [0; 5],
+            default_btn_w: 0,
             preview: None,
+            show_default_btn: false,
             line_numbers: None,
             pane: None,
             hover: Hit::Nothing,
@@ -194,6 +214,13 @@ impl Chrome {
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
                 *w = r.right;
             }
+            SelectObject(hdc, self.tab_font);
+            {
+                let t = wide(DEFAULT_BTN_LABEL);
+                let mut r = rect(0, 0, 0, 0);
+                DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                self.default_btn_w = r.right;
+            }
             SelectObject(hdc, old);
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
@@ -242,13 +269,19 @@ impl Chrome {
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
-        let preview = self.preview.and_then(|on| {
-            let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[on as usize];
+        let preview = self.preview.and_then(|mode| {
+            let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[mode as usize];
             let anchor = line_numbers.map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
-        Layout { tabs, new_tab, buttons, menus, preview, line_numbers, pane }
+        let default_btn = self.show_default_btn.then(|| {
+            let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
+            let anchor = preview.or(line_numbers).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let right = anchor - s(MENU_GAP);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        }).flatten();
+        Layout { tabs, new_tab, buttons, menus, preview, line_numbers, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -280,6 +313,9 @@ impl Chrome {
         }
         if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
             return Hit::LineNumbers;
+        }
+        if l.default_btn.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::DefaultApp;
         }
         if l.pane.is_some_and(|r| contains(&r, x, y)) {
             return Hit::Pane;
@@ -375,16 +411,34 @@ impl Chrome {
                 glyph(mem, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
             }
 
-            if let (Some(r), Some(on)) = (l.preview, self.preview) {
+            if let (Some(r), Some(mode)) = (l.preview, self.preview) {
                 if self.pressed == Hit::Preview {
                     theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
                 } else if self.hover == Hit::Preview {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 let icon = rect(r.left + self.s(PREVIEW_PAD), r.top, r.left + self.s(PREVIEW_PAD) + self.s(ICON), r.bottom);
-                glyph(mem, self.glyph_12, if on { GLYPH_EDIT } else { GLYPH_PLAY }, &icon, p.text);
+                let g = match mode {
+                    ModeButton::MarkdownPreview => GLYPH_PLAY,
+                    ModeButton::MarkdownEdit => GLYPH_EDIT,
+                    ModeButton::ViewCode | ModeButton::ViewHex => GLYPH_CODE,
+                    ModeButton::ViewImage => GLYPH_IMAGE,
+                };
+                glyph(mem, self.glyph_12, g, &icon, p.text);
                 let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
-                text(mem, self.menu_font, PREVIEW_LABELS[on as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                text(mem, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            if let Some(r) = l.default_btn {
+                let fg = if self.pressed == Hit::DefaultApp {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                    p.text
+                } else if self.hover == Hit::DefaultApp {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                    p.text
+                } else {
+                    p.text_inactive
+                };
+                text(mem, self.tab_font, DEFAULT_BTN_LABEL, &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
 
             BitBlt(hdc, 0, 0, width, h, mem, 0, 0, SRCCOPY);

@@ -6,6 +6,7 @@
 #![warn(clippy::large_stack_arrays)]
 
 mod app;
+mod assoc;
 mod chrome;
 mod content_dialog;
 mod dialogs;
@@ -13,8 +14,10 @@ mod encoding;
 mod explorer;
 mod filedlg;
 mod frontmatter;
+mod gate;
 mod gutter;
 mod highlight;
+mod image_view;
 mod json;
 mod jumplist;
 mod lines;

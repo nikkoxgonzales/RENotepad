@@ -223,6 +223,68 @@ fn run_child(args: &[String]) -> Option<u32> {
     }
 }
 
+
+/// Adds path to RENotepad taskbar Jump List Recent category using
+/// SHARD_APPIDINFOLINK (an IShellLinkW targeting RENotepad.exe "<path>"
+/// stamped with APP_ID). Unlike SHARD_PATHW, Windows keeps these entries
+/// even for unregistered extensions and even when another app is default.
+pub fn add_recent(path: &str) {
+    if add_recent_link(path).is_err() {
+        let p = wide(path);
+        unsafe {
+            windows_sys::Win32::UI::Shell::SHAddToRecentDocs(
+                windows_sys::Win32::UI::Shell::SHARD_PATHW as u32,
+                p.as_ptr().cast(),
+            );
+        }
+    }
+}
+
+fn add_recent_link(path: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{IShellLinkW, SHAddToRecentDocs, SHARD_APPIDINFOLINK, ShellLink};
+
+    let exe = std::env::current_exe().map_err(|_| windows::core::Error::empty())?;
+    let title = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let args = format!("\"{path}\"");
+
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+        link.SetArguments(&HSTRING::from(&args))?;
+        link.SetDescription(&HSTRING::from(path))?;
+        let _ = link.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0);
+
+        let pkey_title = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xF29F85E0_4FF9_1068_AB91_08002B27B3D9),
+            pid: 2,
+        };
+        let store: IPropertyStore = link.cast()?;
+        let prop = PROPVARIANT::from(title.as_str());
+        store.SetValue(&pkey_title, &prop)?;
+        store.Commit()?;
+
+        #[repr(C)]
+        struct ShardAppIdInfoLinkW {
+            psl: *mut core::ffi::c_void,
+            psz_app_id: PCWSTR,
+        }
+        let app_id = wide(APP_ID);
+        let info = ShardAppIdInfoLinkW {
+            psl: link.as_raw(),
+            psz_app_id: PCWSTR(app_id.as_ptr()),
+        };
+        SHAddToRecentDocs(SHARD_APPIDINFOLINK.0 as u32, Some((&info as *const ShardAppIdInfoLinkW).cast()));
+        drop(link);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

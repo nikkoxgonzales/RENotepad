@@ -55,20 +55,64 @@ impl App {
         }
     }
 
-    /// Load a file into the active tab. A file always opens in the editor.
+    /// Load a file into the active tab. Images open in the image viewer; very
+    /// large files show the non-blocking in-tab gate before reading.
     pub(super) fn load(&mut self, path: &str, forced: Option<Encoding>) -> bool {
         self.set_preview(false);
-        match std::fs::metadata(path) {
+        self.clear_image_and_gate();
+        let len = match std::fs::metadata(path) {
             Ok(m) if m.len() >= MAX_FILE => {
                 self.error(&format!("The file {path} is too large for {APP_NAME}."));
                 return false;
             }
+            Ok(m) => m.len(),
             Err(e) => {
                 self.error(&format!("{path}\n{e}"));
                 return false;
             }
-            _ => {}
+        };
+        if len >= gate::threshold() {
+            self.show_gate(path, len, forced);
+            return true;
         }
+        if forced.is_none() {
+            if let Some(kind) = image_view::detect(path) {
+                return self.load_image(path, kind);
+            }
+        }
+        self.load_text(path, forced, false)
+    }
+
+    pub(super) fn load_image(&mut self, path: &str, kind: image_view::ImageKind) -> bool {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error(&format!("{path}\n{e}"));
+                return false;
+            }
+        };
+        let iv = image_view::create(self.hwnd, kind, &bytes);
+        let d = self.doc_mut();
+        d.path = Some(path.to_string());
+        d.encoding = Encoding::Utf8;
+        d.image_kind = Some(kind);
+        d.image_view = iv;
+        d.image_hex_readonly = false;
+        d.large_mode = false;
+        d.disk_stamp = file_stamp(path);
+        d.hist.reset();
+        settings::add_recent(path);
+        add_to_shell_recent(path);
+        self.switch_to(self.cur);
+        self.follow_tab();
+        true
+    }
+
+    pub(super) fn load_text(&mut self, path: &str, forced: Option<Encoding>, large_mode: bool) -> bool {
+        self.set_preview(false);
+        self.clear_image_and_gate();
+        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
+        self.doc_mut().large_mode = large_mode;
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -81,7 +125,7 @@ impl App {
         nul_to_space(&mut content);
         // A minified .json opens formatted, not marked as changed: a save
         // writes it formatted. Text that is not JSON opens as it is.
-        let formatted = self.settings.format_json && json::is_json(path) && json::is_one_line(&content) && {
+        let formatted = !large_mode && self.settings.format_json && json::is_json(path) && json::is_one_line(&content) && {
             match json::format(&content, &[13, 10]) {
                 Ok(f) if f != content => {
                     content = f;

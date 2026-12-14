@@ -8,6 +8,7 @@
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
 Add-Type -Name S -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetScrollInfo(IntPtr h, int bar, int[] si);'
+Add-Type -Name Pt -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [System.Runtime.InteropServices.In, System.Runtime.InteropServices.Out] int[] p);'
 
 $Key = $TestKey
 $script:failed = $false
@@ -41,7 +42,7 @@ foreach ($len in 1500, 2500) {
     $er = New-Object int[] 4; $cr = New-Object int[] 4
     [Q]::GetWindowRect($edit, $er) | Out-Null; [Q]::GetClientRect($main, $cr) | Out-Null
     # An unneeded bar is pushed past the right edge, so the editor is wider than the client.
-    if ($need -ne (($er[2] - $er[0]) -le $cr[2])) { $mismatch++ }
+    [int[]]$pt = @($cr[2], 0); [Z.Pt]::ClientToScreen($main, $pt) | Out-Null; if ($need -ne ($er[2] -le $pt[0])) { $mismatch++ }
   }
   Check "$len chars: survives the height sweep" $died 'no'
   Check "$len chars: vertical bar shown exactly when needed" $mismatch 0

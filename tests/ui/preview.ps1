@@ -29,6 +29,7 @@ $Bullet = [string][char]0x2022
 $Checked = [string][char]0x2611
 $script:failed = $false
 function PreviewText($h) { $sb = New-Object Text.StringBuilder 4096; [Q]::SendMessageW($h, 0x0D, [IntPtr]4096, $sb) | Out-Null; $sb.ToString() }
+$env:RENOTEPAD_FORCE_DEFAULT = '1'
 try {
 
 $p = Start-Process $Exe -ArgumentList "`"$Readme`"" -WindowStyle Hidden -PassThru
@@ -59,7 +60,7 @@ $scale = [Z.Dpi]::GetDpiForWindow($main) / 96.0
 function Px($v) { [int][Math]::Round($v * $scale) }
 $c = New-Object int[] 4; [Q]::GetClientRect($main, $c) | Out-Null
 # The button sits left of the gear (44 px from the right edge) in the 32 px menu bar under the 42 px strip.
-$l = [IntPtr](((Px 58) -shl 16) -bor ($c[2] - (Px 72)))
+$l = [IntPtr](((Px 58) -shl 16) -bor ($c[2] - (Px 115)))
 [Q]::PostMessageW($main, 0x201, [IntPtr]1, $l) | Out-Null; [Q]::PostMessageW($main, 0x202, [IntPtr]0, $l) | Out-Null; Start-Sleep -Milliseconds 500
 $pv = [Z.Kids]::Preview($main)
 Check 'the menu-bar button shows the preview' ($pv -ne [IntPtr]::Zero) $true
@@ -102,6 +103,7 @@ Check 'front matter shows as a key and value table above the heading' ($t -match
 Check 'the window closes without a prompt' ($p.WaitForExit(3000)) $true
 
 } finally {
+  Remove-Item Env:RENOTEPAD_FORCE_DEFAULT -ErrorAction SilentlyContinue
   if ($p -and -not $p.HasExited) { $p.Kill() }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }

@@ -78,10 +78,12 @@ Check 'inset survives zoom' "$($r[0]),$($r[1])" "$(Px 16),$(Px 16)"
 Cmd $main 42
 
 # Scrollbars only when there is something to scroll.
+Add-Type -Name Pt -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [System.Runtime.InteropServices.In, System.Runtime.InteropServices.Out] int[] p);'
 function EditWiderThanClient {
   $er = New-Object int[] 4; $cr = New-Object int[] 4
   [Q]::GetWindowRect([Q]::VisibleEdit($main), $er) | Out-Null; [Q]::GetClientRect($main, $cr) | Out-Null
-  ($er[2] - $er[0]) -gt $cr[2]
+  [int[]]$pt = @($cr[2], 0); [Z.Pt]::ClientToScreen($main, $pt) | Out-Null
+  $er[2] -gt $pt[0]
 }
 Check 'short text: vertical bar tucked away' (EditWiderThanClient) $true
 [Q]::SendMessageW($edit, 0xB1, [IntPtr]0, [IntPtr]0) | Out-Null

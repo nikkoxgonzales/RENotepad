@@ -1,8 +1,8 @@
 # Line numbers gutter and quick toggle button, end to end.
-# - Off by default: gutter hidden, editor starts at x = 0.
-# - Clicking the menu-bar quick toggle turns it on: gutter shows, editor shifts right.
-# - Persists across restart via fLineNumbers.
-# - View > Line numbers (IDM_LINE_NUMBERS = 62) turns it back off.
+# - On by default: gutter visible with positive width, editor shifted right.
+# - Clicking the menu-bar quick toggle turns it off: gutter hides.
+# - Persists across restart via fLineNumbers = 0.
+# - View > Line numbers (IDM_LINE_NUMBERS = 62) turns it back on.
 # Usage: pwsh tests/ui/line_numbers.ps1 [-Exe ...]
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe')
@@ -47,7 +47,11 @@ try {
   $gutter = Find-Gutter $main
   $edit = [Q]::VisibleEdit($main)
   Check 'gutter exists' ($gutter -ne [IntPtr]::Zero) $true
-  Check 'off by default' (Is-ChildVisible $gutter) $false
+  Check 'on by default' (Is-ChildVisible $gutter) $true
+  $gr = Rel-Rect $main $gutter
+  $er = Rel-Rect $main $edit
+  Check 'gutter has positive width' ($gr[2] -gt 20) $true
+  Check 'editor shifted right of gutter' ($er[0] -ge ($gr[0] + $gr[2])) $true
 
   # Click the menu-bar quick toggle button (left of the settings gear).
   $cr = New-Object int[] 4
@@ -61,25 +65,21 @@ try {
   [Q]::PostMessageW($main, 0x202, [IntPtr]0, $lp) | Out-Null # WM_LBUTTONUP
   Start-Sleep -Milliseconds 300
 
-  Check 'quick toggle shows gutter' (Is-ChildVisible $gutter) $true
-  $gr = Rel-Rect $main $gutter
-  $er = Rel-Rect $main $edit
-  Check 'gutter has positive width' ($gr[2] -gt 20) $true
-  Check 'editor shifted right of gutter' ($er[0] -ge ($gr[0] + $gr[2])) $true
+  Check 'quick toggle hides gutter' (Is-ChildVisible $gutter) $false
 
   # Close cleanly so settings save, then relaunch to confirm persistence.
   [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   $p.WaitForExit(5000) | Out-Null
   $saved = (Get-ItemProperty $TestKey -ErrorAction SilentlyContinue).fLineNumbers
-  Check 'fLineNumbers saved to registry' $saved 1
+  Check 'fLineNumbers saved to registry' $saved 0
 
   $p, $main = Launch
   $gutter = Find-Gutter $main
-  Check 'persists across restart' (Is-ChildVisible $gutter) $true
+  Check 'persists across restart' (Is-ChildVisible $gutter) $false
 
-  # View > Line numbers command turns it back off.
+  # View > Line numbers command turns it back on.
   Cmd $main 62
-  Check 'menu command hides gutter' (Is-ChildVisible $gutter) $false
+  Check 'menu command shows gutter' (Is-ChildVisible $gutter) $true
 } finally {
   if ($p) { Get-Process -Id $p.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue

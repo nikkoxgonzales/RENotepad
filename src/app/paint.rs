@@ -114,7 +114,7 @@ impl App {
     /// text (no preview), its file has a colored type (`syntax::kind`), no
     /// IME composition runs and Windows high contrast is off.
     pub(super) fn colors_on(&self) -> bool {
-        self.settings.syntax && self.composing != self.edit() && self.preview().is_null() && self.syntax_kind().is_some() && !theme::high_contrast()
+        self.settings.syntax && !self.doc().large_mode && !self.doc().image_hex_readonly && self.composing != self.edit() && !self.overlay_active() && self.syntax_kind().is_some() && !theme::high_contrast()
     }
 
     /// The colored file type of the active tab, by its file name.
