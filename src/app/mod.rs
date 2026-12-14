@@ -270,8 +270,8 @@ pub struct App {
     bracket_scroll: (isize, i32),
     gutter: Gutter,
     explorer: Explorer,
-    /// Dragging the pane splitter: pointer x minus the pane width at the press.
-    split_drag: Option<i32>,
+    /// Dragging the pane splitter: (pointer x minus pane width at press, current physical width).
+    split_drag: Option<(i32, i32)>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
     /// The tab path the pane last showed in bold (None = show it again).
@@ -858,12 +858,27 @@ impl App {
             let height = (rc.bottom - sh - top).max(0);
             let pane = self.pane_width();
             let left = self.editor_left();
+            let dragging = self.split_drag.is_some();
             let tree = self.explorer.hwnd;
+            let edit = self.edit();
+            let p = self.preview();
+            let iv = self.image_view();
+            let g = self.gate();
+
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let mut hdwp = BeginDeferWindowPos(6);
+            let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
+                if !hdwp.is_null() {
+                    hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
+                } else {
+                    SetWindowPos(h, std::ptr::null_mut(), x, y, w, ht, f);
+                }
+            };
+
+            let tree_vis = !tree.is_null() && (GetWindowLongW(tree, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if pane > 0 {
-                MoveWindow(tree, 0, top, pane, height, 1);
-                ShowWindow(tree, SW_SHOWNA);
-                InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
-            } else if GetWindowLongW(tree, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
+                defer(tree, 0, top, pane, height, flags | if tree_vis { 0 } else { SWP_SHOWWINDOW });
+            } else if tree_vis {
                 // The style, not IsWindowVisible: that is false while the main window is hidden.
                 let focus = GetFocus();
                 ShowWindow(tree, SW_HIDE);
@@ -871,39 +886,60 @@ impl App {
                     SetFocus(self.view());
                 }
             }
+
+            let gut_vis = !self.gutter.hwnd.is_null() && (GetWindowLongW(self.gutter.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if gw > 0 {
-                MoveWindow(self.gutter.hwnd, left, top, gw, height, 1);
-                ShowWindow(self.gutter.hwnd, SW_SHOWNA);
-                self.gutter.invalidate();
-            } else if !self.gutter.hwnd.is_null() {
+                defer(self.gutter.hwnd, left, top, gw, height, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
+            } else if gut_vis {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
             }
-            let edit = self.edit();
+
             if !edit.is_null() {
                 let (x, y, w, h) = self.edit_rect();
-                MoveWindow(edit, x, y, w, h, 1);
-                self.pad_edit(edit);
+                let ef = if dragging { flags | SWP_NOCOPYBITS } else { flags };
+                defer(edit, x, y, w, h, ef);
             }
-            let p = self.preview();
             if !p.is_null() {
                 // RichEdit re-wraps on a resize but repaints only the new strip;
                 // without NOCOPYBITS the old wrap stays on screen while the user drags.
-                SetWindowPos(p, std::ptr::null_mut(), left, top, (rc.right - left).max(0), height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+                defer(p, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            }
+            if !iv.is_null() {
+                defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            }
+            if !g.is_null() {
+                defer(g, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            }
+            if !dragging {
+                let st_vis = GetWindowLongW(self.status.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+                let st_flag = if self.settings.status_bar {
+                    if st_vis { 0 } else { SWP_SHOWWINDOW }
+                } else if st_vis {
+                    SWP_HIDEWINDOW
+                } else {
+                    0
+                };
+                defer(self.status.hwnd, 0, rc.bottom - sh, rc.right, sh, flags | st_flag);
+            }
+            if !hdwp.is_null() {
+                EndDeferWindowPos(hdwp);
+            }
+
+            if pane > 0 && !dragging {
+                InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
+            }
+            if gw > 0 {
+                self.gutter.invalidate();
+            }
+            if !edit.is_null() {
+                self.pad_edit(edit);
+            }
+            if !p.is_null() {
                 self.pad_edit(p);
                 if preview::width_changed(p) {
                     SetTimer(self.hwnd, PREVIEW_TIMER, 150, None);
                 }
             }
-            let iv = self.image_view();
-            if !iv.is_null() {
-                MoveWindow(iv, left, top, (rc.right - left).max(0), height, 1);
-            }
-            let g = self.gate();
-            if !g.is_null() {
-                MoveWindow(g, left, top, (rc.right - left).max(0), height, 1);
-            }
-            MoveWindow(self.status.hwnd, 0, rc.bottom - sh, rc.right, sh, 1);
-            ShowWindow(self.status.hwnd, if self.settings.status_bar { SW_SHOWNA } else { SW_HIDE });
         }
     }
 
@@ -935,7 +971,11 @@ impl App {
             return 0;
         }
         let max = (self.client_width() * 2 / 5).max(self.s(PANE_MIN));
-        self.s(self.settings.folder_width).clamp(self.s(PANE_MIN), max)
+        let raw = match self.split_drag {
+            Some((_, cur_px)) => cur_px,
+            None => self.s(self.settings.folder_width),
+        };
+        raw.clamp(self.s(PANE_MIN), max)
     }
 
     /// Where the editor starts: right of the pane and its splitter.
@@ -2499,12 +2539,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
-            if let Some(off) = a.split_drag {
+            if let Some((off, prev_w)) = a.split_drag {
                 let max = (a.client_width() * 2 / 5).max(a.s(PANE_MIN));
                 let w = (x - off).clamp(a.s(PANE_MIN), max);
+                if w == prev_w {
+                    return 0;
+                }
+                let old_split = a.splitter_rect();
+                a.split_drag = Some((off, w));
                 a.settings.folder_width = muldiv(w, 96, a.dpi as i32);
                 a.layout();
                 a.fit_scrollbars();
+                let new_split = a.splitter_rect();
+                let dirty = RECT {
+                    left: old_split.left.min(new_split.left),
+                    top: old_split.top.min(new_split.top),
+                    right: old_split.right.max(new_split.right),
+                    bottom: old_split.bottom.max(new_split.bottom),
+                };
+                InvalidateRect(hwnd, &dirty, 0);
+                UpdateWindow(hwnd);
                 return 0;
             }
             if a.drag_file.is_some() {
@@ -2531,7 +2585,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
             if a.on_splitter(x, y) {
-                a.split_drag = Some(x - a.pane_width());
+                let pw = a.pane_width();
+                a.split_drag = Some((x - pw, pw));
                 SetCapture(hwnd);
                 return 0;
             }
@@ -2549,7 +2604,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if a.split_drag.take().is_some() {
+            if let Some((_, cur_w)) = a.split_drag.take() {
+                a.settings.folder_width = muldiv(cur_w, 96, a.dpi as i32);
                 ReleaseCapture();
                 return 0;
             }
@@ -2638,7 +2694,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             a.paint_splitter(hdc);
-            a.paint_chrome(hdc);
+            if ps.rcPaint.top < a.chrome.top_height() {
+                a.paint_chrome(hdc);
+            }
             EndPaint(hwnd, &ps);
             0
         }

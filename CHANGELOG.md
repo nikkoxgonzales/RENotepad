@@ -2,6 +2,14 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.14.2:
+  - Fixed jittery left sidebar resizing by replacing sequential MoveWindow calls
+    with an atomic BeginDeferWindowPos / DeferWindowPos / EndDeferWindowPos
+    transaction and SWP_NOCOPYBITS on the editor/gutter/viewer panes during drag.
+  - Tracked exact physical pixel width during splitter drags (avoiding 96-DPI
+    round-trip quantization jumps and redundant vertical-move layouts), invalidated
+    only the splitter strip, and skipped top-chrome repaints when cPaint is below
+    the tab/menu bar.
 - 2026-12-14 — 0.14.1:
   - Non-blocking in-tab binary & non-text file gate (VS Code style): opening
     archives, Office documents (`.xlsx`, `.docx`, `.pptx`, `.pdf`), executables
