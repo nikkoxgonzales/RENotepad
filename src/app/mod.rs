@@ -157,8 +157,9 @@ struct Doc {
     image_view: HWND,
     image_kind: Option<image_view::ImageKind>,
     image_hex_readonly: bool,
+    binary_readonly: bool,
     gate: HWND,
-    pending_large: Option<(String, Option<Encoding>)>,
+    pending_gate: Option<(String, Option<Encoding>, gate::GateKind)>,
     large_mode: bool,
     path: Option<String>,
     encoding: Encoding,
@@ -1184,6 +1185,8 @@ impl App {
                 "Markdown preview".into()
             } else if self.doc().image_hex_readonly {
                 format!("Ln {ln}, Col {col} (Hex, read-only)")
+            } else if self.doc().binary_readonly {
+                format!("Ln {ln}, Col {col} (Binary, read-only)")
             } else {
                 format!("Ln {ln}, Col {col}")
             };
@@ -1487,7 +1490,7 @@ impl App {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, image_hex_readonly: false, gate: std::ptr::null_mut(), pending_large: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
+        self.docs.push(Doc { edit, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
         self.switch_to(self.docs.len() - 1);
     }
 
@@ -1649,15 +1652,16 @@ impl App {
         let d = self.doc_mut();
         d.image_kind = None;
         d.image_hex_readonly = false;
-        d.pending_large = None;
+        d.binary_readonly = false;
+        d.pending_gate = None;
     }
 
-    pub(super) fn show_gate(&mut self, path: &str, size: u64, forced: Option<Encoding>) {
-        let g = gate::create(self.hwnd, path, size);
+    pub(super) fn show_gate(&mut self, path: &str, size: u64, kind: gate::GateKind, forced: Option<Encoding>) {
+        let g = gate::create(self.hwnd, path, size, kind);
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.gate = g;
-        d.pending_large = Some((path.to_string(), forced));
+        d.pending_gate = Some((path.to_string(), forced, kind));
         d.large_mode = true;
         self.switch_to(self.cur);
         self.follow_tab();
@@ -1666,15 +1670,58 @@ impl App {
     fn open_gated(&mut self, gate_hwnd: HWND) {
         let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
         self.switch_to(idx);
-        let Some((path, forced)) = self.doc_mut().pending_large.take() else { return };
+        let Some((path, forced, kind)) = self.doc_mut().pending_gate.take() else { return };
         if forced.is_none() {
-            if let Some(kind) = image_view::detect(&path) {
+            if let Some(ik) = image_view::detect(&path) {
                 self.clear_image_and_gate();
-                let _ = self.load_image(&path, kind);
+                let _ = self.load_image(&path, ik);
                 return;
             }
         }
-        let _ = self.load_text(&path, forced, true);
+        if self.load_text(&path, forced, true) && matches!(kind, gate::GateKind::Binary { .. }) {
+            unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 1, 0) };
+            self.doc_mut().binary_readonly = true;
+            self.update_status();
+        }
+    }
+
+    fn open_gated_hex(&mut self, gate_hwnd: HWND) {
+        let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
+        self.switch_to(idx);
+        let Some((path, _forced, _kind)) = self.doc_mut().pending_gate.take() else { return };
+        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let mut buf = Vec::with_capacity(65536.min(total as usize));
+        if let Ok(f) = std::fs::File::open(&path) {
+            use std::io::Read;
+            let _ = f.take(65536).read_to_end(&mut buf);
+        } else {
+            self.error(&format!("Could not read {path}"));
+            return;
+        }
+        self.clear_image_and_gate();
+        let hex = image_view::format_hex_with_total(&buf, total, 65536);
+        let mut content: Vec<u16> = hex.encode_utf16().collect();
+        content.push(0);
+        unsafe {
+            SendMessageW(self.edit(), EM_SETREADONLY, 0, 0);
+            SetWindowTextW(self.edit(), content.as_ptr());
+            SendMessageW(self.edit(), EM_SETMODIFY, 0, 0);
+            SendMessageW(self.edit(), EM_SETREADONLY, 1, 0);
+        }
+        content.pop();
+        let d = self.doc_mut();
+        d.path = Some(path.clone());
+        d.encoding = Encoding::Utf8;
+        d.large_mode = true;
+        d.image_hex_readonly = true;
+        d.binary_readonly = false;
+        d.shadow = content;
+        d.disk_stamp = file_stamp(&path);
+        d.hist.reset();
+        settings::add_recent(&path);
+        add_to_shell_recent(&path);
+        self.switch_to(self.cur);
+        self.follow_tab();
     }
 
     fn close_gated(&mut self, gate_hwnd: HWND) {
@@ -2729,6 +2776,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         gate::WM_GATE_CLOSE => {
             a.close_gated(wparam as HWND);
+            0
+        }
+        gate::WM_GATE_HEX => {
+            a.open_gated_hex(wparam as HWND);
             0
         }
         image_view::WM_IMAGE_STATUS => {

@@ -71,14 +71,21 @@ impl App {
                 return false;
             }
         };
-        if len >= gate::threshold() {
-            self.show_gate(path, len, forced);
-            return true;
-        }
-        if forced.is_none() {
+        if forced.is_none() && len < gate::threshold() {
             if let Some(kind) = image_view::detect(path) {
                 return self.load_image(path, kind);
             }
+        }
+        let gate_kind = if forced.is_none() {
+            gate::classify(path, len)
+        } else if len >= gate::threshold() {
+            Some(gate::GateKind::Large)
+        } else {
+            None
+        };
+        if let Some(kind) = gate_kind {
+            self.show_gate(path, len, kind, forced);
+            return true;
         }
         self.load_text(path, forced, false)
     }
@@ -113,6 +120,7 @@ impl App {
         self.clear_image_and_gate();
         unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
         self.doc_mut().large_mode = large_mode;
+        self.doc_mut().binary_readonly = false;
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -318,6 +326,9 @@ impl App {
     }
 
     pub(super) fn save(&mut self) -> bool {
+        if self.doc().binary_readonly || self.doc().image_hex_readonly || !self.doc().gate.is_null() || !self.doc().image_view.is_null() {
+            return false;
+        }
         match self.doc().path.clone() {
             Some(p) => self.write(&p, self.doc().encoding),
             None => self.save_as(),

@@ -330,6 +330,10 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
 
 /// Formats a read-only hex + ASCII dump for inspecting raster/binary files.
 pub fn format_hex(bytes: &[u8], max_bytes: usize) -> String {
+    format_hex_with_total(bytes, bytes.len() as u64, max_bytes)
+}
+
+pub fn format_hex_with_total(bytes: &[u8], total_len: u64, max_bytes: usize) -> String {
     let show = bytes.len().min(max_bytes);
     let lines = show.div_ceil(16);
     let mut out = String::with_capacity(lines * 80 + 128);
@@ -354,13 +358,13 @@ pub fn format_hex(bytes: &[u8], max_bytes: usize) -> String {
         }
         out.push_str("|\r\n");
     }
-    if bytes.len() > show {
+    if total_len > show as u64 {
         use std::fmt::Write;
         let _ = write!(
             out,
             "\r\n-- Showing first {} of {} ({} bytes total) --\r\n",
             gate::format_size(show as u64),
-            gate::format_size(bytes.len() as u64),
+            gate::format_size(total_len),
             bytes.len()
         );
     }

@@ -2,6 +2,16 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.14.1:
+  - Non-blocking in-tab binary & non-text file gate (VS Code style): opening
+    archives, Office documents (`.xlsx`, `.docx`, `.pptx`, `.pdf`), executables
+    (`.exe`, `.dll`), media, fonts, databases, or sniffed binary files now shows
+    a centered confirmation card with **Open as text** (read-only, syntax
+    highlighting off), **View hex** (instant 64 KB read-only hex+ASCII preview),
+    and **Close tab**.
+  - Smart 8 KB prefix sniffing accurately distinguishes UTF-16 LE/BE (with or
+    without BOM), UTF-8 multibyte text, and ANSI escape logs from binary files,
+    and blocks `Ctrl+S` on read-only binary/hex views to prevent file corruption.
 - 2026-12-14 — 0.14.0:
   - Built-in image viewer for PNG, JPEG, GIF, BMP, ICO, TIFF, WebP/HEIF/AVIF
     (via Windows WIC) and SVG/SVGZ (via Direct2D with CSS `<style>` inlining),
