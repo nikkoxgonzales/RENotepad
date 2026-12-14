@@ -2,6 +2,23 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.14.0:
+  - Built-in image viewer for PNG, JPEG, GIF, BMP, ICO, TIFF, WebP/HEIF/AVIF
+    (via Windows WIC) and SVG/SVGZ (via Direct2D with CSS `<style>` inlining),
+    complete with checkerboard transparency, zoom/pan, and a menu-bar toggle to
+    inspect SVG source (*View code*) or raster hex/ASCII (*View hex*).
+  - Non-blocking in-tab large-file gate: files above 10 MB show a centered
+    confirmation screen before loading, and open with syntax highlighting and
+    JSON auto-formatting turned off to keep large files responsive.
+  - Flexible file associations (*Settings › File associations...*) with live
+    Default/Registered/Off status for 17 built-in extensions plus custom
+    extensions (`.rs`, `.py`, `.ps1`, `.env`, etc.) registered per-user without
+    admin rights, paired with a subtle *Set as default* menu-bar button that
+    hides automatically once `.txt` is assigned to RENotepad.
+  - Taskbar Jump List *Recent* history fix using `SHARD_APPIDINFOLINK` so
+    recently opened files appear in the taskbar Jump List regardless of file
+    extension or `.txt` default handler.
+  - Line numbers gutter and folder pane are now enabled by default.
 - 2026-12-14 — 0.13.2:
   - Line numbers gutter (*View › Line numbers*) with a persistent quick toggle
     button in the menu bar. Auto-sizes to the file's digit count, scales with
