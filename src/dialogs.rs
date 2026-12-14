@@ -204,6 +204,21 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
     if answer.id == IDOK { answer.input.trim().parse().ok() } else { None }
 }
 
+/// Prompt for a new file or folder name before creating anything on disk.
+pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&str) -> Result<(), String>) -> Option<String> {
+    let title = if folder { "New folder" } else { "New file" };
+    let text = format!("Name (in {dir_label})");
+    let spec = Spec {
+        title,
+        text: &text,
+        buttons: &[("Create", IDOK), ("Cancel", IDCANCEL)],
+        icon: false,
+        input: Some(Input { text: "", numeric: false, check }),
+    };
+    let answer = content_dialog::show(owner, &spec);
+    (answer.id == IDOK).then_some(answer.input)
+}
+
 // ---------------------------------------------------------------- about
 
 const STORY: &str = "Windows 10's Notepad, reverse-engineered and rebuilt in Rust.

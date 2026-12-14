@@ -2,6 +2,21 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-14 — 0.14.3:
+  - Left sidebar UX overhaul: added a compact 28px custom-painted sidebar header
+    with root folder title and quick action buttons (New file, New folder,
+    Collapse all, More menu), and flattened root children directly under the
+    header with top-level expand chevrons (TVS_LINESATROOT).
+  - Prompt-first New file / New folder using the Windows 11 content dialog with
+    live filename validation: cancelling leaves no stray files on disk, and
+    creating a file opens it immediately in a tab.
+  - Modernized sidebar interactions: single-click to open files and toggle
+    folders, Ctrl+B to toggle sidebar visibility, Ctrl+Shift+E to focus the
+    sidebar without hiding it (with status feedback on narrow windows), hover
+    tooltips for clipped paths/symlinks (TVS_INFOTIP), always-visible toolbar
+    sidebar toggle button, Copy relative path, View › Reveal active file in
+    pane, in-place folder rename preserving expanded subtrees, and splitter
+    hover accent highlight, double-click width reset, and drag-to-collapse.
 - 2026-12-14 — 0.14.2:
   - Fixed jittery left sidebar resizing by replacing sequential MoveWindow calls
     with an atomic BeginDeferWindowPos / DeferWindowPos / EndDeferWindowPos

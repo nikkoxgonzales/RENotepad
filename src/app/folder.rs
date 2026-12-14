@@ -94,17 +94,88 @@ impl App {
         !f.is_null() && (f == self.explorer.hwnd || unsafe { IsChild(self.explorer.hwnd, f) } != 0)
     }
 
-    /// Ctrl+Shift+E: hidden → show and focus; shown → focus; focused → hide.
+    /// Ctrl+Shift+E: show and focus the folder pane (or return focus to the editor if already focused).
     pub(super) fn folder_pane_key(&mut self) {
-        if !self.pane_on() {
-            if self.show_pane(true) && self.pane_shown() {
-                unsafe { SetFocus(self.explorer.hwnd) };
-            }
-        } else if self.focus_in_tree() {
-            self.show_pane(false);
+        if !self.pane_on() && !self.show_pane(true) {
+            return;
+        }
+        if !self.pane_shown() {
+            self.set_message("Widen the window to show the folder pane.");
+            return;
+        }
+        if self.focus_in_tree() {
             unsafe { SetFocus(self.view()) };
-        } else if self.pane_shown() {
+        } else {
             unsafe { SetFocus(self.explorer.hwnd) };
+        }
+    }
+
+    /// View › Reveal active file in pane: open/focus the pane and scroll to the active tab's file.
+    pub(super) fn reveal_active_file(&mut self) {
+        let Some(path) = self.doc().path.clone() else {
+            self.set_message("Save the file first to reveal it in the folder pane.");
+            return;
+        };
+        if !self.pane_on() && !self.show_pane(true) {
+            return;
+        }
+        if !self.pane_shown() {
+            self.set_message("Widen the window to show the folder pane.");
+            return;
+        }
+        if let Some(root) = self.explorer.root() {
+            if self.settings.folder_root_kind == settings::RootKind::Chosen
+                && explorer::rel_components(root, std::path::Path::new(&path)).is_none()
+            {
+                self.set_message("Active file is outside the current folder.");
+                return;
+            }
+        }
+        self.revealed = None;
+        self.follow_tab();
+        unsafe { SetFocus(self.explorer.hwnd) };
+    }
+
+    /// Prompt for a name before touching disk; opens newly created files immediately.
+    pub(super) fn create_new_in(&mut self, dir: &std::path::Path, folder: bool) {
+        let dir_label = self
+            .explorer
+            .root()
+            .and_then(|r| explorer::relative_path(r, dir))
+            .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+        let check = |typed: &str| {
+            let Some(name) = explorer::valid_name(typed) else {
+                return Err("Enter a valid Windows file name (no \\ / : * ? \" < > | or reserved names).".into());
+            };
+            if dir.join(&name).exists() {
+                return Err(format!("\"{name}\" already exists in this folder.")); 
+            }
+            Ok(())
+        };
+        let Some(typed) = dialogs::prompt_name(self.hwnd, folder, &dir_label, &check) else {
+            return;
+        };
+        let Some(name) = explorer::valid_name(&typed) else { return };
+        match self.explorer.create_named(dir, &name, folder) {
+            Ok(path) => {
+                if folder {
+                    self.explorer.reveal(Some(&path));
+                } else {
+                    self.open_path(&path.to_string_lossy(), None);
+                }
+            }
+            Err(e) => self.error(&e),
+        }
+    }
+
+    /// Target directory for sidebar header New File / New Folder buttons.
+    pub(super) fn pane_create_dir(&self) -> Option<std::path::PathBuf> {
+        let t = self.explorer.target()?;
+        if t.kind == explorer::Kind::File {
+            t.path.parent().map(std::path::Path::to_path_buf)
+        } else {
+            Some(t.path)
         }
     }
 
@@ -126,11 +197,14 @@ impl App {
             }
             CMD_REVEAL => reveal_in_explorer(&t.path),
             CMD_COPY_PATH => copy_text(self.hwnd, &t.path.to_string_lossy()),
+            CMD_COPY_REL_PATH => {
+                if let Some(rel) = self.explorer.root().and_then(|r| relative_path(r, &t.path)) {
+                    copy_text(self.hwnd, &rel);
+                }
+            }
             CMD_NEW_FILE | CMD_NEW_FOLDER => {
                 if let Some(dir) = folder {
-                    if let Err(e) = self.explorer.create_new(&dir, id == CMD_NEW_FOLDER) {
-                        self.error(&e);
-                    }
+                    self.create_new_in(&dir, id == CMD_NEW_FOLDER);
                 }
             }
             CMD_RENAME => self.explorer.start_rename(),
@@ -177,6 +251,7 @@ impl App {
         use explorer::Action;
         match act {
             Action::Open(p) => self.open_path(&p.to_string_lossy(), None),
+            Action::Toggle(id) => self.explorer.toggle_id(id),
             Action::Command(c) => self.tree_command(c),
             Action::FocusEditor => unsafe {
                 SetFocus(self.view());

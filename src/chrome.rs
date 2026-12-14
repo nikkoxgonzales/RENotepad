@@ -49,6 +49,20 @@ const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 const GLYPH_CODE: u16 = 0xE943;
 const GLYPH_IMAGE: u16 = 0xEB9F;
+const GLYPH_NEW_FILE: u16 = 0xE7C3;
+const GLYPH_NEW_FOLDER: u16 = 0xE8F4;
+const GLYPH_COLLAPSE_ALL: u16 = 0xE73F;
+const GLYPH_MORE: u16 = 0xE712;
+/// Sidebar header height at 96 DPI.
+pub const PANE_HDR_H: i32 = 28;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaneHeaderBtn {
+    NewFile,
+    NewFolder,
+    CollapseAll,
+    More,
+}
 /// The folder pane button at the left end of the menu bar.
 const PANE_W: i32 = 36;
 /// The mode toggle button (Markdown preview/edit or Image view/code/hex).
@@ -448,6 +462,80 @@ impl Chrome {
         }
     }
 
+    pub fn pane_header_height(&self) -> i32 {
+        self.s(PANE_HDR_H)
+    }
+
+    pub fn pane_header_buttons(&self, header: &RECT) -> [(PaneHeaderBtn, RECT); 4] {
+        let sz = self.s(22);
+        let gap = self.s(2);
+        let pad_r = self.s(4);
+        let y0 = header.top + ((header.bottom - header.top) - sz) / 2;
+        let y1 = y0 + sz;
+        let btns = [PaneHeaderBtn::More, PaneHeaderBtn::CollapseAll, PaneHeaderBtn::NewFolder, PaneHeaderBtn::NewFile];
+        let mut right = header.right - pad_r;
+        let mut out = [(PaneHeaderBtn::NewFile, rect(0, 0, 0, 0)); 4];
+        for (i, b) in btns.iter().enumerate() {
+            let r = rect(right - sz, y0, right, y1);
+            out[3 - i] = (*b, r);
+            right = r.left - gap;
+        }
+        out
+    }
+
+    pub fn pane_header_hit(&self, header: &RECT, x: i32, y: i32) -> Option<PaneHeaderBtn> {
+        if !contains(header, x, y) {
+            return None;
+        }
+        self.pane_header_buttons(header).into_iter().find(|(_, r)| contains(r, x, y)).map(|(b, _)| b)
+    }
+
+    pub fn paint_pane_header(&self, hdc: HDC, header: &RECT, title: &str, hover: Option<PaneHeaderBtn>, pressed: Option<PaneHeaderBtn>) {
+        let w = header.right - header.left;
+        let h = header.bottom - header.top;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let p = theme::palette();
+        let local = rect(0, 0, w, h);
+        unsafe {
+            let mem = CreateCompatibleDC(hdc);
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            let old_bmp = SelectObject(mem, bmp);
+            SetBkMode(mem, TRANSPARENT as i32);
+            theme::fill(mem, &local, p.surface);
+            theme::fill(mem, &rect(0, h - 1, w, h), p.line);
+
+            let btns = self.pane_header_buttons(&local);
+            let title_r = rect(self.s(10), 0, (btns[0].1.left - self.s(4)).max(self.s(10)), h - 1);
+            text(mem, self.tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            for (btn, r) in btns {
+                if r.left < self.s(10) {
+                    continue;
+                }
+                if pressed == Some(btn) {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if hover == Some(btn) {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                let g = match btn {
+                    PaneHeaderBtn::NewFile => GLYPH_NEW_FILE,
+                    PaneHeaderBtn::NewFolder => GLYPH_NEW_FOLDER,
+                    PaneHeaderBtn::CollapseAll => GLYPH_COLLAPSE_ALL,
+                    PaneHeaderBtn::More => GLYPH_MORE,
+                };
+                let fg = if hover == Some(btn) || pressed == Some(btn) { p.text } else { p.text_secondary };
+                glyph(mem, self.glyph_12, g, &r, fg);
+            }
+
+            BitBlt(hdc, header.left, header.top, w, h, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+        }
+    }
+
     fn paint_tabs(&self, hdc: HDC, l: &Layout, tabs: &[TabView], active: usize, p: &Palette) {
         let hovered_tab = match self.hover {
             Hit::Tab(i) | Hit::TabClose(i) => Some(i),
@@ -512,5 +600,29 @@ fn glyph(hdc: HDC, font: HFONT, code: u16, r: &RECT, color: u32) {
         let mut rc = *r;
         DrawTextW(hdc, &code, 1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(hdc, old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_header_buttons_are_ordered_and_hit_tested() {
+        let c = Chrome::new(96);
+        let hdr = rect(0, 74, 240, 74 + c.pane_header_height());
+        let btns = c.pane_header_buttons(&hdr);
+        assert_eq!(btns[0].0, PaneHeaderBtn::NewFile);
+        assert_eq!(btns[1].0, PaneHeaderBtn::NewFolder);
+        assert_eq!(btns[2].0, PaneHeaderBtn::CollapseAll);
+        assert_eq!(btns[3].0, PaneHeaderBtn::More);
+        for w in btns.windows(2) {
+            assert!(w[0].1.right < w[1].1.left);
+        }
+        for (btn, r) in btns {
+            assert_eq!(c.pane_header_hit(&hdr, (r.left + r.right) / 2, (r.top + r.bottom) / 2), Some(btn));
+        }
+        assert_eq!(c.pane_header_hit(&hdr, 10, 88), None);
+        assert_eq!(c.pane_header_hit(&hdr, 200, 10), None);
     }
 }

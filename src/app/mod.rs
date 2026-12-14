@@ -9,7 +9,7 @@ mod folder;
 mod paint;
 
 use crate::quick_open;
-use crate::chrome::{Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
+use crate::chrome::{self, Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
 use crate::dialogs::{self, Template, BUTTON, EDIT, LABEL_OFFSET};
 use crate::encoding::{self, Encoding};
 use crate::explorer::{self, Explorer};
@@ -91,6 +91,7 @@ const IDM_QUICK_OPEN: u16 = 61;
 const IDM_LINE_NUMBERS: u16 = 62;
 const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
+const IDM_REVEAL_FILE: u16 = 65;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -270,8 +271,13 @@ pub struct App {
     bracket_scroll: (isize, i32),
     gutter: Gutter,
     explorer: Explorer,
-    /// Dragging the pane splitter: (pointer x minus pane width at press, current physical width).
-    split_drag: Option<(i32, i32)>,
+    /// Dragging the pane splitter: (pointer x minus pane width at press, current physical width, starting logical width).
+    split_drag: Option<(i32, i32, i32)>,
+    /// Pointer is hovering over the folder pane splitter.
+    split_hover: bool,
+    /// Sidebar header button hover & press states.
+    pane_hdr_hover: Option<chrome::PaneHeaderBtn>,
+    pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
     /// The tab path the pane last showed in bold (None = show it again).
@@ -325,6 +331,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         let class = wide(APP_NAME);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinst,
             hIcon: LoadIconW(hinst, 1 as _),
@@ -361,6 +368,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             gutter: Gutter::empty(),
             explorer: Explorer::empty(),
             split_drag: None,
+            split_hover: false,
+            pane_hdr_hover: None,
+            pane_hdr_pressed: None,
             drag_file: None,
             revealed: None,
             tree_had_focus: false,
@@ -488,6 +498,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'H' as u16, IDM_REPLACE),
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
+            (c, b'B' as u16, IDM_FOLDER_PANE),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
             (cs, b'P' as u16, IDM_QUICK_OPEN),
             (c, b'A' as u16, IDM_SELECT_ALL),
@@ -578,7 +589,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLLOW_TAIL, "Follow &tail");
         add(view, IDM_LINE_NUMBERS, "&Line numbers");
         sep(view);
-        add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+Shift+E");
+        add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+B");
+        add(view, IDM_REVEAL_FILE, "Reveal active &file in pane");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
 
         let settings = CreatePopupMenu();
@@ -877,7 +889,8 @@ impl App {
 
             let tree_vis = !tree.is_null() && (GetWindowLongW(tree, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if pane > 0 {
-                defer(tree, 0, top, pane, height, flags | if tree_vis { 0 } else { SWP_SHOWWINDOW });
+                let hdr = self.chrome.pane_header_height();
+                defer(tree, 0, top + hdr, pane, (height - hdr).max(0), flags | if tree_vis { 0 } else { SWP_SHOWWINDOW });
             } else if tree_vis {
                 // The style, not IsWindowVisible: that is false while the main window is hidden.
                 let focus = GetFocus();
@@ -927,6 +940,7 @@ impl App {
 
             if pane > 0 && !dragging {
                 InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
+                InvalidateRect(self.hwnd, &self.pane_header_rect(), 0);
             }
             if gw > 0 {
                 self.gutter.invalidate();
@@ -971,17 +985,31 @@ impl App {
             return 0;
         }
         let max = (self.client_width() * 2 / 5).max(self.s(PANE_MIN));
-        let raw = match self.split_drag {
-            Some((_, cur_px)) => cur_px,
-            None => self.s(self.settings.folder_width),
-        };
-        raw.clamp(self.s(PANE_MIN), max)
+        match self.split_drag {
+            Some((_, 0, _)) => 0,
+            Some((_, cur_px, _)) => cur_px.clamp(self.s(PANE_MIN), max),
+            None => self.s(self.settings.folder_width).clamp(self.s(PANE_MIN), max),
+        }
     }
 
     /// Where the editor starts: right of the pane and its splitter.
     fn editor_left(&self) -> i32 {
         let w = self.pane_width();
         if w > 0 { w + self.s(SPLIT_W) } else { 0 }
+    }
+
+    fn pane_header_rect(&self) -> RECT {
+        let w = self.pane_width();
+        let top = self.chrome.top_height();
+        RECT { left: 0, top, right: w, bottom: if w > 0 { top + self.chrome.pane_header_height() } else { top } }
+    }
+
+    fn paint_pane_header(&self, hdc: HDC) {
+        let r = self.pane_header_rect();
+        if r.right > r.left {
+            let title = self.explorer.root_name().unwrap_or("");
+            self.chrome.paint_pane_header(hdc, &r, title, self.pane_hdr_hover, self.pane_hdr_pressed);
+        }
     }
 
     fn splitter_rect(&self) -> RECT {
@@ -1002,7 +1030,12 @@ impl App {
         if r.right > r.left {
             let p = theme::palette();
             theme::fill(hdc, &r, p.surface);
-            theme::fill(hdc, &RECT { left: r.right - 1, ..r }, p.line);
+            if self.split_hover || self.split_drag.is_some() {
+                let bar_w = self.s(2).max(2).min(r.right - r.left);
+                theme::fill(hdc, &RECT { left: r.right - bar_w, ..r }, p.accent);
+            } else {
+                theme::fill(hdc, &RECT { left: r.right - 1, ..r }, p.line);
+            }
         }
     }
 
@@ -1088,10 +1121,7 @@ impl App {
         self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
-        // No root and an untitled tab: the button could only ask for a folder
-        // (File › Open folder does that), so it hides.
-        let has_file = self.docs.get(self.cur).is_some_and(|d| d.path.is_some());
-        self.chrome.pane = (self.explorer.root().is_some() || has_file).then(|| self.pane_on());
+        self.chrome.pane = Some(self.pane_on());
         self.chrome.layout(w, self.docs.len(), self.cur)
     }
 
@@ -2119,6 +2149,7 @@ impl App {
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_FOLDER_PANE, self.pane_on());
+            en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
     }
 
@@ -2278,6 +2309,7 @@ impl App {
                     self.show_pane(!self.pane_on());
                 }
                 IDM_FOLDER_PANE_KEY => self.folder_pane_key(),
+                IDM_REVEAL_FILE => self.reveal_active_file(),
                 _ if (IDM_RECENT..IDM_RECENT + settings::RECENT_MAX as u16).contains(&id) => self.open_recent((id - IDM_RECENT) as usize),
                 _ => {}
             }
@@ -2539,25 +2571,41 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
-            if let Some((off, prev_w)) = a.split_drag {
-                let max = (a.client_width() * 2 / 5).max(a.s(PANE_MIN));
-                let w = (x - off).clamp(a.s(PANE_MIN), max);
+            if let Some((off, prev_w, start_w)) = a.split_drag {
+                let min_px = a.s(PANE_MIN);
+                let max = (a.client_width() * 2 / 5).max(min_px);
+                let raw = x - off;
+                let w = if raw < min_px / 2 { 0 } else { raw.clamp(min_px, max) };
                 if w == prev_w {
                     return 0;
                 }
                 let old_split = a.splitter_rect();
-                a.split_drag = Some((off, w));
-                a.settings.folder_width = muldiv(w, 96, a.dpi as i32);
+                a.split_drag = Some((off, w, start_w));
+                if w > 0 {
+                    a.settings.folder_width = muldiv(w, 96, a.dpi as i32);
+                }
                 a.layout();
                 a.fit_scrollbars();
                 let new_split = a.splitter_rect();
-                let dirty = RECT {
-                    left: old_split.left.min(new_split.left),
-                    top: old_split.top.min(new_split.top),
-                    right: old_split.right.max(new_split.right),
-                    bottom: old_split.bottom.max(new_split.bottom),
+                let dirty = if old_split.right > old_split.left && new_split.right > new_split.left {
+                    RECT {
+                        left: old_split.left.min(new_split.left),
+                        top: old_split.top.min(new_split.top),
+                        right: old_split.right.max(new_split.right),
+                        bottom: old_split.bottom.max(new_split.bottom),
+                    }
+                } else if old_split.right > old_split.left {
+                    old_split
+                } else {
+                    new_split
                 };
-                InvalidateRect(hwnd, &dirty, 0);
+                if dirty.right > dirty.left {
+                    InvalidateRect(hwnd, &dirty, 0);
+                }
+                let hdr = a.pane_header_rect();
+                if hdr.right > hdr.left {
+                    InvalidateRect(hwnd, &hdr, 0);
+                }
                 UpdateWindow(hwnd);
                 return 0;
             }
@@ -2568,6 +2616,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let over_editor = y < rc.bottom - sh && (y < a.chrome.top_height() || x >= a.editor_left());
                 SetCursor(LoadCursorW(std::ptr::null_mut(), if over_editor { IDC_HAND } else { IDC_NO }));
                 return 0;
+            }
+            let sh = a.on_splitter(x, y);
+            if sh != a.split_hover {
+                a.split_hover = sh;
+                InvalidateRect(hwnd, &a.splitter_rect(), 0);
+            }
+            let hdr = a.pane_header_rect();
+            let ph = a.chrome.pane_header_hit(&hdr, x, y);
+            if ph != a.pane_hdr_hover {
+                a.pane_hdr_hover = ph;
+                InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
             a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
@@ -2580,13 +2639,38 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSELEAVE => {
             a.tracking_mouse = false;
             a.set_hover(Hit::Nothing);
+            if a.split_hover {
+                a.split_hover = false;
+                InvalidateRect(hwnd, &a.splitter_rect(), 0);
+            }
+            if a.pane_hdr_hover.is_some() {
+                a.pane_hdr_hover = None;
+                InvalidateRect(hwnd, &a.pane_header_rect(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let (x, y) = point(lparam);
+            if a.on_splitter(x, y) {
+                a.settings.folder_width = Settings::default().folder_width;
+                a.relayout();
+                return 0;
+            }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
             if a.on_splitter(x, y) {
                 let pw = a.pane_width();
-                a.split_drag = Some((x - pw, pw));
+                a.split_drag = Some((x - pw, pw, a.settings.folder_width));
+                InvalidateRect(hwnd, &a.splitter_rect(), 0);
+                SetCapture(hwnd);
+                return 0;
+            }
+            let hdr = a.pane_header_rect();
+            if let Some(btn) = a.chrome.pane_header_hit(&hdr, x, y) {
+                a.pane_hdr_pressed = Some(btn);
+                InvalidateRect(hwnd, &hdr, 0);
                 SetCapture(hwnd);
                 return 0;
             }
@@ -2604,13 +2688,51 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if let Some((_, cur_w)) = a.split_drag.take() {
-                a.settings.folder_width = muldiv(cur_w, 96, a.dpi as i32);
+            if let Some((_, cur_w, start_w)) = a.split_drag.take() {
                 ReleaseCapture();
+                if cur_w == 0 {
+                    a.settings.folder_width = start_w;
+                    a.show_pane(false);
+                } else {
+                    a.settings.folder_width = muldiv(cur_w, 96, a.dpi as i32);
+                    InvalidateRect(hwnd, &a.splitter_rect(), 0);
+                }
                 return 0;
             }
             if a.drag_file.is_some() {
                 a.end_file_drag(x, y);
+                return 0;
+            }
+            if let Some(pressed) = a.pane_hdr_pressed.take() {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                let hdr = a.pane_header_rect();
+                InvalidateRect(hwnd, &hdr, 0);
+                if a.chrome.pane_header_hit(&hdr, x, y) == Some(pressed) {
+                    match pressed {
+                        chrome::PaneHeaderBtn::NewFile => {
+                            if let Some(dir) = a.pane_create_dir() {
+                                a.create_new_in(&dir, false);
+                            }
+                        }
+                        chrome::PaneHeaderBtn::NewFolder => {
+                            if let Some(dir) = a.pane_create_dir() {
+                                a.create_new_in(&dir, true);
+                            }
+                        }
+                        chrome::PaneHeaderBtn::CollapseAll => a.explorer.collapse_all(),
+                        chrome::PaneHeaderBtn::More => {
+                            let r = a.chrome.pane_header_buttons(&hdr)[3].1;
+                            let mut pt = POINT { x: r.left, y: r.bottom };
+                            ClientToScreen(hwnd, &mut pt);
+                            let c = a.explorer.root_menu(pt.x, pt.y, a.settings.show_hidden);
+                            if c != 0 {
+                                a.tree_command(c);
+                            }
+                        }
+                    }
+                }
                 return 0;
             }
             if GetCapture() == hwnd {
@@ -2669,7 +2791,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CAPTURECHANGED if lparam as HWND != hwnd => {
-            a.split_drag = None;
+            if let Some((_, cur_w, start_w)) = a.split_drag.take() {
+                if cur_w == 0 {
+                    a.settings.folder_width = start_w;
+                }
+                a.relayout();
+            }
+            if a.pane_hdr_pressed.take().is_some() {
+                InvalidateRect(hwnd, &a.pane_header_rect(), 0);
+            }
             a.drag_file = None;
             0
         }
@@ -2694,6 +2824,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             a.paint_splitter(hdc);
+            a.paint_pane_header(hdc);
             if ps.rcPaint.top < a.chrome.top_height() {
                 a.paint_chrome(hdc);
             }
