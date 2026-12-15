@@ -69,6 +69,8 @@ pub struct Settings {
     pub folder_root_kind: RootKind,
     /// The folder pane lists hidden and system items too.
     pub show_hidden: bool,
+    /// Periodically autosave unsaved tabs and restore the previous session on launch.
+    pub autosave: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +101,7 @@ impl Default for Settings {
             folder_root: None,
             folder_root_kind: RootKind::Automatic,
             show_hidden: false,
+            autosave: false,
         }
     }
 }
@@ -224,6 +227,7 @@ impl Settings {
         s.folder_root = k.string("FolderRoot").filter(|r| !r.is_empty());
         s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
+        s.autosave = flag("fAutosave", s.autosave);
         s
     }
 
@@ -261,6 +265,7 @@ impl Settings {
         k.set_string("FolderRoot", self.folder_root.as_deref().unwrap_or(""));
         k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
+        k.set_dword("fAutosave", self.autosave as i32);
     }
 }
 
