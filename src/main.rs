@@ -19,6 +19,7 @@ mod gate;
 mod gutter;
 mod highlight;
 mod image_view;
+mod ipc;
 mod json;
 mod jumplist;
 mod lines;
@@ -88,6 +89,20 @@ fn main() {
             let code = result.map_or(jumplist::FAILED, |t| t.code());
             CoUninitialize();
             std::process::exit(code as i32);
+        }
+        let startup_settings = settings::Settings::load();
+        if ipc::should_forward(&args, startup_settings.open_in_existing_window, settings::is_test_mode()) {
+            if let Some(target) = ipc::find_existing_window() {
+                let payload = ipc::OpenFilesPayload {
+                    force_ansi: args.force_ansi,
+                    force_unicode: args.force_unicode,
+                    paths: ipc::resolve_paths(&args.files),
+                };
+                if ipc::forward_to_existing(target, &payload) {
+                    CoUninitialize();
+                    return;
+                }
+            }
         }
         // Before any window: the taskbar button and jump list belong to this ID.
         jumplist::set_app_id();

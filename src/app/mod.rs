@@ -16,11 +16,11 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
-use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, COPYDATASTRUCT};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::Dialogs::{ChooseFontW, CF_ENABLEHOOK, CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCREENFONTS, CHOOSEFONTW};
@@ -92,6 +92,7 @@ const IDM_LINE_NUMBERS: u16 = 62;
 const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
+const IDM_OPEN_IN_EXISTING: u16 = 66;
 const IDM_AUTOSAVE: u16 = 67;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
@@ -505,7 +506,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         if a.settings.autosave {
             a.restore_session();
         }
-        if let Some(f) = &args.file {
+        if !args.files.is_empty() {
             let forced = if args.force_ansi {
                 Some(Encoding::Ansi)
             } else if args.force_unicode {
@@ -513,7 +514,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             } else {
                 None
             };
-            a.open_from_command_line(f, forced);
+            for f in &args.files {
+                a.open_from_command_line(f, forced);
+            }
         }
         if a.settings.check_updates {
             update::check_async(hwnd, false);
@@ -659,6 +662,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
         sep(settings);
         add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
+        add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
         add(settings, IDM_AUTOSAVE, "&Autosave and restore session");
         sep(settings);
         add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
@@ -2383,6 +2387,45 @@ impl App {
         }
     }
 
+    /// Opens a native popup menu under the tab list chevron button listing all open tabs.
+    fn track_tab_list_menu(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        self.chrome.pressed = Hit::TabList;
+        self.chrome.hover = Hit::Nothing;
+        self.invalidate_chrome();
+        unsafe { UpdateWindow(self.hwnd) };
+        let l = self.chrome_layout();
+        let mut r = l.tab_list;
+        let picked = unsafe {
+            MapWindowPoints(self.hwnd, std::ptr::null_mut(), (&mut r as *mut RECT).cast(), 2);
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                0
+            } else {
+                for i in 0..self.docs.len() {
+                    let label = chrome::format_tab_menu_label(&self.tab_title(i), self.doc_modified(i));
+                    let w = wide(&label);
+                    let flags = MF_STRING | if i == self.cur { MF_CHECKED } else { 0 };
+                    AppendMenuW(menu, flags, i + 1, w.as_ptr());
+                }
+                let tpm = TPMPARAMS { cbSize: std::mem::size_of::<TPMPARAMS>() as u32, rcExclude: r };
+                let cmd = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_RETURNCMD, r.left, r.bottom, self.hwnd, &tpm);
+                DestroyMenu(menu);
+                cmd
+            }
+        };
+        self.chrome.pressed = Hit::Nothing;
+        self.invalidate_chrome();
+        if picked > 0 {
+            let idx = (picked - 1) as usize;
+            if idx < self.docs.len() {
+                self.switch_to(idx);
+            }
+        }
+    }
+
     /// Fill File › Recent files from the registry; another window may have changed it.
     fn fill_recent_menu(&self) {
         unsafe {
@@ -2487,6 +2530,7 @@ impl App {
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
+            ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
@@ -2531,7 +2575,7 @@ impl App {
                 IDM_NEW => self.new_tab(),
                 IDM_NEW_WINDOW => {
                     if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
+                        let _ = std::process::Command::new(exe).arg("--new-window").spawn();
                     }
                 }
                 IDM_OPEN => self.open(),
@@ -2660,6 +2704,7 @@ impl App {
                 }
                 IDM_AUTO_UPDATES => self.settings.check_updates = !self.settings.check_updates,
                 IDM_AUTO_FORMAT_JSON => self.settings.format_json = !self.settings.format_json,
+                IDM_OPEN_IN_EXISTING => self.settings.open_in_existing_window = !self.settings.open_in_existing_window,
                 IDM_AUTOSAVE => {
                     self.settings.autosave = !self.settings.autosave;
                     if self.settings.autosave {
@@ -3027,7 +3072,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -3079,6 +3124,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.invalidate_chrome();
                     SetCapture(hwnd);
                 }
+                Hit::TabList => a.track_tab_list_menu(),
                 Hit::Menu(i) => a.track_menu(i, false),
                 _ => {}
             }
@@ -3388,6 +3434,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         pdf_view::WM_PDF_PRINT => {
             a.print(true);
+            0
+        }
+        WM_COPYDATA => {
+            if lparam != 0 {
+                let cds = &*(lparam as *const COPYDATASTRUCT);
+                if cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                    let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                    if let Some(payload) = ipc::decode_payload(bytes) {
+                        let forced = if payload.force_ansi {
+                            Some(Encoding::Ansi)
+                        } else if payload.force_unicode {
+                            Some(Encoding::Utf16Le)
+                        } else {
+                            None
+                        };
+                        for p in &payload.paths {
+                            a.open_from_command_line(p, forced);
+                        }
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return 1;
+                    }
+                }
+            }
             0
         }
         WM_DROPFILES => {

@@ -25,6 +25,7 @@ const TAB_PAD: i32 = 10;
 const ICON: i32 = 16;
 const ICON_X: i32 = 16;
 const NEW_TAB_W: i32 = 40;
+const TAB_LIST_W: i32 = 30;
 /// Empty strip kept free for dragging the window, however many tabs are open.
 const DRAG_MIN: i32 = 46;
 const BUTTON_W: i32 = 46;
@@ -41,6 +42,7 @@ const GLYPH_MAX: u16 = 0xE922;
 const GLYPH_RESTORE: u16 = 0xE923;
 const GLYPH_CLOSE: u16 = 0xE8BB;
 const GLYPH_ADD: u16 = 0xE710;
+const GLYPH_CHEVRON_DOWN: u16 = 0xE70D;
 const GLYPH_SETTINGS: u16 = 0xE713;
 const GLYPH_PLAY: u16 = 0xE768;
 const GLYPH_EDIT: u16 = 0xE70F;
@@ -90,6 +92,7 @@ pub enum Hit {
     Tab(usize),
     TabClose(usize),
     NewTab,
+    TabList,
     Menu(usize),
     Preview,
     LineNumbers,
@@ -115,6 +118,7 @@ pub struct Layout {
     /// (document index, rect) of the tabs that fit.
     pub tabs: Vec<(usize, RECT)>,
     pub new_tab: RECT,
+    pub tab_list: RECT,
     pub buttons: [RECT; 3],
     pub menus: [RECT; MENU_COUNT],
     /// The Markdown preview button, left of line numbers / gear, when it shows and fits.
@@ -252,7 +256,7 @@ impl Chrome {
         let dpi = self.dpi as i32;
         let s = move |v| muldiv(v, dpi, 96);
         let buttons_left = width - 3 * s(BUTTON_W);
-        let room = (buttons_left - s(DRAG_MIN) - s(NEW_TAB_W) - s(TAB_LEFT)).max(s(TAB_MIN_W));
+        let room = (buttons_left - s(DRAG_MIN) - s(NEW_TAB_W + TAB_LIST_W) - s(TAB_LEFT)).max(s(TAB_MIN_W));
         let w = (room / count.max(1) as i32).clamp(s(TAB_MIN_W), s(TAB_MAX_W));
         let fit = ((room / w).max(1) as usize).min(count);
         // Scroll just enough to keep the active tab in view.
@@ -270,6 +274,7 @@ impl Chrome {
             .collect();
         let end = s(TAB_LEFT) + fit as i32 * w;
         let new_tab = rect(end + s(4), s(TAB_TOP) + s(1), end + s(36), s(STRIP_H) - s(2));
+        let tab_list = rect(new_tab.right + s(2), s(TAB_TOP) + s(1), new_tab.right + s(30), s(STRIP_H) - s(2));
         let buttons = [0, 1, 2].map(|k| rect(buttons_left + k * s(BUTTON_W), 0, buttons_left + (k + 1) * s(BUTTON_W), s(BUTTON_H)));
         let (y0, y1) = (s(STRIP_H) + s(MENU_INSET), s(STRIP_H) + s(MENU_H) - s(MENU_INSET));
         let mut menus = [rect(0, 0, 0, 0); MENU_COUNT];
@@ -298,7 +303,7 @@ impl Chrome {
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, buttons, menus, preview, line_numbers, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -322,6 +327,9 @@ impl Chrome {
             }
             if contains(&l.new_tab, x, y) {
                 return Hit::NewTab;
+            }
+            if contains(&l.tab_list, x, y) {
+                return Hit::TabList;
             }
             return Hit::Caption;
         }
@@ -371,6 +379,12 @@ impl Chrome {
                 theme::round_rect(mem, l.new_tab, self.s(4), false, p.tab_hover, p.strip);
             }
             glyph(mem, self.glyph_12, GLYPH_ADD, &l.new_tab, p.text);
+            if self.pressed == Hit::TabList {
+                theme::round_rect(mem, l.tab_list, self.s(4), false, p.pressed, p.strip);
+            } else if self.hover == Hit::TabList {
+                theme::round_rect(mem, l.tab_list, self.s(4), false, p.tab_hover, p.strip);
+            }
+            glyph(mem, self.glyph_10, GLYPH_CHEVRON_DOWN, &l.tab_list, p.text);
 
             let glyphs = [GLYPH_MIN, if maximized { GLYPH_RESTORE } else { GLYPH_MAX }, GLYPH_CLOSE];
             for (k, (r, hit)) in l.buttons.iter().zip([Hit::Min, Hit::Max, Hit::Close]).enumerate() {
@@ -607,6 +621,18 @@ fn glyph(hdc: HDC, font: HFONT, code: u16, r: &RECT, color: u32) {
     }
 }
 
+/// Formats a tab title for a Win32 popup menu item: prefixes `*` when modified
+/// and escapes `&` as `&&` so filenames containing ampersands do not become mnemonics.
+pub fn format_tab_menu_label(title: &str, modified: bool) -> String {
+    let escaped = title.replace('&', "&&");
+    if modified {
+        format!("*{escaped}")
+    } else {
+        escaped
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +654,35 @@ mod tests {
         }
         assert_eq!(c.pane_header_hit(&hdr, 10, 88), None);
         assert_eq!(c.pane_header_hit(&hdr, 200, 10), None);
+    }
+
+    #[test]
+    fn format_tab_menu_label_escapes_ampersand_and_marks_modified() {
+        assert_eq!(format_tab_menu_label("notes.txt", false), "notes.txt");
+        assert_eq!(format_tab_menu_label("notes.txt", true), "*notes.txt");
+        assert_eq!(format_tab_menu_label("R&D Plan.md", false), "R&&D Plan.md");
+        assert_eq!(format_tab_menu_label("A&B", true), "*A&&B");
+    }
+
+    #[test]
+    fn tab_list_button_sits_right_of_new_tab_and_hits_cleanly() {
+        let mut chrome = Chrome::new(96);
+        let l = chrome.layout(900, 3, 1);
+        assert!(l.tab_list.left > l.new_tab.right, "tab_list must sit right of new_tab");
+        assert!(l.tab_list.right < l.buttons[0].left, "tab_list must not overlap caption buttons");
+        let nx = (l.new_tab.left + l.new_tab.right) / 2;
+        let ny = (l.new_tab.top + l.new_tab.bottom) / 2;
+        assert_eq!(chrome.hit(&l, nx, ny), Hit::NewTab);
+        let tx = (l.tab_list.left + l.tab_list.right) / 2;
+        let ty = (l.tab_list.top + l.tab_list.bottom) / 2;
+        assert_eq!(chrome.hit(&l, tx, ty), Hit::TabList);
+    }
+
+    #[test]
+    fn tab_list_button_fits_without_overlapping_caption_when_tabs_overflow() {
+        let mut chrome = Chrome::new(96);
+        let l = chrome.layout(600, 20, 10);
+        assert!(l.tab_list.left > l.new_tab.right);
+        assert!(l.tab_list.right <= l.buttons[0].left);
     }
 }
