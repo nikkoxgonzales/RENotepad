@@ -2,6 +2,25 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.18.0:
+  - **Split-Screen Editing & Side-by-Side Markdown Live Preview**:
+    - Added split-screen view for side-by-side editing and live Markdown preview alongside the editor.
+  - **Simplified Chinese (zh-CN) Localization**:
+    - Added Simplified Chinese (`zh-CN`) UI localization across menus, dialogs, and controls.
+  - **Optional Autosave & Session Restore**:
+    - Added optional autosave and session restore so open tabs and unsaved edits can be preserved across restarts.
+  - **Single-Instance Explorer Tab Opening**:
+    - Opening files from Windows Explorer now opens them as tabs in an existing RE:Notepad window.
+  - **Optional Windows 11 Backdrop & Window Opacity**:
+    - Added optional Windows 11 Mica/Acrylic backdrop effects and configurable window opacity.
+  - **Tab List Dropdown**:
+    - Added a tab list dropdown button next to the `+` new-tab button for switching quickly between open tabs.
+  - **Compatibility & Bug Fixes**:
+    - Loaded `windows.data.pdf.dll` dynamically at runtime for Windows 10 22H2 and LTSC compatibility.
+    - Fixed premature wrapping of CJK and wide characters in Markdown code blocks.
+    - Fixed SVG style inlining duplicate attributes and root size parsing.
+    - Fixed Excel serial date midnight rounding rollover in the table viewer.
+    - Fixed PDF `/CropBox` clipping against `/MediaBox` and parent `/Pages` inheritance.
 - 2026-12-15 — 0.17.0:
   - **PDF Image & Transparent PNG Signature Upload**:
     - Added an **Image** button to the PDF toolbar opening the native file picker (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) with WIC 32bpp RGBA decoding, clean downscaling, and full 8-bit alpha transparency.
@@ -277,12 +296,3 @@ cPaint is below
     items turned off.
   - RENotepad has its own taskbar identity, so its jump list stays the same
     across updates. If you pinned 0.3.0 to the taskbar, unpin it and pin it again.
-- 2026-10-13 — 0.3.0:
-  - Checks GitHub for a newer version at startup and shows a notice in the
-    status bar; *Settings › Check for updates* does it on demand.
-  - Installer and portable zip.
-  - Windows 11 style dialogs for prompts, Go to line and About.
-- 2026-10-13 — 0.2.0: renamed RE:Notepad. Windows 11 look (title bar with tabs,
-  flat menu bar, settings gear, status bar with character count), tabs, Save
-  all, its own icon, an About box with the story.
-- 2026-10-13 — 0.1.0: the full Windows 10 Notepad feature set, dark mode by default.

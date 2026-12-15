@@ -577,7 +577,7 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "renotepad"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "calamine",
  "docx-lite",
