@@ -76,6 +76,8 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Forward files opened from Explorer/CLI into an existing window's tabs.
     pub open_in_existing_window: bool,
+    /// Periodically autosave unsaved tabs and restore the previous session on launch.
+    pub autosave: bool,
 }
 
 impl Default for Settings {
@@ -107,6 +109,7 @@ impl Default for Settings {
             folder_root_kind: RootKind::Automatic,
             show_hidden: false,
             open_in_existing_window: true,
+            autosave: false,
         }
     }
 }
@@ -233,6 +236,7 @@ impl Settings {
         s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
         s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
+        s.autosave = flag("fAutosave", s.autosave);
         s
     }
 
@@ -271,6 +275,7 @@ impl Settings {
         k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
         k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
+        k.set_dword("fAutosave", self.autosave as i32);
     }
 }
 

@@ -34,6 +34,7 @@ mod invariants;
 mod preview;
 mod print;
 mod quick_open;
+mod session;
 mod settings;
 mod status;
 mod syntax;

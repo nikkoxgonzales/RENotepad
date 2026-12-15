@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -93,6 +93,7 @@ const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
 const IDM_OPEN_IN_EXISTING: u16 = 66;
+const IDM_AUTOSAVE: u16 = 67;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -112,6 +113,7 @@ const PREVIEW_PAD: i32 = 32;
 const PREVIEW_TIMER: usize = 7;
 /// Polls the active tab's file while Follow tail is enabled.
 const TAIL_TIMER: usize = 8;
+const AUTOSAVE_TIMER: usize = 9;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -224,6 +226,10 @@ struct Doc {
     follow_tail: bool,
     /// Monotonic edit revision; invalidates the viewport span cache.
     rev: u64,
+    /// Stable per-tab ID used for session recovery buffer filenames.
+    session_id: u64,
+    /// Last edit revision flushed to the session recovery buffer.
+    saved_session_rev: u64,
 }
 
 /// Where `capture` puts the change that it found.
@@ -355,6 +361,10 @@ pub struct App {
     update_available: bool,
     /// Cached premultiplied ARGB dot bitmap attached to IDM_CHECK_UPDATES.
     update_dot_bmp: HBITMAP,
+    /// Monotonic generator for per-tab session IDs.
+    next_session_id: u64,
+    /// True when tab list or buffer contents changed since last session flush.
+    session_dirty: bool,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -432,6 +442,8 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             paint_dx: Vec::new(),
             update_available: false,
             update_dot_bmp: std::ptr::null_mut(),
+            next_session_id: 1,
+            session_dirty: false,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -491,6 +503,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         let show = if a.settings.maximized && a.settings.window.is_some() { SW_SHOWMAXIMIZED } else { cmd_show };
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
+        if a.settings.autosave {
+            a.restore_session();
+        }
         if !args.files.is_empty() {
             let forced = if args.force_ansi {
                 Some(Encoding::Ansi)
@@ -648,6 +663,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         sep(settings);
         add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
         add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
+        add(settings, IDM_AUTOSAVE, "&Autosave and restore session");
         sep(settings);
         add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
         add(settings, IDM_FILE_ASSOC, "File &associations...");
@@ -1669,12 +1685,137 @@ impl App {
 
     // ------------------------------------------------------------ tabs
 
+    fn alloc_session_id(&mut self) -> u64 {
+        let id = self.next_session_id;
+        self.next_session_id = self.next_session_id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn schedule_autosave(&mut self) {
+        if !self.settings.autosave || self.hwnd.is_null() {
+            return;
+        }
+        self.session_dirty = true;
+        unsafe { SetTimer(self.hwnd, AUTOSAVE_TIMER, 2000, None) };
+    }
+
+    fn flush_session(&mut self) {
+        if !self.settings.autosave {
+            return;
+        }
+        let Some(dir) = session::default_session_dir() else { return };
+        let total_docs = self.docs.len();
+        let mut tabs = Vec::with_capacity(total_docs);
+        let mut dirty_buffers = Vec::new();
+        for (idx, d) in self.docs.iter_mut().enumerate() {
+            let modified = unsafe { SendMessageW(d.edit, EM_GETMODIFY, 0, 0) != 0 };
+            let has_unsaved = d.kind == DocKind::Text || d.kind == DocKind::Markdown;
+            let needs_buf = has_unsaved && (modified || (d.path.is_none() && !d.shadow.is_empty()));
+            let mut sel_start: u32 = 0;
+            let mut sel_end: u32 = 0;
+            unsafe {
+                SendMessageW(d.edit, EM_GETSEL, &mut sel_start as *mut u32 as usize, &mut sel_end as *mut u32 as isize);
+            }
+            let buffer_file = if needs_buf {
+                let fname = session::buffer_filename(d.session_id);
+                if d.saved_session_rev != d.rev || !dir.join(&fname).exists() {
+                    dirty_buffers.push((fname.clone(), String::from_utf16_lossy(&d.shadow)));
+                    d.saved_session_rev = d.rev;
+                }
+                Some(fname)
+            } else {
+                None
+            };
+            if d.path.is_some() || buffer_file.is_some() || total_docs > 1 {
+                tabs.push(session::SessionTab {
+                    id: d.session_id,
+                    path: d.path.clone(),
+                    modified,
+                    encoding: d.encoding,
+                    caret: sel_start as usize,
+                    buffer_file,
+                });
+            }
+            let _ = idx;
+        }
+        if tabs.is_empty() {
+            session::clear_session(&dir);
+        } else {
+            let snap = session::SessionSnapshot {
+                active_tab: self.cur.min(tabs.len().saturating_sub(1)),
+                tabs,
+            };
+            let _ = session::save_snapshot_to(&dir, &snap, &dirty_buffers);
+        }
+        self.session_dirty = false;
+    }
+
+    fn restore_session(&mut self) {
+        let Some(dir) = session::default_session_dir() else { return };
+        let Some(snap) = session::load_snapshot_from(&dir) else { return };
+        let mut restored = 0usize;
+        for t in &snap.tabs {
+            if let Some(ref bfile) = t.buffer_file {
+                if let Some(content) = session::read_buffer(&dir, bfile) {
+                    if restored > 0 || !self.is_pristine(self.cur) {
+                        self.new_tab();
+                    }
+                    let utf16: Vec<u16> = content.encode_utf16().collect();
+                    let mut w = utf16.clone();
+                    w.push(0);
+                    let e = self.edit();
+                    let pos = t.caret.min(utf16.len());
+                    SUPPRESS.with(|f| f.set(true));
+                    unsafe {
+                        SetWindowTextW(e, w.as_ptr());
+                        SendMessageW(e, EM_SETSEL, pos, pos as isize);
+                        SendMessageW(e, EM_SETMODIFY, 1, 0);
+                    }
+                    SUPPRESS.with(|f| f.set(false));
+                    let d = self.doc_mut();
+                    d.session_id = t.id;
+                    d.path = t.path.clone();
+                    d.encoding = t.encoding;
+                    d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
+                    d.shadow = utf16;
+                    d.hist.reset();
+                    d.rev = 1;
+                    d.saved_session_rev = 1;
+                    if self.next_session_id <= t.id {
+                        self.next_session_id = t.id.wrapping_add(1);
+                    }
+                    restored += 1;
+                    continue;
+                }
+            }
+            if let Some(ref p) = t.path {
+                if std::path::Path::new(p).exists() {
+                    self.open_path(p, None);
+                    self.doc_mut().session_id = t.id;
+                    if self.next_session_id <= t.id {
+                        self.next_session_id = t.id.wrapping_add(1);
+                    }
+                    restored += 1;
+                }
+            }
+        }
+        if restored > 0 {
+            let target = snap.active_tab.min(self.docs.len().saturating_sub(1));
+            self.switch_to(target);
+            self.update_title();
+            self.invalidate_chrome();
+            self.update_status();
+        }
+    }
+
     fn new_tab(&mut self) {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
+        let session_id = self.alloc_session_id();
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0 });
         self.switch_to(self.docs.len() - 1);
+        self.schedule_autosave();
     }
 
     fn switch_to(&mut self, i: usize) {
@@ -1741,10 +1882,16 @@ impl App {
         }
         if self.docs.len() == 1 {
             // Closing the last tab closes the window, as in Windows 11.
+            if let Some(dir) = session::default_session_dir() {
+                session::clear_session(&dir);
+            }
             self.quit();
             return true;
         }
         let d = self.docs.remove(i);
+        if let Some(dir) = session::default_session_dir() {
+            session::cleanup_buffer(&dir, &session::buffer_filename(d.session_id));
+        }
         unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
@@ -1765,6 +1912,7 @@ impl App {
         }
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.switch_to(next);
+        self.schedule_autosave();
         true
     }
 
@@ -2383,6 +2531,7 @@ impl App {
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
+            ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -2556,6 +2705,18 @@ impl App {
                 IDM_AUTO_UPDATES => self.settings.check_updates = !self.settings.check_updates,
                 IDM_AUTO_FORMAT_JSON => self.settings.format_json = !self.settings.format_json,
                 IDM_OPEN_IN_EXISTING => self.settings.open_in_existing_window = !self.settings.open_in_existing_window,
+                IDM_AUTOSAVE => {
+                    self.settings.autosave = !self.settings.autosave;
+                    if self.settings.autosave {
+                        self.session_dirty = true;
+                        self.flush_session();
+                    } else {
+                        KillTimer(self.hwnd, AUTOSAVE_TIMER);
+                        if let Some(dir) = session::default_session_dir() {
+                            session::clear_session(&dir);
+                        }
+                    }
+                }
                 IDM_IMPORT_PINS => {
                     self.set_message("Importing Notepad's pinned files…");
                     jumplist::run_async(self.hwnd, jumplist::IMPORT, vec!["/ImportNotepadPins".into()]);
@@ -3114,6 +3275,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             EndPaint(hwnd, &ps);
             0
         }
+        WM_TIMER if wparam == AUTOSAVE_TIMER => {
+            KillTimer(hwnd, AUTOSAVE_TIMER);
+            if a.settings.autosave && a.session_dirty {
+                a.flush_session();
+            }
+            0
+        }
         WM_TIMER if wparam == TAIL_TIMER => {
             a.poll_tail();
             0
@@ -3175,6 +3343,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if !SUPPRESS.with(|f| f.get()) {
                             a.capture(Route::Record);
                         }
+                        a.schedule_autosave();
                         a.update_title();
                         a.update_status();
                         a.update_brackets();
@@ -3338,7 +3507,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CLOSE => {
-            if a.confirm_close_all() {
+            if a.settings.autosave {
+                KillTimer(hwnd, AUTOSAVE_TIMER);
+                a.flush_session();
+                a.quit();
+            } else if a.confirm_close_all() {
                 a.quit();
             }
             0
