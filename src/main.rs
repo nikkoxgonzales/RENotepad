@@ -18,6 +18,7 @@ mod frontmatter;
 mod gate;
 mod gutter;
 mod highlight;
+mod i18n;
 mod image_view;
 mod json;
 mod jumplist;

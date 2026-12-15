@@ -69,6 +69,8 @@ pub struct Settings {
     pub folder_root_kind: RootKind,
     /// The folder pane lists hidden and system items too.
     pub show_hidden: bool,
+    /// UI language preference (Auto / English / Simplified Chinese).
+    pub language: crate::i18n::LangPref,
 }
 
 impl Default for Settings {
@@ -99,6 +101,7 @@ impl Default for Settings {
             folder_root: None,
             folder_root_kind: RootKind::Automatic,
             show_hidden: false,
+            language: crate::i18n::LangPref::Auto,
         }
     }
 }
@@ -224,6 +227,7 @@ impl Settings {
         s.folder_root = k.string("FolderRoot").filter(|r| !r.is_empty());
         s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
+        s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
         s
     }
 
@@ -261,6 +265,7 @@ impl Settings {
         k.set_string("FolderRoot", self.folder_root.as_deref().unwrap_or(""));
         k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
+        k.set_dword("iLanguage", self.language.to_dword());
     }
 }
 

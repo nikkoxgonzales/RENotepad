@@ -188,15 +188,16 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: &[(&str, i32)]
 
 /// Returns the 1-based line the user asked for.
 pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
+    let tr = crate::i18n::tr();
     let check = |s: &str| match s.trim().parse::<u32>() {
         Ok(n) if n >= 1 && n <= max => Ok(()),
-        _ => Err("The line number is beyond the total number of lines".to_string()),
+        _ => Err(tr.dlg_goto_err.to_string()),
     };
     let current = current.to_string();
     let spec = Spec {
-        title: "Go to line",
-        text: "Line number",
-        buttons: &[("Go to", IDOK), ("Cancel", IDCANCEL)],
+        title: tr.dlg_goto_title,
+        text: tr.dlg_goto_label,
+        buttons: &[(tr.dlg_goto_ok, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
         link: None,
@@ -207,12 +208,13 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
 
 /// Prompt for a new file or folder name before creating anything on disk.
 pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&str) -> Result<(), String>) -> Option<String> {
-    let title = if folder { "New folder" } else { "New file" };
+    let tr = crate::i18n::tr();
+    let title = if folder { tr.dlg_new_folder } else { tr.dlg_new_file };
     let text = format!("Name (in {dir_label})");
     let spec = Spec {
         title,
         text: &text,
-        buttons: &[("Create", IDOK), ("Cancel", IDCANCEL)],
+        buttons: &[(tr.dlg_create, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: false, check }),
         link: None,

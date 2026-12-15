@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -92,6 +92,9 @@ const IDM_LINE_NUMBERS: u16 = 62;
 const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
+const IDM_LANG_AUTO: u16 = 77;
+const IDM_LANG_EN: u16 = 78;
+const IDM_LANG_ZH_CN: u16 = 79;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -370,6 +373,7 @@ pub fn try_app() -> Option<&'static mut App> {
 pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
     unsafe {
         let settings = Settings::load();
+        i18n::set_language(settings.language);
         theme::set_app_dark(settings.dark);
         let hinst = dialogs::hinstance();
         let class = wide(APP_NAME);
@@ -576,79 +580,86 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         };
 
+        let tr = i18n::tr();
         let file = CreatePopupMenu();
-        add(file, IDM_NEW, "&New tab\tCtrl+N");
-        add(file, IDM_NEW_WINDOW, "New &window\tCtrl+Shift+N");
-        add(file, IDM_OPEN, "&Open...\tCtrl+O");
-        add(file, IDM_OPEN_FOLDER, "Op&en folder...");
-        add(file, IDM_QUICK_OPEN, "&Quick open...\tCtrl+Shift+P");
+        add(file, IDM_NEW, tr.file_new_tab);
+        add(file, IDM_NEW_WINDOW, tr.file_new_window);
+        add(file, IDM_OPEN, tr.file_open);
+        add(file, IDM_OPEN_FOLDER, tr.file_open_folder);
+        add(file, IDM_QUICK_OPEN, tr.file_quick_open);
         let recent = CreatePopupMenu();
-        let w = wide("Recent &files");
+        let w = wide(tr.file_recent);
         AppendMenuW(file, MF_POPUP, recent as usize, w.as_ptr());
-        add(file, IDM_SAVE, "&Save\tCtrl+S");
-        add(file, IDM_SAVE_AS, "Save &as...\tCtrl+Shift+S");
-        add(file, IDM_SAVE_ALL, "Save a&ll");
+        add(file, IDM_SAVE, tr.file_save);
+        add(file, IDM_SAVE_AS, tr.file_save_as);
+        add(file, IDM_SAVE_ALL, tr.file_save_all);
         sep(file);
-        add(file, IDM_PIN, "Pin to &jump list");
+        add(file, IDM_PIN, tr.file_pin);
         sep(file);
-        add(file, IDM_PAGE_SETUP, "Page set&up...");
-        add(file, IDM_PRINT, "&Print...\tCtrl+P");
+        add(file, IDM_PAGE_SETUP, tr.file_page_setup);
+        add(file, IDM_PRINT, tr.file_print);
         sep(file);
-        add(file, IDM_CLOSE_TAB, "&Close tab\tCtrl+W");
-        add(file, IDM_CLOSE_WINDOW, "Close win&dow\tCtrl+Shift+W");
-        add(file, IDM_EXIT, "E&xit");
+        add(file, IDM_CLOSE_TAB, tr.file_close_tab);
+        add(file, IDM_CLOSE_WINDOW, tr.file_close_window);
+        add(file, IDM_EXIT, tr.file_exit);
 
         let edit = CreatePopupMenu();
-        add(edit, IDM_UNDO, "&Undo\tCtrl+Z");
-        add(edit, IDM_REDO, "&Redo\tCtrl+Y");
+        add(edit, IDM_UNDO, tr.edit_undo);
+        add(edit, IDM_REDO, tr.edit_redo);
         sep(edit);
-        add(edit, IDM_CUT, "Cu&t\tCtrl+X");
-        add(edit, IDM_COPY, "&Copy\tCtrl+C");
-        add(edit, IDM_PASTE, "&Paste\tCtrl+V");
-        add(edit, IDM_DELETE, "De&lete\tDel");
+        add(edit, IDM_CUT, tr.edit_cut);
+        add(edit, IDM_COPY, tr.edit_copy);
+        add(edit, IDM_PASTE, tr.edit_paste);
+        add(edit, IDM_DELETE, tr.edit_delete);
         sep(edit);
-        add(edit, IDM_FIND, "&Find...\tCtrl+F");
-        add(edit, IDM_FIND_NEXT, "Find &next\tF3");
-        add(edit, IDM_FIND_PREV, "Find pre&vious\tShift+F3");
-        add(edit, IDM_REPLACE, "&Replace...\tCtrl+H");
-        add(edit, IDM_GOTO, "&Go to...\tCtrl+G");
+        add(edit, IDM_FIND, tr.edit_find);
+        add(edit, IDM_FIND_NEXT, tr.edit_find_next);
+        add(edit, IDM_FIND_PREV, tr.edit_find_prev);
+        add(edit, IDM_REPLACE, tr.edit_replace);
+        add(edit, IDM_GOTO, tr.edit_goto);
         sep(edit);
-        add(edit, IDM_SELECT_ALL, "Select &all\tCtrl+A");
-        add(edit, IDM_TIME_DATE, "Time/&date\tF5");
-        add(edit, IDM_DUPLICATE, "Duplicate l&ine\tCtrl+D");
-        add(edit, IDM_FORMAT_JSON, "Format &JSON\tShift+Alt+F");
+        add(edit, IDM_SELECT_ALL, tr.edit_select_all);
+        add(edit, IDM_TIME_DATE, tr.edit_time_date);
+        add(edit, IDM_DUPLICATE, tr.edit_duplicate);
+        add(edit, IDM_FORMAT_JSON, tr.edit_format_json);
         sep(edit);
-        add(edit, IDM_FONT, "F&ont...");
+        add(edit, IDM_FONT, tr.edit_font);
 
         let view = CreatePopupMenu();
         let zoom = CreatePopupMenu();
-        add(zoom, IDM_ZOOM_IN, "Zoom &in\tCtrl+Plus");
-        add(zoom, IDM_ZOOM_OUT, "Zoom &out\tCtrl+Minus");
-        add(zoom, IDM_ZOOM_RESET, "&Restore default zoom\tCtrl+0");
-        let w = wide("&Zoom");
+        add(zoom, IDM_ZOOM_IN, tr.view_zoom_in);
+        add(zoom, IDM_ZOOM_OUT, tr.view_zoom_out);
+        add(zoom, IDM_ZOOM_RESET, tr.view_zoom_reset);
+        let w = wide(tr.view_zoom);
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
-        add(view, IDM_STATUS_BAR, "&Status bar");
-        add(view, IDM_WRAP, "&Word wrap");
-        add(view, IDM_SYNTAX, "Syntax &colors");
-        add(view, IDM_FOLLOW_TAIL, "Follow &tail");
-        add(view, IDM_LINE_NUMBERS, "&Line numbers");
+        add(view, IDM_STATUS_BAR, tr.view_status_bar);
+        add(view, IDM_WRAP, tr.view_word_wrap);
+        add(view, IDM_SYNTAX, tr.view_syntax);
+        add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
+        add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         sep(view);
-        add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+B");
-        add(view, IDM_REVEAL_FILE, "Reveal active &file in pane");
-        add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
+        add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
+        add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
+        add(view, IDM_PREVIEW, tr.view_markdown_preview);
 
         let settings = CreatePopupMenu();
-        add(settings, IDM_DARK, "&Dark mode");
+        add(settings, IDM_DARK, tr.settings_dark_mode);
+        let lang_menu = CreatePopupMenu();
+        add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
+        add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
+        add(lang_menu, IDM_LANG_ZH_CN, tr.settings_lang_zh_cn);
+        let lw = wide(tr.settings_language);
+        AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         sep(settings);
-        add(settings, IDM_CHECK_UPDATES, "Check for &updates");
-        add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
+        add(settings, IDM_CHECK_UPDATES, tr.settings_check_updates);
+        add(settings, IDM_AUTO_UPDATES, tr.settings_auto_updates);
         sep(settings);
-        add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
+        add(settings, IDM_AUTO_FORMAT_JSON, tr.settings_format_json);
         sep(settings);
-        add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
-        add(settings, IDM_FILE_ASSOC, "File &associations...");
+        add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
+        add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
         sep(settings);
-        add(settings, IDM_ABOUT, &format!("&About {APP_NAME}"));
+        add(settings, IDM_ABOUT, &format!("{} {APP_NAME}", tr.settings_about_prefix));
         ([file, edit, view, settings], recent)
     }
 }
@@ -1248,7 +1259,7 @@ impl App {
     fn tab_title(&self, i: usize) -> String {
         match &self.docs[i].path {
             Some(p) => std::path::Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned()),
-            None => "Untitled".into(),
+            None => i18n::tr().untitled.into(),
         }
     }
 
@@ -1324,15 +1335,16 @@ impl App {
         }
         let (ln, col) = self.caret();
         let (sel, total) = self.char_counts();
-        let noun = if total == 1 { "character" } else { "characters" };
-        let chars = if sel > 0 { format!("{} of {} {noun}", group(sel), group(total)) } else { format!("{} {noun}", group(total)) };
+        let tr = i18n::tr();
+        let noun = if total == 1 { tr.status_char_singular } else { tr.status_char_plural };
+        let chars = if sel > 0 { format!("{} {} {} {noun}", group(sel), tr.status_of, group(total)) } else { format!("{} {noun}", group(total)) };
         let eol = match unsafe { SendMessageW(self.edit(), EM_GETENDOFLINE, 0, 0) } {
             2 => "Macintosh (CR)",
             3 => "Unix (LF)",
             _ => "Windows (CRLF)",
         };
         if !self.gate().is_null() {
-            self.status.set(status::POS, "Large file");
+            self.status.set(status::POS, tr.status_large_file);
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
@@ -1363,11 +1375,11 @@ impl App {
                     _ => "Markdown preview".into(),
                 }
             } else if self.doc().image_hex_readonly {
-                format!("Ln {ln}, Col {col} (Hex, read-only)")
+                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_hex_ro)
             } else if self.doc().binary_readonly {
-                format!("Ln {ln}, Col {col} (Binary, read-only)")
+                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_binary_ro)
             } else {
-                format!("Ln {ln}, Col {col}")
+                format!("{} {ln}, {} {col}", tr.status_ln, tr.status_col)
             };
             self.status.set(status::POS, &pos);
             self.status.set(status::CHARS, &chars);
@@ -2337,6 +2349,9 @@ impl App {
             ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
+            ck(IDM_LANG_AUTO, self.settings.language == i18n::LangPref::Auto);
+            ck(IDM_LANG_EN, self.settings.language == i18n::LangPref::En);
+            ck(IDM_LANG_ZH_CN, self.settings.language == i18n::LangPref::ZhCn);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_FOLDER_PANE, self.pane_on());
@@ -2504,6 +2519,25 @@ impl App {
                     self.update_status();
                 }
                 IDM_DARK => self.toggle_dark(),
+                IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
+                    let pref = match id {
+                        IDM_LANG_EN => i18n::LangPref::En,
+                        IDM_LANG_ZH_CN => i18n::LangPref::ZhCn,
+                        _ => i18n::LangPref::Auto,
+                    };
+                    self.settings.language = pref;
+                    i18n::set_language(pref);
+                    for m in self.menus {
+                        DestroyMenu(m);
+                    }
+                    let (menus, recent_menu) = build_menus();
+                    self.menus = menus;
+                    self.recent_menu = recent_menu;
+                    self.chrome.set_dpi(self.dpi);
+                    self.update_title();
+                    self.update_status();
+                    self.invalidate_chrome();
+                }
                 IDM_ABOUT => dialogs::about(self.hwnd),
                 IDM_CHECK_UPDATES | status::MESSAGE_CLICKED => {
                     self.set_message("Checking for updates…");

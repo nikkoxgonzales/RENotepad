@@ -12,7 +12,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, LoadI
 /// File, Edit, View, then the settings gear at the far right.
 pub const MENU_COUNT: usize = 4;
 pub const SETTINGS_MENU: usize = 3;
-const MENU_LABELS: [&str; 3] = ["&File", "&Edit", "&View"];
+fn menu_labels() -> [&'static str; 3] {
+    let s = crate::i18n::tr();
+    [s.menu_file, s.menu_edit, s.menu_view]
+}
 
 // Geometry at 96 DPI, measured from Windows 11 Notepad.
 const STRIP_H: i32 = 42;
@@ -219,7 +222,7 @@ impl Chrome {
 
             let hdc = GetDC(std::ptr::null_mut());
             let old = SelectObject(hdc, self.menu_font);
-            for (w, label) in self.menu_w.iter_mut().zip(MENU_LABELS) {
+            for (w, label) in self.menu_w.iter_mut().zip(menu_labels()) {
                 let t = wide(label);
                 let mut r = rect(0, 0, 0, 0);
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
@@ -406,7 +409,7 @@ impl Chrome {
                     }
                 } else {
                     let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | if self.show_accel { 0 } else { DT_HIDEPREFIX };
-                    text(mem, self.menu_font, MENU_LABELS[i], r, p.text, flags);
+                    text(mem, self.menu_font, menu_labels()[i], r, p.text, flags);
                 }
             }
 
