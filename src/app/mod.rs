@@ -488,9 +488,6 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
-        if a.settings.backdrop != settings::Backdrop::None {
-            theme::apply_backdrop(hwnd, a.settings.backdrop);
-        }
         if a.settings.opacity < settings::OPACITY_MAX {
             theme::apply_opacity(hwnd, a.settings.opacity);
         }
@@ -505,6 +502,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         DragAcceptFiles(hwnd, 1);
         a.status = Status::create(hwnd, a.dpi);
+        if a.settings.backdrop != settings::Backdrop::None {
+            a.apply_backdrop();
+        }
         a.gutter = Gutter::create(hwnd);
         a.explorer = Explorer::create(hwnd, TREE_ID, a.dpi, a.settings.show_hidden);
         if a.settings.folder_pane {
@@ -1492,6 +1492,17 @@ impl App {
         let l = self.chrome_layout();
         let maximized = unsafe { IsZoomed(self.hwnd) } != 0;
         self.chrome.paint(hdc, &l, self.client_width(), &tabs, self.cur, self.window_active, maximized);
+    }
+
+    fn apply_backdrop(&self) {
+        let top = self.chrome.top_height();
+        let bottom = if self.settings.status_bar { self.status.height() } else { 0 };
+        theme::apply_backdrop(self.hwnd, self.settings.backdrop, top, bottom);
+        unsafe {
+            if !self.status.hwnd.is_null() {
+                InvalidateRect(self.status.hwnd, std::ptr::null(), 0);
+            }
+        }
     }
 
     fn doc_modified(&self, i: usize) -> bool {
@@ -2568,7 +2579,7 @@ impl App {
         }
         theme::apply_window(self.hwnd);
         if self.settings.backdrop != settings::Backdrop::None {
-            theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+            self.apply_backdrop();
         }
         self.explorer.apply_theme();
         for (i, d) in self.docs.iter().enumerate() {
@@ -2986,22 +2997,25 @@ impl App {
                 IDM_STATUS_BAR => {
                     self.settings.status_bar = !self.settings.status_bar;
                     self.layout();
+                    if self.settings.backdrop != settings::Backdrop::None {
+                        self.apply_backdrop();
+                    }
                     self.update_status();
                 }
                 IDM_DARK => self.toggle_dark(),
                 IDM_BACKDROP_NONE => {
                     self.settings.backdrop = settings::Backdrop::None;
-                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.apply_backdrop();
                     self.invalidate_chrome();
                 }
                 IDM_BACKDROP_MICA => {
                     self.settings.backdrop = settings::Backdrop::Mica;
-                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.apply_backdrop();
                     self.invalidate_chrome();
                 }
                 IDM_BACKDROP_ACRYLIC => {
                     self.settings.backdrop = settings::Backdrop::Acrylic;
-                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.apply_backdrop();
                     self.invalidate_chrome();
                 }
                 IDM_OPACITY_100 | IDM_OPACITY_95 | IDM_OPACITY_90 | IDM_OPACITY_85 | IDM_OPACITY_80 | IDM_OPACITY_70 => {
@@ -3913,6 +3927,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.sync_update_menu_dot();
             }
             a.layout();
+            if a.settings.backdrop != settings::Backdrop::None {
+                a.apply_backdrop();
+            }
             a.invalidate_chrome();
             0
         }

@@ -137,6 +137,32 @@ impl Status {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rc);
             let p = theme::palette();
+            if theme::has_backdrop() {
+                if let Some(mut glass) = theme::GlassSurface::new(hdc, rc.right, rc.bottom) {
+                    let bg_alpha = if theme::backdrop() == crate::settings::Backdrop::Acrylic { 185 } else { 210 };
+                    glass.fill_alpha(&rc, p.surface, bg_alpha);
+                    glass.fill_alpha(&RECT { bottom: rc.top + 1, ..rc }, p.line, 150);
+                    let old = SelectObject(hdc, self.font);
+                    let parts = self.parts(hdc, rc.right);
+                    SelectObject(hdc, old);
+                    let mid = (rc.top + 1 + rc.bottom) / 2;
+                    for (i, (l, r)) in parts.iter().enumerate() {
+                        if i != POS && r > l {
+                            let sep = RECT { left: *l, top: mid - self.s(9), right: *l + 1, bottom: mid + self.s(9) };
+                            glass.fill_alpha(&sep, p.separator, 90);
+                        }
+                        let t = &self.texts[i];
+                        if t.is_empty() || r <= l {
+                            continue;
+                        }
+                        let tr = RECT { left: l + self.s(PAD), top: rc.top + 1, right: r - self.s(4), bottom: rc.bottom };
+                        glass.draw_text(self.font, t, &tr, p.text_secondary, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    }
+                    glass.blit_to(hdc, 0, 0);
+                    EndPaint(self.hwnd, &ps);
+                    return;
+                }
+            }
             theme::fill(hdc, &rc, p.surface);
             theme::fill(hdc, &RECT { bottom: rc.top + 1, ..rc }, p.line);
             let old = SelectObject(hdc, self.font);

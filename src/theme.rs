@@ -4,19 +4,22 @@
 //! for popup menus and scrollbars, and WM_CTLCOLOR* for the edit and dialogs.
 
 use crate::{muldiv, wide};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateDIBSection, CreateFontIndirectW, CreateSolidBrush, EnumFontFamiliesExW, FillRect, GetDC, GetStockObject, ReleaseDC,
-    SetBkColor, SetDCBrushColor, SetPixelV, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    DC_BRUSH, DEFAULT_CHARSET, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC, HFONT, LOGFONTW, TEXTMETRICW,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreateSolidBrush, DeleteDC, DeleteObject,
+    DrawTextW, EnumFontFamiliesExW, FillRect, GdiFlush, GetDC, GetStockObject, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
+    SetDCBrushColor, SetPixelV, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, DC_BRUSH,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
-use windows_sys::Win32::UI::Controls::SetWindowTheme;
+use windows_sys::Win32::UI::Controls::{
+    CloseThemeData, DrawThemeTextEx, OpenThemeData, SetWindowTheme, DTTOPTS, DTT_COMPOSITED, DTT_TEXTCOLOR, MARGINS,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
-    LWA_ALPHA, WS_EX_LAYERED,
+    DrawIconEx, EnumChildWindows, GetClassNameW, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW,
+    DI_NORMAL, GWL_EXSTYLE, GWL_STYLE, HICON, LWA_ALPHA, WS_EX_LAYERED,
 };
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -95,9 +98,19 @@ const LIGHT_PALETTE: Palette = Palette {
 };
 
 static DARK: AtomicBool = AtomicBool::new(true);
+static BACKDROP: AtomicU8 = AtomicU8::new(0);
 
 pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
+}
+
+pub fn backdrop() -> crate::settings::Backdrop {
+    crate::settings::Backdrop::from_dword(BACKDROP.load(Ordering::Relaxed) as i32)
+}
+
+/// True when a Windows 11 DWM backdrop (Mica or Acrylic) is currently active.
+pub fn has_backdrop() -> bool {
+    backdrop() != crate::settings::Backdrop::None
 }
 
 pub fn palette() -> &'static Palette {
@@ -380,19 +393,304 @@ pub fn apply_window(hwnd: HWND) {
     }
 }
 
-/// Apply Windows 11 system backdrop (None / Mica / Acrylic) via DWMWA_SYSTEMBACKDROP_TYPE.
-/// Gracefully no-ops on Windows 10 where attribute 38 is unsupported.
-pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop) -> bool {
+/// 32-bit premultiplied BGRA DIB surface for DWM glass painting (Mica / Acrylic).
+/// Pixels left at 0x00000000 let the DWM system backdrop show through; text and
+/// glyphs are drawn with DrawThemeTextEx(DTT_COMPOSITED) so alpha is preserved.
+pub struct GlassSurface {
+    mem: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    bits: *mut u32,
+    width: i32,
+    height: i32,
+    theme: isize,
+}
+
+#[inline]
+fn premul_bgra(color: COLORREF, alpha: u8) -> u32 {
+    let a = alpha as u32;
+    if a == 0 {
+        return 0;
+    }
+    let r = color & 0xFF;
+    let g = (color >> 8) & 0xFF;
+    let b = (color >> 16) & 0xFF;
+    let pr = (r * a + 127) / 255;
+    let pg = (g * a + 127) / 255;
+    let pb = (b * a + 127) / 255;
+    (a << 24) | (pr << 16) | (pg << 8) | pb
+}
+
+#[inline]
+fn blend_over(dst: u32, src: u32) -> u32 {
+    let sa = src >> 24;
+    if sa == 0 {
+        return dst;
+    }
+    if sa == 255 || dst == 0 {
+        return src;
+    }
+    let inv = 255 - sa;
+    let da = (dst >> 24) & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+    let oa = (sa + (da * inv + 127) / 255).min(255);
+    let or = (sr + (dr * inv + 127) / 255).min(255);
+    let og = (sg + (dg * inv + 127) / 255).min(255);
+    let ob = (sb + (db * inv + 127) / 255).min(255);
+    (oa << 24) | (or << 16) | (og << 8) | ob
+}
+
+impl GlassSurface {
+    pub fn new(hdc: HDC, width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        unsafe {
+            let mem = CreateCompatibleDC(hdc);
+            if mem.is_null() {
+                return None;
+            }
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(mem);
+                return None;
+            }
+            let old_bmp = SelectObject(mem, bmp);
+            std::ptr::write_bytes(bits as *mut u32, 0, (width as usize) * (height as usize));
+            SetBkMode(mem, TRANSPARENT as i32);
+            let cls = wide("Window");
+            let theme = OpenThemeData(std::ptr::null_mut(), cls.as_ptr());
+            Some(Self { mem, bmp, old_bmp, bits: bits as *mut u32, width, height, theme })
+        }
+    }
+
+    #[inline]
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width as usize) * (self.height as usize)) }
+    }
+
+    #[cfg(test)]
+    pub fn pixels(&self) -> &[u32] {
+        unsafe { std::slice::from_raw_parts(self.bits, (self.width as usize) * (self.height as usize)) }
+    }
+
+    pub fn fill_alpha(&mut self, rc: &RECT, color: COLORREF, alpha: u8) {
+        if alpha == 0 {
+            return;
+        }
+        let x0 = rc.left.max(0).min(self.width);
+        let x1 = rc.right.max(0).min(self.width);
+        let y0 = rc.top.max(0).min(self.height);
+        let y1 = rc.bottom.max(0).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let src = premul_bgra(color, alpha);
+        let w = self.width as usize;
+        let px = self.pixels_mut();
+        for y in y0..y1 {
+            let row = (y as usize) * w;
+            for x in x0..x1 {
+                let idx = row + x as usize;
+                px[idx] = blend_over(px[idx], src);
+            }
+        }
+    }
+
+    pub fn round_rect_alpha(&mut self, rc: RECT, radius: i32, top_only: bool, color: COLORREF, alpha: u8) {
+        if alpha == 0 {
+            return;
+        }
+        let r = radius.min((rc.right - rc.left) / 2).min((rc.bottom - rc.top) / 2).max(0);
+        if r == 0 {
+            self.fill_alpha(&rc, color, alpha);
+            return;
+        }
+        let x0 = rc.left.max(0).min(self.width);
+        let x1 = rc.right.max(0).min(self.width);
+        let y0 = rc.top.max(0).min(self.height);
+        let y1 = rc.bottom.max(0).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let w = self.width as usize;
+        let px = self.pixels_mut();
+        let rf = r as f32;
+        let r2 = rf * rf;
+        let full = premul_bgra(color, alpha);
+        for y in y0..y1 {
+            let in_top = y < rc.top + r;
+            let in_bot = !top_only && y >= rc.bottom - r;
+            let row = (y as usize) * w;
+            for x in x0..x1 {
+                let in_left = x < rc.left + r;
+                let in_right = x >= rc.right - r;
+                let corner = if (in_top || in_bot) && (in_left || in_right) {
+                    let cx = if in_left { rc.left + r } else { rc.right - r } as f32;
+                    let cy = if in_top { rc.top + r } else { rc.bottom - r } as f32;
+                    Some((cx, cy))
+                } else {
+                    None
+                };
+                let idx = row + x as usize;
+                if let Some((cx, cy)) = corner {
+                    let mut n = 0u32;
+                    for sy in 0..4 {
+                        for sx in 0..4 {
+                            let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - cx;
+                            let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - cy;
+                            if dx * dx + dy * dy <= r2 {
+                                n += 1;
+                            }
+                        }
+                    }
+                    if n > 0 {
+                        let a = ((alpha as u32 * n + 8) / 16).min(255) as u8;
+                        px[idx] = blend_over(px[idx], premul_bgra(color, a));
+                    }
+                } else {
+                    px[idx] = blend_over(px[idx], full);
+                }
+            }
+        }
+    }
+
+    pub fn circle_alpha(&mut self, cx: f32, cy: f32, r: f32, color: COLORREF, alpha: u8) {
+        if alpha == 0 || r <= 0.0 {
+            return;
+        }
+        let x0 = ((cx - r).floor() as i32).max(0).min(self.width);
+        let x1 = ((cx + r).ceil() as i32).max(0).min(self.width);
+        let y0 = ((cy - r).floor() as i32).max(0).min(self.height);
+        let y1 = ((cy + r).ceil() as i32).max(0).min(self.height);
+        let w = self.width as usize;
+        let r2 = r * r;
+        let px = self.pixels_mut();
+        for y in y0..y1 {
+            let row = (y as usize) * w;
+            for x in x0..x1 {
+                let mut n = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - cx;
+                        let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - cy;
+                        if dx * dx + dy * dy <= r2 {
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    let a = ((alpha as u32 * n + 8) / 16).min(255) as u8;
+                    let idx = row + x as usize;
+                    px[idx] = blend_over(px[idx], premul_bgra(color, a));
+                }
+            }
+        }
+    }
+
+    pub fn draw_text(&mut self, font: HFONT, text: &[u16], rc: &RECT, color: COLORREF, flags: u32) {
+        if text.is_empty() {
+            return;
+        }
+        unsafe {
+            let old = SelectObject(self.mem, font);
+            let mut r = *rc;
+            if self.theme != 0 {
+                let mut opts: DTTOPTS = std::mem::zeroed();
+                opts.dwSize = std::mem::size_of::<DTTOPTS>() as u32;
+                opts.dwFlags = DTT_COMPOSITED | DTT_TEXTCOLOR;
+                opts.crText = color;
+                DrawThemeTextEx(self.theme, self.mem, 0, 0, text.as_ptr(), text.len() as i32, flags, &mut r, &opts);
+            } else {
+                SetTextColor(self.mem, color);
+                DrawTextW(self.mem, text.as_ptr(), text.len() as i32, &mut r, flags);
+            }
+            SelectObject(self.mem, old);
+            GdiFlush();
+        }
+    }
+
+    pub fn draw_icon(&mut self, x: i32, y: i32, icon: HICON, size: i32) {
+        unsafe {
+            DrawIconEx(self.mem, x, y, icon, size, size, 0, std::ptr::null_mut(), DI_NORMAL);
+            GdiFlush();
+        }
+    }
+
+    pub fn blit_to(&self, hdc: HDC, dst_x: i32, dst_y: i32) {
+        unsafe {
+            BitBlt(hdc, dst_x, dst_y, self.width, self.height, self.mem, 0, 0, SRCCOPY);
+        }
+    }
+}
+
+impl Drop for GlassSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if self.theme != 0 {
+                CloseThemeData(self.theme);
+            }
+            SelectObject(self.mem, self.old_bmp);
+            DeleteObject(self.bmp);
+            DeleteDC(self.mem);
+        }
+    }
+}
+
+/// Apply Windows 11 system backdrop (None / Mica / Acrylic) via DWMWA_SYSTEMBACKDROP_TYPE
+/// and DwmExtendFrameIntoClientArea across the top chrome and bottom status bar margins.
+/// Resets frame margins cleanly when Backdrop::None is selected, and gracefully falls back
+/// on Windows 10 where attribute 38 is unsupported.
+pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop, top: i32, bottom: i32) -> bool {
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMSBT_NONE: i32 = 1;
     const DWMSBT_MAINWINDOW: i32 = 2;
     const DWMSBT_TRANSIENTWINDOW: i32 = 3;
-    let val = match backdrop {
-        crate::settings::Backdrop::None => DWMSBT_NONE,
-        crate::settings::Backdrop::Mica => DWMSBT_MAINWINDOW,
-        crate::settings::Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+    let (val, margins) = match backdrop {
+        crate::settings::Backdrop::None => (
+            DWMSBT_NONE,
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 },
+        ),
+        crate::settings::Backdrop::Mica => (
+            DWMSBT_MAINWINDOW,
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: top, cyBottomHeight: bottom },
+        ),
+        crate::settings::Backdrop::Acrylic => (
+            DWMSBT_TRANSIENTWINDOW,
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: top, cyBottomHeight: bottom },
+        ),
     };
-    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&val as *const i32).cast(), 4) == 0 }
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&val as *const i32).cast(), 4) == 0;
+        if ok {
+            BACKDROP.store(backdrop as u8, Ordering::Relaxed);
+        } else if backdrop != crate::settings::Backdrop::None {
+            // Unsupported OS (e.g. Windows 10): reset margins so classic opaque rendering stays intact.
+            let zero = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &zero);
+            BACKDROP.store(0, Ordering::Relaxed);
+        } else {
+            BACKDROP.store(0, Ordering::Relaxed);
+        }
+        ok
+    }
 }
 
 /// Apply window opacity (70..=100%). At 100%, removes WS_EX_LAYERED so
@@ -518,6 +816,28 @@ mod tests {
             let center = pixels[8 * 16 + 8];
             assert_eq!(center, 0xFF60CDFF);
             DeleteObject(hbmp);
+        }
+    }
+
+    #[test]
+    fn glass_surface_blends_alpha_and_renders_crisp_text() {
+        unsafe {
+            let hdc = GetDC(std::ptr::null_mut());
+            let mut glass = GlassSurface::new(hdc, 120, 40).expect("glass surface");
+            // Starts completely transparent so DWM backdrop shows through.
+            assert!(glass.pixels().iter().all(|&p| p == 0));
+            // Translucent fill preserves exact alpha and premultiplied RGB.
+            glass.fill_alpha(&RECT { left: 0, top: 20, right: 120, bottom: 40 }, rgb(31, 31, 31), 210);
+            assert_eq!(glass.pixels()[0] >> 24, 0);
+            assert_eq!(glass.pixels()[25 * 120 + 10] >> 24, 210);
+            // DrawThemeTextEx on transparent strip produces non-zero alpha text pixels (never zeroed by GDI).
+            let f = font("Segoe UI", 12, 96);
+            let sample: Vec<u16> = "File".encode_utf16().collect();
+            glass.draw_text(f, &sample, &RECT { left: 4, top: 0, right: 80, bottom: 20 }, DARK_PALETTE.text, 0x24);
+            let top_strip = &glass.pixels()[..20 * 120];
+            assert!(top_strip.iter().any(|&p| (p >> 24) > 128), "text drawn on glass must have non-zero alpha");
+            DeleteObject(f);
+            ReleaseDC(std::ptr::null_mut(), hdc);
         }
     }
 }
