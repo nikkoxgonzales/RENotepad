@@ -2,6 +2,13 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.16.0:
+  - **Basic PDF editing (Firefox-style annotations, backed by `lopdf`)**:
+    - Added a native PDF toolbar with **Hand**, **Text** (inline text box), **Draw** (freehand ink), **Highlight** (multiply-blended translucent marker), **Erase**, 4 color swatches, **Undo** (`Ctrl+Z`), **Save** (`Ctrl+S` / `Ctrl+Shift+S`), and **Print** (`Ctrl+P`).
+    - Saves annotations back into the PDF file as an isolated `q ... Q` content stream via `lopdf` without altering original page streams, with modified-tab indicators and close prompts.
+  - **Universal Printing (built-in Windows Print dialog)**:
+    - `File > Print` (`Ctrl+P`) now prints **PDFs** (with page range selection and live unsaved annotations), **pictures** (PNG/JPEG/BMP/GIF/WebP/TIFF/ICO/SVG composited on white paper and scaled proportionally), and **text**.
+  - **Roadmap**: Added macOS and Linux (coming soon) to `README.md`.
 - 2026-12-15 — 0.15.4:
   - **Smart PowerShell & CMD installer/updater (`install.ps1`, `install.cmd`)**:
     - One-line install and in-place update commands added to the top of `README.md` for PowerShell (`pwsh` / Windows PowerShell) and Command Prompt (`cmd`).

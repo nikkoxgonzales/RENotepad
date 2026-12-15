@@ -1012,6 +1012,44 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
+/// Prints the currently displayed image/SVG using the standard Windows Print dialog.
+pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<(), String> {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
+        let Some(st) = ptr.as_ref() else {
+            return Err("Image viewer is not ready.".into());
+        };
+        if st.bitmap.is_null() || st.img_w <= 0 || st.img_h <= 0 {
+            return Err(st.error.clone().unwrap_or_else(|| "There is no image to print.".into()));
+        }
+        let w = st.img_w;
+        let h = st.img_h;
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        let hdc = GetDC(std::ptr::null_mut());
+        let rows = GetDIBits(
+            hdc,
+            st.bitmap,
+            0,
+            h as u32,
+            pixels.as_mut_ptr() as *mut _,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        if rows == 0 {
+            return Err("Could not read image pixels for printing.".into());
+        }
+        crate::print::print_bgra_image(owner, title, w, h, &pixels, ask)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

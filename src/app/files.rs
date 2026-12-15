@@ -448,6 +448,12 @@ impl App {
     }
 
     pub(super) fn save(&mut self) -> bool {
+        if !self.pdf_view().is_null() {
+            return match self.doc().path.clone() {
+                Some(p) => self.save_pdf_to(&p),
+                None => self.save_as(),
+            };
+        }
         if self.doc().binary_readonly || self.doc().image_hex_readonly || !self.doc().gate.is_null() || !self.doc().image_view.is_null() {
             return false;
         }
@@ -457,7 +463,29 @@ impl App {
         }
     }
 
+    fn save_pdf_to(&mut self, path: &str) -> bool {
+        match pdf_view::save(self.pdf_view(), path) {
+            Ok(()) => {
+                self.doc_mut().path = Some(path.to_string());
+                self.doc_mut().disk_stamp = file_stamp(path);
+                self.invalidate_chrome();
+                self.update_status();
+                true
+            }
+            Err(e) => {
+                self.error(&e);
+                false
+            }
+        }
+    }
+
     pub(super) fn save_as(&mut self) -> bool {
+        if !self.pdf_view().is_null() {
+            return match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
+                Some(picked) => self.save_pdf_to(&picked.path),
+                None => false,
+            };
+        }
         match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
             Some(picked) => self.write(&picked.path, picked.encoding.unwrap_or(self.doc().encoding)),
             None => false,
@@ -502,8 +530,20 @@ impl App {
     }
 
     pub(super) fn print(&mut self, ask: bool) {
-        let content = get_edit_text(self.edit());
         let title = self.tab_title(self.cur);
+        if !self.pdf_view().is_null() {
+            if let Err(e) = pdf_view::print_document(self.pdf_view(), self.hwnd, &title, ask) {
+                self.error(&e);
+            }
+            return;
+        }
+        if !self.image_view().is_null() {
+            if let Err(e) = image_view::print_image(self.image_view(), self.hwnd, &title, ask) {
+                self.error(&e);
+            }
+            return;
+        }
+        let content = get_edit_text(self.edit());
         let s = &self.settings;
         let job = print::Job { text: &content, title: &title, face: &s.face, point_size: s.point_size, weight: s.weight, italic: s.italic, margins: s.margins };
         if let Err(e) = print::print(self.hwnd, &job, ask) {

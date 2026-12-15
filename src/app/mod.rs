@@ -1235,6 +1235,9 @@ impl App {
     }
 
     fn doc_modified(&self, i: usize) -> bool {
+        if !self.docs[i].pdf_view.is_null() {
+            return pdf_view::is_modified(self.docs[i].pdf_view);
+        }
         unsafe { SendMessageW(self.docs[i].edit, EM_GETMODIFY, 0, 0) != 0 }
     }
 
@@ -2403,7 +2406,15 @@ impl App {
                 }
                 IDM_NEXT_TAB => self.cycle_tab(true),
                 IDM_PREV_TAB => self.cycle_tab(false),
-                IDM_UNDO => self.undo(false),
+                IDM_UNDO => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::undo(self.pdf_view());
+                        self.invalidate_chrome();
+                        self.update_status();
+                    } else {
+                        self.undo(false);
+                    }
+                }
                 IDM_REDO => self.undo(true),
                 IDM_DUPLICATE => {
                     let (s, end) = self.sel();
@@ -3198,6 +3209,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         image_view::WM_IMAGE_STATUS | table_view::WM_TABLE_STATUS | pdf_view::WM_PDF_STATUS => {
             a.update_status();
+            a.invalidate_chrome();
+            0
+        }
+        pdf_view::WM_PDF_SAVE => {
+            a.save();
+            0
+        }
+        pdf_view::WM_PDF_PRINT => {
+            a.print(true);
             0
         }
         WM_DROPFILES => {

@@ -5,7 +5,7 @@
 # RE:Notepad
 
 **An improved, fast, native Win32 Notepad for Windows 10 and 11, built in Rust on Windows 10 Notepad's reverse-engineered foundation, wearing Windows 11's interface and expanded with modern developer and document tools.**
-Dark mode by default. Single standalone executable (~1.9 MB). No Copilot, no Bing, no sign-in, no telemetry.
+Dark mode by default. Single standalone executable (~2.5 MB). No Copilot, no Bing, no sign-in, no telemetry.
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
@@ -20,6 +20,8 @@ Dark mode by default. Single standalone executable (~1.9 MB). No Copilot, no Bin
 </div>
 
 ## Quick install
+
+Currently available for **Windows 10 / 11 (x64 & ARM64)**. **macOS** and **Linux** support are on the roadmap (coming soon).
 
 Installs RE:Notepad or updates an existing installation in place (no admin required, auto-detects x64/ARM64, verifies SHA-256 checksums, and skips if already up to date).
 
@@ -48,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/insta
 | Native viewers (PDF, CSV/Excel, DOCX, RTF, Image/SVG, ZIP) | | | ✓ |
 | Folder pane & Quick Open | | | ✓ (optional) |
 | Copilot, Bing search, sign-in, telemetry | | ✓ | None |
-| Footprint | Built-in | Store app | Single exe (~1.9 MB) |
+| Footprint | Built-in | Store app | Single exe (~2.5 MB) |
 
 RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface, syntax highlighting, a folder pane and Quick Open, Markdown preview, and built-in native viewers for everyday documents, tables, images, and archives.
 
@@ -56,7 +58,7 @@ RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file
 
 - **Native Windows 11 UI:** Custom-drawn Win32/GDI title bar with tabs, flat File / Edit / View menu bar, settings gear, status bar, 16 px editor margins, auto-hiding scrollbars, and Windows 11-style dialogs with system accent buttons. Dark mode is enabled by default with one-click switching to light mode.
 - **Tabs:** Unsaved tabs display a modified indicator dot; opening an already-open file switches directly to its tab.
-- **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print, Close tab, and Close window.
+- **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print (built-in printer dialog for text, images/SVG, and PDFs with page ranges), Close tab, and Close window.
 - **Editing:** Multi-step Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Find, Find next/previous, Replace, Go to line, Time/Date (`F5`), Duplicate line (`Ctrl+D`), Format JSON (`Shift+Alt+F`), bracket pair highlighting (`()`, `[]`, `{}`), and indentation-aware `Tab` / `Shift+Tab`.
 - **Automatic JSON formatting:** Minified `.json` files open pretty-printed with two-space indentation without marking the tab modified (toggleable under *Settings › Format minified JSON files on open*). `.jsonl` files remain line-delimited.
 - **Syntax highlighting:** GitHub-inspired dark and light palettes for configuration, markup, and programming languages (toggleable under *View › Syntax colors*):
@@ -91,7 +93,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 | Format | Mode | Raw Toggle | Native Engine |
 |---|---|---|---|
 | **Markdown** (`.md`) | Editable + Read-Only Preview | Preview ↔ Edit (`Ctrl+Shift+M`) | `pulldown-cmark` → RichEdit |
-| **PDF** (`.pdf`) | Read-Only Preview | - | `Windows.Data.Pdf` + Direct2D COM (`IPdfRendererNative`) |
+| **PDF** (`.pdf`) | View, Annotate & Print | Text, Draw, Highlight, Erase, Save | `Windows.Data.Pdf` + Direct2D COM + pure-Rust `lopdf` |
 | **CSV / TSV** (`.csv`, `.tsv`) | Read-Only Table + Editable Raw | Table ↔ Raw text | Virtual `SysListView32` (`LVS_OWNERDATA`) |
 | **RTF** (`.rtf`) | Read-Only Preview + Editable Raw | Preview ↔ Raw text | Native RichEdit (`EM_STREAMIN` / `SF_RTF`) |
 | **Images** (`.png`, `.jpg`, `.bmp`, `.gif`, `.webp`, `.ico`, `.tif`) | Read-Only Viewer | View image ↔ View hex | Windows Imaging Component (WIC) |
@@ -167,7 +169,7 @@ Key compatibility details:
 - **Encoding detection:** Checks BOMs first, applies `IsTextUnicode` with the classic <100-byte guard (preventing the "Bush hid the facts" false positive), validates strict UTF-8, and falls back to ANSI.
 - **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings (even when mixed), matching post-2018 Windows 10 Notepad.
 - **Classic Notepad mechanics:** Reproduces `.LOG` timestamps, Find/Replace/Go To edge cases, word wrap, zoom scaling, and printing behavior.
-- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~1.9 MB) with zero external DLLs.
+- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~2.5 MB) with zero external DLLs.
 
 *(The "RE" in RE:Notepad stands for Reverse Engineered; the binary and window class use `RENotepad` because colons are disallowed in Windows filenames.)*
 
@@ -320,6 +322,11 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - **Approvers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
 
 **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network request RE:Notepad makes is an optional check against GitHub's public Releases API (`api.github.com`) for newer versions, which sends no personal data and can be disabled under *Settings › Check for updates at startup*.
+
+## Roadmap
+
+- **macOS** (Apple Silicon & Intel): coming soon.
+- **Linux** (x64 & ARM64): coming soon.
 
 ## Credits
 

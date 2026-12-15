@@ -161,3 +161,220 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
     DeleteObject(font);
     result
 }
+
+
+/// Computes a centered, aspect-ratio-preserving destination rectangle `(x, y, w, h)`
+/// fitting `src_w x src_h` inside `dst_w x dst_h`.
+pub fn fit_rect(src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) -> (i32, i32, i32, i32) {
+    if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
+        return (0, 0, dst_w.max(1), dst_h.max(1));
+    }
+    let sx = dst_w as f64 / src_w as f64;
+    let sy = dst_h as f64 / src_h as f64;
+    let s = sx.min(sy);
+    let w = ((src_w as f64 * s).round() as i32).clamp(1, dst_w);
+    let h = ((src_h as f64 * s).round() as i32).clamp(1, dst_h);
+    let x = (dst_w - w) / 2;
+    let y = (dst_h - h) / 2;
+    (x, y, w, h)
+}
+
+/// Composites premultiplied 32bpp BGRA pixels onto opaque white paper.
+pub fn composite_pbgra_on_white(pbgra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pbgra.len());
+    for px in pbgra.as_chunks::<4>().0 {
+        let inv_a = 255u16.saturating_sub(px[3] as u16);
+        out.push((px[0] as u16 + inv_a).min(255) as u8);
+        out.push((px[1] as u16 + inv_a).min(255) as u8);
+        out.push((px[2] as u16 + inv_a).min(255) as u8);
+        out.push(255);
+    }
+    out
+}
+
+/// Blits a top-down 32bpp BGRA buffer scaled proportionally into `dst_rect` on a printer DC.
+pub unsafe fn stretch_bgra_to_dc(
+    hdc: HDC,
+    src_w: i32,
+    src_h: i32,
+    bgra: &[u8],
+    dst_rect: RECT,
+) {
+    let dst_w = (dst_rect.right - dst_rect.left).max(1);
+    let dst_h = (dst_rect.bottom - dst_rect.top).max(1);
+    let (ox, oy, w, h) = fit_rect(src_w, src_h, dst_w, dst_h);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = src_w;
+    bmi.bmiHeader.biHeight = -src_h; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    SetStretchBltMode(hdc, HALFTONE);
+    SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
+    StretchDIBits(
+        hdc,
+        dst_rect.left + ox,
+        dst_rect.top + oy,
+        w,
+        h,
+        0,
+        0,
+        src_w,
+        src_h,
+        bgra.as_ptr() as *const _,
+        &bmi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+}
+
+/// Prints a single premultiplied 32bpp BGRA image using the standard Windows Print dialog.
+pub fn print_bgra_image(
+    owner: HWND,
+    title: &str,
+    width: i32,
+    height: i32,
+    pbgra_top_down: &[u8],
+    ask: bool,
+) -> Result<(), String> {
+    if width <= 0 || height <= 0 || pbgra_top_down.len() < (width as usize * height as usize * 4) {
+        return Err("There is no image to print.".into());
+    }
+    let flat = composite_pbgra_on_white(pbgra_top_down);
+    print_pages(owner, title, 1, ask, |_page_idx, _dpi_x, _dpi_y, hdc, rect| {
+        unsafe {
+            stretch_bgra_to_dc(hdc, width, height, &flat, rect);
+        }
+        Ok(())
+    })
+}
+
+/// Prints `page_count` pages via the standard Windows Print dialog (supporting page ranges).
+/// `render_page` receives `(0-based page_index, dpi_x, dpi_y, printer_hdc, printable_rect)`.
+pub fn print_pages<F>(
+    owner: HWND,
+    title: &str,
+    page_count: u32,
+    ask: bool,
+    mut render_page: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, i32, i32, HDC, RECT) -> Result<(), String>,
+{
+    if page_count == 0 {
+        return Err("There are no pages to print.".into());
+    }
+    let max_p = page_count.min(u16::MAX as u32) as u16;
+    unsafe {
+        let mut pd: PRINTDLGW = std::mem::zeroed();
+        pd.lStructSize = std::mem::size_of::<PRINTDLGW>() as u32;
+        pd.hwndOwner = owner;
+        pd.hDevMode = DEVMODE.get();
+        pd.hDevNames = DEVNAMES.get();
+        pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
+        if page_count <= 1 {
+            pd.Flags |= PD_NOPAGENUMS;
+        } else {
+            pd.nMinPage = 1;
+            pd.nMaxPage = max_p;
+            pd.nFromPage = 1;
+            pd.nToPage = max_p;
+        }
+        if !ask {
+            pd.Flags |= PD_RETURNDEFAULT;
+            pd.hDevMode = std::ptr::null_mut();
+            pd.hDevNames = std::ptr::null_mut();
+        }
+        if PrintDlgW(&mut pd) == 0 {
+            return if CommDlgExtendedError() == 0 {
+                Ok(())
+            } else {
+                Err("No printer is available.".into())
+            };
+        }
+        if ask {
+            DEVMODE.set(pd.hDevMode);
+            DEVNAMES.set(pd.hDevNames);
+        }
+        let hdc = pd.hDC;
+        if hdc.is_null() {
+            return Err("Could not open the printer.".into());
+        }
+
+        let (from_page, to_page) = if page_count > 1 && (pd.Flags & PD_PAGENUMS) != 0 {
+            let f = (pd.nFromPage as u32).clamp(1, page_count);
+            let t = (pd.nToPage as u32).clamp(f, page_count);
+            (f, t)
+        } else {
+            (1, page_count)
+        };
+
+        let dpi_x = GetDeviceCaps(hdc, LOGPIXELSX as i32).max(72);
+        let dpi_y = GetDeviceCaps(hdc, LOGPIXELSY as i32).max(72);
+        let printable_w = GetDeviceCaps(hdc, HORZRES as i32).max(1);
+        let printable_h = GetDeviceCaps(hdc, VERTRES as i32).max(1);
+        let page_rect = RECT {
+            left: 0,
+            top: 0,
+            right: printable_w,
+            bottom: printable_h,
+        };
+
+        let name = wide(title);
+        let mut doc: DOCINFOW = std::mem::zeroed();
+        doc.cbSize = std::mem::size_of::<DOCINFOW>() as i32;
+        doc.lpszDocName = name.as_ptr();
+
+        let mut result = Ok(());
+        if StartDocW(hdc, &doc) <= 0 {
+            result = Err("Printing could not start.".into());
+        } else {
+            for p in from_page..=to_page {
+                if StartPage(hdc) <= 0 {
+                    result = Err("Printing failed.".into());
+                    break;
+                }
+                if let Err(e) = render_page(p - 1, dpi_x, dpi_y, hdc, page_rect) {
+                    let _ = EndPage(hdc);
+                    result = Err(e);
+                    break;
+                }
+                if EndPage(hdc) <= 0 {
+                    result = Err("Printing failed.".into());
+                    break;
+                }
+            }
+            EndDoc(hdc);
+        }
+        DeleteDC(hdc);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_rect_preserves_aspect_and_centers() {
+        // 1000x500 image inside 400x400 page -> 400x200 centered at y=100
+        assert_eq!(fit_rect(1000, 500, 400, 400), (0, 100, 400, 200));
+        // 500x1000 image inside 400x400 page -> 200x400 centered at x=100
+        assert_eq!(fit_rect(500, 1000, 400, 400), (100, 0, 200, 400));
+    }
+
+    #[test]
+    fn composite_pbgra_on_white_blends_transparency() {
+        // Transparent pixel -> opaque white; opaque red -> opaque red; 50% black -> mid gray
+        let input = [
+            0u8, 0, 0, 0,       // fully transparent
+            0, 0, 255, 255,     // opaque red (BGRA)
+            0, 0, 0, 128,       // 50% black premultiplied
+        ];
+        let out = composite_pbgra_on_white(&input);
+        assert_eq!(&out[0..4], &[255, 255, 255, 255]);
+        assert_eq!(&out[4..8], &[0, 0, 255, 255]);
+        assert_eq!(&out[8..12], &[127, 127, 127, 255]);
+    }
+}
