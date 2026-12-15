@@ -118,6 +118,8 @@ pub struct Settings {
     pub backdrop: Backdrop,
     /// Window opacity percentage (70..=100; 100 = opaque / layered off).
     pub opacity: i32,
+    /// UI language preference (Auto / English / Simplified Chinese).
+    pub language: crate::i18n::LangPref,
 }
 
 impl Default for Settings {
@@ -152,6 +154,7 @@ impl Default for Settings {
             autosave: false,
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
+            language: crate::i18n::LangPref::Auto,
         }
     }
 }
@@ -289,6 +292,7 @@ impl Settings {
         s.autosave = flag("fAutosave", s.autosave);
         s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
         s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
+        s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
         s
     }
 
@@ -334,6 +338,7 @@ impl Settings {
         k.set_dword("fAutosave", self.autosave as i32);
         k.set_dword("iBackdrop", self.backdrop.to_dword());
         k.set_dword("iOpacity", clamp_opacity(self.opacity));
+        k.set_dword("iLanguage", self.language.to_dword());
     }
 }
 

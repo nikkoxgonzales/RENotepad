@@ -9,7 +9,8 @@ impl App {
 
     pub(super) fn not_found(&self) {
         let owner = if self.find_dlg.is_null() { self.hwnd } else { self.find_dlg };
-        dialogs::message_box(owner, APP_NAME, &format!("Cannot find \"{}\"", self.settings.search), &[("OK", IDOK)]);
+        let tr = crate::i18n::tr();
+        dialogs::message_box(owner, APP_NAME, &format!("{} \"{}\"", tr.find_cannot_find_prefix, self.settings.search), &[(tr.dlg_ok, IDOK)]);
     }
 
     /// F3 / Shift+F3 / Find Next button.
@@ -31,8 +32,8 @@ impl App {
                     SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
                 }
                 let msg = match (hit.wrapped, down) {
-                    (true, true) => "Found next from the top",
-                    (true, false) => "Found next from the bottom",
+                    (true, true) => crate::i18n::tr().find_wrapped_top,
+                    (true, false) => crate::i18n::tr().find_wrapped_bottom,
                     _ => "",
                 };
                 self.set_message(msg);
@@ -122,26 +123,27 @@ impl App {
 // ---------------------------------------------------------------- find/replace
 
 pub(super) fn find_template(replace: bool) -> Template {
-    let mut t = Template::new(if replace { "Replace" } else { "Find" }, 0, 246, if replace { 94 } else { 62 });
-    t.label("Fi&nd what:", 6, 9, 48, 8);
+    let tr = crate::i18n::tr();
+    let mut t = Template::new(if replace { tr.replace_title } else { tr.find_title }, 0, 246, if replace { 94 } else { 62 });
+    t.label(tr.find_what, 6, 9, 48, 8);
     t.item(EDIT, "", IDC_FIND_TEXT, WS_BORDER | WS_TABSTOP | WS_GROUP | ES_AUTOHSCROLL as u32, 56, 7, 122, 12);
     if replace {
-        t.label("Re&place with:", 6, 27, 48, 8);
+        t.label(tr.replace_with, 6, 27, 48, 8);
         t.item(EDIT, "", IDC_REPLACE_TEXT, WS_BORDER | WS_TABSTOP | WS_GROUP | ES_AUTOHSCROLL as u32, 56, 25, 122, 12);
-        t.check("Match &case", IDC_MATCH_CASE, false, true, 6, 62, 90);
-        t.check("W&rap around", IDC_WRAP_AROUND, false, true, 6, 76, 90);
-        t.button("&Find Next", IDOK as u16, true, 184, 6);
-        t.button("&Replace", IDC_REPLACE_ONE, false, 184, 24);
-        t.button("Replace &All", IDC_REPLACE_ALL, false, 184, 42);
-        t.button("Cancel", IDCANCEL as u16, false, 184, 60);
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 62, 90);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 76, 90);
+        t.button(tr.find_next_btn, IDOK as u16, true, 184, 6);
+        t.button(tr.find_replace_btn, IDC_REPLACE_ONE, false, 184, 24);
+        t.button(tr.find_replace_all_btn, IDC_REPLACE_ALL, false, 184, 42);
+        t.button(tr.dlg_cancel, IDCANCEL as u16, false, 184, 60);
     } else {
-        t.check("Match &case", IDC_MATCH_CASE, false, true, 6, 30, 90);
-        t.check("W&rap around", IDC_WRAP_AROUND, false, true, 6, 44, 90);
-        t.label("Direction", 104, 30, 60, 8);
-        t.check("&Up", IDC_UP, true, true, 104, 44, 34);
-        t.check("&Down", IDC_DOWN, true, false, 140, 44, 40);
-        t.button("&Find Next", IDOK as u16, true, 184, 6);
-        t.button("Cancel", IDCANCEL as u16, false, 184, 24);
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 30, 90);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 44, 90);
+        t.label(tr.find_direction, 104, 30, 60, 8);
+        t.check(tr.find_up, IDC_UP, true, true, 104, 44, 34);
+        t.check(tr.find_down, IDC_DOWN, true, false, 140, 44, 40);
+        t.button(tr.find_next_btn, IDOK as u16, true, 184, 6);
+        t.button(tr.dlg_cancel, IDCANCEL as u16, false, 184, 24);
     }
     t
 }
@@ -247,4 +249,3 @@ pub(super) fn open_url(hwnd: HWND, url: &str) {
         windows_sys::Win32::UI::Shell::ShellExecuteW(hwnd, verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
     }
 }
-
