@@ -206,6 +206,20 @@ RE:Notepad collects no telemetry and never transmits user data or file contents.
 
 ## Performance
 
+### Startup performance
+
+Measured on Intel Core i5-13500HX, 32 GB RAM, Windows 11 (10.0.26300), release build (median of 9 fresh-process hidden runs using the `tests/perf/journeys.ps1` methodology: `pwsh tests/perf/journeys.ps1 -Exe target\release\RENotepad.exe -Runs 7`):
+
+| Scenario | v0.18.0 | v0.19.0 | Improvement |
+|---|---:|---:|---:|
+| Cold start (empty window to ready) | 89.6 ms | **86.0 ms** (min 73.7 ms) | **1.04x** |
+| Cold start with small text file (4 KB) | 157.8 ms | **85.1 ms** (min 75.4 ms) | **1.85x** (-46%) |
+| Cold start with 5 MB text file | 220.0 ms | **156.6 ms** (min 129.9 ms) | **1.40x** (-29%) |
+
+Cold startup skips eager initialization of non-critical subsystems: heavy viewer and dialog DLLs (`d2d1.dll`, `d3d11.dll`, `winhttp.dll`, `comdlg32.dll`, `oleaut32.dll`, WinRT) are delay-loaded on first use, popup menus and the folder-pane `SysTreeView32` control are created lazily, duplicate startup registry and DPI chrome work is eliminated, and shell recent-file notifications, folder-pane icon loading, and update checks run after the first frame.
+
+### Historical end-to-end timings
+
 End-to-end timings measured with `tests/perf/journeys.ps1` on Windows 11 (release build, median of 5 runs, hidden window):
 
 | Operation | 0.7.1 | 0.7.2 | Improvement |

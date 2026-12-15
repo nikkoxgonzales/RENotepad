@@ -129,6 +129,7 @@ const PREVIEW_TIMER: usize = 7;
 const TAIL_TIMER: usize = 8;
 const AUTOSAVE_TIMER: usize = 9;
 const LIVE_PREVIEW_TIMER: usize = 10;
+const STARTUP_DEFER_TIMER: usize = 11;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -386,6 +387,10 @@ pub struct App {
     next_session_id: u64,
     /// True when tab list or buffer contents changed since last session flush.
     session_dirty: bool,
+    starting_up: bool,
+    pending_startup_follow: bool,
+    pending_startup_root: Option<std::path::PathBuf>,
+    pending_shell_recent: Vec<String>,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -399,9 +404,8 @@ pub fn try_app() -> Option<&'static mut App> {
     unsafe { APP.as_mut() }
 }
 
-pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
+pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()> {
     unsafe {
-        let settings = Settings::load();
         i18n::set_language(settings.language);
         theme::set_app_dark(settings.dark);
         let hinst = dialogs::hinstance();
@@ -419,7 +423,6 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         };
         RegisterClassExW(&wc);
 
-        let (menus, recent_menu) = build_menus();
         let a = Box::new(App {
             hwnd: std::ptr::null_mut(),
             docs: Vec::new(),
@@ -430,9 +433,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
-            chrome: Chrome::new(96),
-            menus,
-            recent_menu,
+            chrome: Chrome::empty(),
+            menus: [std::ptr::null_mut(); MENU_COUNT],
+            recent_menu: std::ptr::null_mut(),
             window_active: true,
             tracking_mouse: false,
             bars: (true, true),
@@ -471,6 +474,10 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             update_dot_bmp: std::ptr::null_mut(),
             next_session_id: 1,
             session_dirty: false,
+            starting_up: false,
+            pending_startup_follow: false,
+            pending_startup_root: None,
+            pending_shell_recent: Vec::new(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -506,12 +513,11 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             a.apply_backdrop();
         }
         a.gutter = Gutter::create(hwnd);
-        a.explorer = Explorer::create(hwnd, TREE_ID, a.dpi, a.settings.show_hidden);
         if a.settings.folder_pane {
             // The pane comes back with a root that still exists. If the saved
             // root is gone, the pane stays on and the first file opened roots it.
             match a.settings.folder_root.clone().map(std::path::PathBuf::from).filter(|r| r.is_dir()) {
-                Some(root) => a.explorer.set_root(Some(root)),
+                Some(root) => a.pending_startup_root = Some(root),
                 None => {
                     a.settings.folder_root = None;
                     a.settings.folder_root_kind = settings::RootKind::Automatic;
@@ -547,19 +553,13 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             } else {
                 None
             };
+            a.starting_up = true;
             for f in &args.files {
                 a.open_from_command_line(f, forced);
             }
+            a.starting_up = false;
         }
-        if a.settings.check_updates {
-            update::check_async(hwnd, false);
-        }
-        // Once: Notepad's recent files seed File › Recent files. The flag is set
-        // before the run, so a child that fails or crashes is not run again.
-        if !settings::recent_imported() {
-            settings::set_recent_imported();
-            jumplist::run_async(hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
-        }
+        SetTimer(hwnd, STARTUP_DEFER_TIMER, 16, None);
         SetFocus(a.view());
         Some(())
     }
@@ -1544,6 +1544,10 @@ impl App {
     /// another folder is in the tree. A chosen root stays. A rename in progress
     /// in the tree keeps the root where it is.
     fn follow_tab(&mut self) {
+        if self.starting_up {
+            self.pending_startup_follow = true;
+            return;
+        }
         let path = self.docs.get(self.cur).and_then(|d| d.path.clone());
         if self.settings.folder_pane && !self.explorer.editing() {
             if let Some(file) = path.as_deref().map(std::path::Path::new) {
@@ -1697,6 +1701,9 @@ impl App {
     }
 
     fn sync_update_menu_dot(&mut self) {
+        if self.menus[SETTINGS_MENU].is_null() {
+            return;
+        }
         unsafe {
             let old = self.update_dot_bmp;
             let new_bmp = if self.update_available {
@@ -2221,9 +2228,63 @@ impl App {
     }
 
     fn quit(&mut self) {
+        self.flush_pending_shell_recent();
         self.save_placement();
         self.settings.save();
         unsafe { DestroyWindow(self.hwnd) };
+    }
+
+    fn ensure_menus(&mut self) {
+        if self.menus[0].is_null() {
+            let (menus, recent_menu) = build_menus();
+            self.menus = menus;
+            self.recent_menu = recent_menu;
+            if self.update_available {
+                self.sync_update_menu_dot();
+            }
+        }
+    }
+
+    pub(super) fn ensure_explorer(&mut self) {
+        if self.explorer.hwnd.is_null() {
+            self.explorer = Explorer::create(self.hwnd, TREE_ID, self.dpi, self.settings.show_hidden);
+        }
+    }
+
+    pub(super) fn queue_shell_recent(&mut self, path: &str) {
+        if self.starting_up {
+            self.pending_shell_recent.push(path.to_string());
+        } else {
+            add_to_shell_recent(path);
+        }
+    }
+
+    fn flush_pending_shell_recent(&mut self) {
+        for p in self.pending_shell_recent.drain(..) {
+            add_to_shell_recent(&p);
+        }
+    }
+
+    fn run_deferred_startup(&mut self) {
+        self.flush_pending_shell_recent();
+        if let Some(root) = self.pending_startup_root.take() {
+            self.ensure_explorer();
+            self.explorer.set_root(Some(root));
+            self.relayout();
+        }
+        if self.pending_startup_follow {
+            self.pending_startup_follow = false;
+            self.follow_tab();
+        }
+        if self.settings.check_updates {
+            update::check_async(self.hwnd, false);
+        }
+        // Once: Notepad's recent files seed File > Recent files. The flag is set
+        // before the run, so a child that fails or crashes is not run again.
+        if !settings::recent_imported() {
+            settings::set_recent_imported();
+            jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
+        }
     }
 
     fn cycle_tab(&mut self, forward: bool) {
@@ -2632,6 +2693,7 @@ impl App {
     /// Drop a menu-bar popup under its button. Left/Right and hovering another
     /// button move along the bar, like a real menu bar.
     fn track_menu(&mut self, first: usize, from_keyboard: bool) {
+        self.ensure_menus();
         let mut i = first;
         let mut keyboard = from_keyboard;
         let mut picked;
@@ -3039,7 +3101,9 @@ impl App {
                     self.settings.language = pref;
                     i18n::set_language(pref);
                     for m in self.menus {
-                        DestroyMenu(m);
+                        if !m.is_null() {
+                            DestroyMenu(m);
+                        }
                     }
                     let (menus, recent_menu) = build_menus();
                     self.menus = menus;
@@ -3690,6 +3754,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if a.settings.autosave && a.session_dirty {
                 a.flush_session();
             }
+            0
+        }
+        WM_TIMER if wparam == STARTUP_DEFER_TIMER => {
+            KillTimer(hwnd, STARTUP_DEFER_TIMER);
+            a.run_deferred_startup();
             0
         }
         WM_TIMER if wparam == TAIL_TIMER => {

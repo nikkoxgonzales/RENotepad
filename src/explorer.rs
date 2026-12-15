@@ -199,6 +199,9 @@ impl Explorer {
     }
 
     pub fn set_dpi(&mut self, dpi: u32) {
+        if self.hwnd.is_null() {
+            return;
+        }
         unsafe {
             if !self.font.is_null() {
                 DeleteObject(self.font);
@@ -210,6 +213,9 @@ impl Explorer {
     }
 
     pub fn apply_theme(&self) {
+        if self.hwnd.is_null() {
+            return;
+        }
         let p = theme::palette();
         theme::apply_control(self.hwnd, "DarkMode_Explorer");
         unsafe {
@@ -528,6 +534,9 @@ impl Explorer {
 
     /// Show `path` in bold and scroll to it, expanding (and listing) its folders.
     pub fn reveal(&mut self, path: Option<&Path>) {
+        if self.hwnd.is_null() {
+            return;
+        }
         self.set_bold(0);
         self.reveal = path.map(Path::to_path_buf);
         self.shown = self.reveal.clone();

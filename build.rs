@@ -14,6 +14,19 @@ fn main() {
     }
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    // Delay-load heavy DLLs not needed on plain-text cold startup so Windows
+    // skips Direct2D/Direct3D11/WinHTTP/CommonDialogs/WinRT until first use.
+    println!("cargo:rustc-link-lib=delayimp");
+    for dll in [
+        "d2d1.dll",
+        "d3d11.dll",
+        "winhttp.dll",
+        "comdlg32.dll",
+        "oleaut32.dll",
+        "api-ms-win-core-winrt-l1-1-0.dll",
+    ] {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+    }
 
     let version = env!("CARGO_PKG_VERSION");
     let mut parts: Vec<u16> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();

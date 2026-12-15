@@ -46,7 +46,7 @@ mod theme;
 mod undo;
 mod update;
 
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows_sys::Win32::System::Environment::GetCommandLineW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, IsChild, IsDialogMessageW, TranslateAcceleratorW, TranslateMessage, MSG, SW_SHOWDEFAULT,
@@ -71,7 +71,7 @@ pub fn muldiv(a: i32, b: i32, c: i32) -> i32 {
 
 fn main() {
     unsafe {
-        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
         let cmdline = {
             let p = GetCommandLineW();
             let mut n = 0;
@@ -108,7 +108,7 @@ fn main() {
         }
         // Before any window: the taskbar button and jump list belong to this ID.
         jumplist::set_app_id();
-        if app::create(SW_SHOWDEFAULT, &args).is_some() {
+        if app::create(SW_SHOWDEFAULT, &args, startup_settings).is_some() {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 let a = app::app();

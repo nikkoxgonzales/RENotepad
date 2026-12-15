@@ -20,6 +20,9 @@ impl App {
     pub(super) fn assign_root(&mut self, root: Option<std::path::PathBuf>, kind: settings::RootKind) {
         self.settings.folder_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
         self.settings.folder_root_kind = kind;
+        if root.is_some() {
+            self.ensure_explorer();
+        }
         self.explorer.set_root(root);
         self.revealed = None;
     }
