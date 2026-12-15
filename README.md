@@ -4,13 +4,13 @@
 
 # RE:Notepad
 
-**An improved, fast, native Win32 Notepad for Windows 10 and 11 — built in Rust on Windows 10 Notepad's reverse-engineered foundation, wearing Windows 11's interface and expanded with modern developer and document tools.**
+**An improved, fast, native Win32 Notepad for Windows 10 and 11, built in Rust on Windows 10 Notepad's reverse-engineered foundation, wearing Windows 11's interface and expanded with modern developer and document tools.**
 Dark mode by default. Single standalone executable (~1.9 MB). No Copilot, no Bing, no sign-in, no telemetry.
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
 [Architecture](#architecture) ·
-[Installation](#download) ·
+[Install](#quick-install) ·
 [Performance](#performance) ·
 [Build from source](#build-from-source) ·
 [Changelog](CHANGELOG.md)
@@ -18,6 +18,22 @@ Dark mode by default. Single standalone executable (~1.9 MB). No Copilot, no Bin
 ![RE:Notepad in dark mode](docs/screenshots/dark.png)
 
 </div>
+
+## Quick install
+
+Installs RE:Notepad or updates an existing installation in place (no admin required, auto-detects x64/ARM64, verifies SHA-256 checksums, and skips if already up to date).
+
+**PowerShell (`pwsh` or Windows PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.ps1 | iex
+```
+
+**Command Prompt (`cmd`):**
+
+```cmd
+curl -fsSL https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.cmd -o "%TEMP%\renotepad-install.cmd" && "%TEMP%\renotepad-install.cmd" && del "%TEMP%\renotepad-install.cmd"
+```
 
 ## Overview
 
@@ -56,7 +72,7 @@ RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file
 
 ### Markdown preview
 
-A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), rendering the current buffer—including unsaved edits—as read-only formatted output. Press *Edit* or `Esc` to return to the editor.
+A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), rendering the current buffer (including unsaved edits) as read-only formatted output. Press *Edit* or `Esc` to return to the editor.
 
 | Source | Preview |
 |---|---|
@@ -70,19 +86,19 @@ A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), ren
 
 ### Document & Media Preview
 
-RE:Notepad opens common documents, tables, images, and archives directly in native read-only viewers—with zero Electron, WebView2, or external PDF runtime bloat—while preserving instant raw-source toggling where applicable.
+RE:Notepad opens common documents, tables, images, and archives directly in native read-only viewers, with zero Electron, WebView2, or external PDF runtime bloat, while preserving instant raw-source toggling where applicable.
 
 | Format | Mode | Raw Toggle | Native Engine |
 |---|---|---|---|
 | **Markdown** (`.md`) | Editable + Read-Only Preview | Preview ↔ Edit (`Ctrl+Shift+M`) | `pulldown-cmark` → RichEdit |
-| **PDF** (`.pdf`) | Read-Only Preview | — | `Windows.Data.Pdf` + Direct2D COM (`IPdfRendererNative`) |
+| **PDF** (`.pdf`) | Read-Only Preview | - | `Windows.Data.Pdf` + Direct2D COM (`IPdfRendererNative`) |
 | **CSV / TSV** (`.csv`, `.tsv`) | Read-Only Table + Editable Raw | Table ↔ Raw text | Virtual `SysListView32` (`LVS_OWNERDATA`) |
 | **RTF** (`.rtf`) | Read-Only Preview + Editable Raw | Preview ↔ Raw text | Native RichEdit (`EM_STREAMIN` / `SF_RTF`) |
 | **Images** (`.png`, `.jpg`, `.bmp`, `.gif`, `.webp`, `.ico`, `.tif`) | Read-Only Viewer | View image ↔ View hex | Windows Imaging Component (WIC) |
 | **SVG** (`.svg`, `.svgz`) | Read-Only Vector + Editable XML | View image ↔ View code | Direct2D (`ID2D1DeviceContext5::CreateSvgDocument`) |
-| **Spreadsheets** (`.xlsx`, `.xls`, `.xlsb`, `.ods`) | Read-Only Multi-Sheet Table | — | Pure-Rust `calamine` → virtual `SysListView32` + sheet bar |
-| **Word** (`.docx`) | Read-Only Formatted Preview | — | Pure-Rust `docx-lite` → RichEdit |
-| **ZIP Archives** (`.zip`) | Read-Only Entry Listing | — | Pure-Rust `zip` → virtual `SysListView32` |
+| **Spreadsheets** (`.xlsx`, `.xls`, `.xlsb`, `.ods`) | Read-Only Multi-Sheet Table | - | Pure-Rust `calamine` → virtual `SysListView32` + sheet bar |
+| **Word** (`.docx`) | Read-Only Formatted Preview | - | Pure-Rust `docx-lite` → RichEdit |
+| **ZIP Archives** (`.zip`) | Read-Only Entry Listing | - | Pure-Rust `zip` → virtual `SysListView32` |
 
 - **PDF viewer:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and `Page X of Y` in the status bar.
 - **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, supports click-to-sort headers, `Ctrl+F` live row filtering, `Ctrl+C` row copy, lazy multi-sheet loading, and a compact themed bottom sheet-switcher bar with overflow scrolling.
@@ -149,7 +165,7 @@ Core Notepad behavior is specified in [docs/WIN10-NOTEPAD-SPEC.md](docs/WIN10-NO
 
 Key compatibility details:
 - **Encoding detection:** Checks BOMs first, applies `IsTextUnicode` with the classic <100-byte guard (preventing the "Bush hid the facts" false positive), validates strict UTF-8, and falls back to ANSI.
-- **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings—even when mixed—matching post-2018 Windows 10 Notepad.
+- **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings (even when mixed), matching post-2018 Windows 10 Notepad.
 - **Classic Notepad mechanics:** Reproduces `.LOG` timestamps, Find/Replace/Go To edge cases, word wrap, zoom scaling, and printing behavior.
 - **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~1.9 MB) with zero external DLLs.
 

@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.15.4:
+  - **Smart PowerShell & CMD installer/updater (`install.ps1`, `install.cmd`)**:
+    - One-line install and in-place update commands added to the top of `README.md` for PowerShell (`pwsh` / Windows PowerShell) and Command Prompt (`cmd`).
+    - Auto-detects x64/ARM64 and existing installations, resolves the latest release without GitHub API rate limits, verifies `SHA256SUMS.txt`, skips download when already up to date, and adds the install directory to user `PATH`.
+  - **Copy cleanup**: Removed em-dashes from the About dialog (`src/dialogs.rs`) and `README.md`, and refreshed `docs/screenshots/about.png`.
 - 2026-12-15 — 0.15.3:
   - **About dialog & README polish**:
     - Updated the About dialog (src/dialogs.rs) to position RE:Notepad as an improved, native Win32 Notepad rebuilt in Rust and removed tool mentions.

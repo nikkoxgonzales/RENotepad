@@ -247,9 +247,9 @@ pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option
 
 // ---------------------------------------------------------------- about
 
-const STORY: &str = "An improved, native Win32 Notepad rebuilt in Rust — combining Windows 10 Notepad's reverse-engineered core behavior with a modern Windows 11 interface.
+const STORY: &str = "An improved, native Win32 Notepad rebuilt in Rust, combining Windows 10 Notepad's reverse-engineered core behavior with a modern Windows 11 interface.
 
-Classic encodings, mixed line endings, .LOG timestamps, and find/replace are implemented from scratch with no Microsoft code inside — expanded with tabs, dark mode by default, syntax highlighting, a folder pane, Quick Open, Markdown preview, and built-in viewers for PDF, CSV/TSV, spreadsheets, Word, RTF, images, SVG, and ZIP archives.
+Classic encodings, mixed line endings, .LOG timestamps, and find/replace are implemented from scratch with no Microsoft code inside, expanded with tabs, dark mode by default, syntax highlighting, a folder pane, Quick Open, Markdown preview, and built-in viewers for PDF, CSV/TSV, spreadsheets, Word, RTF, images, SVG, and ZIP archives.
 
 Fast, offline, and focused: no Copilot, no Bing, no sign-in, and no telemetry.
 
