@@ -2,6 +2,17 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.19.0:
+  - **Windows 11 Mica & Acrylic Backdrop Rendering**:
+    - Fixed Mica and Acrylic system backdrops so DWM materials genuinely show through the custom title bar, tab strip, menu bar, and status bar in both Dark and Light modes.
+    - Added a 32-bit premultiplied BGRA DIB glass surface with `DrawThemeTextEx` composited text and Fluent glyph rendering so chrome text stays crisp over glass while keeping the editor client area opaque.
+    - Reset `DwmExtendFrameIntoClientArea` margins cleanly when `Backdrop::None` is selected so classic opaque rendering and high-refresh repaint speed remain untouched.
+  - **Cold Startup Optimizations**:
+    - Delay-loaded non-startup viewer and dialog DLLs (`d2d1.dll`, `d3d11.dll`, `winhttp.dll`, `comdlg32.dll`, `oleaut32.dll`, WinRT) until first use.
+    - Eliminated duplicate startup registry reads and 96-DPI chrome initialization, initialized popup menus and the folder-pane `SysTreeView32` lazily, and deferred shell recent-file notifications, folder-pane icon loading, and update checks until after the first frame.
+    - Improved cold startup on Windows 11 release builds by 1.85x for small text files (157.8 ms to 85.1 ms) and 1.40x for 5 MB text files (220.0 ms to 156.6 ms).
+  - **Documentation**:
+    - Published Startup performance benchmarks (v0.18.0 vs v0.19.0) in `README.md`.
 - 2026-12-15 — 0.18.0:
   - **Split-Screen Editing & Side-by-Side Markdown Live Preview**:
     - Added split-screen view for side-by-side editing and live Markdown preview alongside the editor.
