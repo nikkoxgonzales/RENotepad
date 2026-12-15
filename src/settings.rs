@@ -69,6 +69,11 @@ fn key_path() -> String {
     std::env::var("RENOTEPAD_KEY").unwrap_or_else(|_| KEY.to_string())
 }
 
+/// True when running under an isolated test registry key (UI tests).
+pub fn is_test_mode() -> bool {
+    std::env::var_os("RENOTEPAD_KEY").is_some()
+}
+
 pub struct Settings {
     pub face: String,
     /// Tenths of a point, like ChooseFont's iPointSize.
@@ -105,6 +110,10 @@ pub struct Settings {
     pub folder_root_kind: RootKind,
     /// The folder pane lists hidden and system items too.
     pub show_hidden: bool,
+    /// Forward files opened from Explorer/CLI into an existing window's tabs.
+    pub open_in_existing_window: bool,
+    /// Periodically autosave unsaved tabs and restore the previous session on launch.
+    pub autosave: bool,
     /// Optional Windows 11 backdrop (None / Mica / Acrylic).
     pub backdrop: Backdrop,
     /// Window opacity percentage (70..=100; 100 = opaque / layered off).
@@ -139,6 +148,8 @@ impl Default for Settings {
             folder_root: None,
             folder_root_kind: RootKind::Automatic,
             show_hidden: false,
+            open_in_existing_window: true,
+            autosave: false,
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
         }
@@ -274,6 +285,8 @@ impl Settings {
         s.folder_root = k.string("FolderRoot").filter(|r| !r.is_empty());
         s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
+        s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
+        s.autosave = flag("fAutosave", s.autosave);
         s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
         s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
         s
@@ -317,6 +330,8 @@ impl Settings {
         k.set_string("FolderRoot", self.folder_root.as_deref().unwrap_or(""));
         k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
+        k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
+        k.set_dword("fAutosave", self.autosave as i32);
         k.set_dword("iBackdrop", self.backdrop.to_dword());
         k.set_dword("iOpacity", clamp_opacity(self.opacity));
     }

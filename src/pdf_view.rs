@@ -6,7 +6,8 @@
 use crate::pdf_edit::{self, PdfAnnotation};
 use crate::{dialogs, muldiv, theme, wide};
 use std::collections::VecDeque;
-use windows::core::{Interface, HSTRING};
+use std::sync::OnceLock;
+use windows::core::{Interface, HRESULT, HSTRING};
 use windows::Data::Pdf::PdfDocument;
 use windows::Storage::StorageFile;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -30,8 +31,11 @@ use windows::Win32::Graphics::Imaging::{
     WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PdfCreateRenderer, PDF_RENDER_PARAMS};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PDF_RENDER_PARAMS};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows_sys::Win32::Foundation::{FreeLibrary, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -144,6 +148,70 @@ enum ImageDrag {
     },
 }
 
+const PDF_DLL_NAME: &str = "windows.data.pdf.dll";
+const PDF_CREATE_RENDERER_PROC: &[u8] = b"PdfCreateRenderer\0";
+
+type PdfCreateRendererFn = unsafe extern "system" fn(
+    p_device: *mut std::ffi::c_void,
+    pp_renderer: *mut *mut std::ffi::c_void,
+) -> i32;
+
+/// Dynamically loads `PdfCreateRenderer` from `windows.data.pdf.dll` at runtime so
+/// `RENotepad.exe` does not statically import `windows.data.pdf.dll` (which may be
+/// absent on Windows 10 LTSC or stripped 22H2 installations).
+fn load_pdf_create_renderer_from(
+    dll_name: &str,
+    proc_name: &[u8],
+) -> Result<PdfCreateRendererFn, String> {
+    if !proc_name.ends_with(b"\0") {
+        return Err("Invalid PDF renderer symbol name.".into());
+    }
+    unsafe {
+        let lib = LoadLibraryExW(
+            wide(dll_name).as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if lib.is_null() {
+            return Err(format!(
+                "PDF viewing is not available on this Windows installation ({dll_name} not found)."
+            ));
+        }
+        let Some(proc) = GetProcAddress(lib, proc_name.as_ptr()) else {
+            FreeLibrary(lib);
+            let sym = std::str::from_utf8(&proc_name[..proc_name.len() - 1])
+                .unwrap_or("PdfCreateRenderer");
+            return Err(format!(
+                "PDF viewing is not available on this Windows installation ({sym} not found in {dll_name})."
+            ));
+        };
+        Ok(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            PdfCreateRendererFn,
+        >(proc))
+    }
+}
+
+fn pdf_create_renderer_fn() -> Result<PdfCreateRendererFn, String> {
+    static FN: OnceLock<Result<PdfCreateRendererFn, String>> = OnceLock::new();
+    FN.get_or_init(|| load_pdf_create_renderer_from(PDF_DLL_NAME, PDF_CREATE_RENDERER_PROC))
+        .clone()
+}
+
+fn create_pdf_renderer(dxgi: &IDXGIDevice) -> Result<IPdfRendererNative, String> {
+    let create_fn = pdf_create_renderer_fn()?;
+    unsafe {
+        let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = HRESULT(create_fn(dxgi.as_raw(), &mut raw));
+        hr.ok()
+            .map_err(|e| format!("PdfCreateRenderer failed: {e}"))?;
+        if raw.is_null() {
+            return Err("PdfCreateRenderer returned a null renderer.".into());
+        }
+        Ok(IPdfRendererNative::from_raw(raw))
+    }
+}
+
 struct D2dPdfEngine {
     _d3d: ID3D11Device,
     _d2d_factory: ID2D1Factory1,
@@ -192,8 +260,7 @@ impl D2dPdfEngine {
             let d2d_ctx = d2d_device
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
                 .map_err(|e| format!("D2D1 CreateDeviceContext failed: {e}"))?;
-            let renderer = PdfCreateRenderer(&dxgi)
-                .map_err(|e| format!("PdfCreateRenderer failed: {e}"))?;
+            let renderer = create_pdf_renderer(&dxgi)?;
             Ok(Self {
                 _d3d: d3d,
                 _d2d_factory: d2d_factory,
@@ -1747,15 +1814,18 @@ fn ensure_class() {
 
 pub fn create(parent: HWND, path: &str) -> HWND {
     ensure_class();
-    let (doc, engine, page_sizes, error) = match load_pdf_document(parent, path) {
-        Ok(doc) => match D2dPdfEngine::new() {
-            Ok(engine) => {
-                let sizes = collect_page_sizes(&doc);
-                (Some(doc), Some(engine), sizes, None)
-            }
+    let (doc, engine, page_sizes, error) = match pdf_create_renderer_fn() {
+        Err(e) => (None, None, Vec::new(), Some(e)),
+        Ok(_) => match load_pdf_document(parent, path) {
+            Ok(doc) => match D2dPdfEngine::new() {
+                Ok(engine) => {
+                    let sizes = collect_page_sizes(&doc);
+                    (Some(doc), Some(engine), sizes, None)
+                }
+                Err(e) => (None, None, Vec::new(), Some(e)),
+            },
             Err(e) => (None, None, Vec::new(), Some(e)),
         },
-        Err(e) => (None, None, Vec::new(), Some(e)),
     };
 
     unsafe {
@@ -2566,5 +2636,55 @@ mod tests {
         blend_image_rgba(&mut dib, 2, 1, clip, 0, 0, 2, 1, 2, 1, &rgba);
         assert_eq!(&dib[0..3], &[255, 255, 255]);
         assert_eq!(&dib[4..7], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn dynamic_loader_reports_missing_dll() {
+        let err = load_pdf_create_renderer_from(
+            "nonexistent_renotepad_pdf_dll_17.dll",
+            PDF_CREATE_RENDERER_PROC,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("PDF viewing is not available on this Windows installation"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.contains("nonexistent_renotepad_pdf_dll_17.dll not found"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn dynamic_loader_reports_missing_symbol() {
+        let err = load_pdf_create_renderer_from(
+            "kernel32.dll",
+            b"RENotepadNonExistentPdfCreateRenderer\0",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("PDF viewing is not available on this Windows installation"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.contains("RENotepadNonExistentPdfCreateRenderer not found in kernel32.dll"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn dynamic_loader_rejects_unterminated_symbol() {
+        let err = load_pdf_create_renderer_from("kernel32.dll", b"GetCurrentProcessId").unwrap_err();
+        assert!(err.contains("Invalid PDF renderer symbol name"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn dynamic_loader_resolves_pdf_create_renderer_on_windows() {
+        let resolved = pdf_create_renderer_fn();
+        assert!(
+            resolved.is_ok(),
+            "expected windows.data.pdf.dll / PdfCreateRenderer to resolve on Windows 11: {:?}",
+            resolved.err()
+        );
     }
 }
