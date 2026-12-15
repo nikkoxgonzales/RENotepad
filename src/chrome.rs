@@ -359,6 +359,11 @@ impl Chrome {
     /// Paint the whole chrome band (strip + menu bar + seam), double-buffered.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, hdc: HDC, l: &Layout, width: i32, tabs: &[TabView], active: usize, window_active: bool, maximized: bool) {
+        if theme::has_backdrop() {
+            if self.paint_glass(hdc, l, width, tabs, active, window_active, maximized) {
+                return;
+            }
+        }
         let p = theme::palette();
         let h = self.top_height();
         unsafe {
@@ -480,6 +485,216 @@ impl Chrome {
             SelectObject(mem, old_bmp);
             DeleteObject(bmp);
             DeleteDC(mem);
+        }
+    }
+
+    /// Paint the chrome band onto a 32-bit premultiplied BGRA DIB surface so
+    /// Windows 11 Mica / Acrylic backdrops show cleanly through the title bar
+    /// and subtly through the menu bar while keeping all text and glyphs crisp.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_glass(
+        &self,
+        hdc: HDC,
+        l: &Layout,
+        width: i32,
+        tabs: &[TabView],
+        active: usize,
+        window_active: bool,
+        maximized: bool,
+    ) -> bool {
+        let h = self.top_height();
+        let Some(mut glass) = theme::GlassSurface::new(hdc, width, h) else {
+            return false;
+        };
+        self.render_glass(&mut glass, l, width, tabs, active, window_active, maximized);
+        glass.blit_to(hdc, 0, 0);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_glass(
+        &self,
+        glass: &mut theme::GlassSurface,
+        l: &Layout,
+        width: i32,
+        tabs: &[TabView],
+        active: usize,
+        window_active: bool,
+        maximized: bool,
+    ) {
+        let p = theme::palette();
+        let dark = theme::is_dark();
+        let acrylic = theme::backdrop() == crate::settings::Backdrop::Acrylic;
+        let h = self.top_height();
+        let strip_h = self.s(STRIP_H);
+        // Translucent menu bar and active tab so Mica/Acrylic breathes through
+        // while keeping labels and active tab contrast crisp.
+        let surface_alpha: u8 = if acrylic { 185 } else { 210 };
+        let hover_tint = if dark { theme::rgb(255, 255, 255) } else { theme::rgb(0, 0, 0) };
+        let hover_alpha: u8 = if dark { 20 } else { 14 };
+        let press_alpha: u8 = if dark { 14 } else { 22 };
+
+        // Tab strip (0..strip_h) stays alpha = 0 so Mica / Acrylic shows directly through.
+        glass.fill_alpha(&rect(0, strip_h, width, h - 1), p.surface, surface_alpha);
+        glass.fill_alpha(&rect(0, h - 1, width, h), p.line, 150);
+
+        let ic = self.s(ICON);
+        let iy = (self.s(TAB_TOP) + strip_h - ic) / 2;
+        glass.draw_icon(self.s(ICON_X), iy, self.icon, ic);
+
+        self.paint_tabs_glass(glass, l, tabs, active, p, surface_alpha, hover_tint, hover_alpha);
+
+        if self.hover == Hit::NewTab {
+            glass.round_rect_alpha(l.new_tab, self.s(4), false, hover_tint, hover_alpha);
+        }
+        glass_glyph(glass, self.glyph_12, GLYPH_ADD, &l.new_tab, p.text);
+        if self.pressed == Hit::TabList {
+            glass.round_rect_alpha(l.tab_list, self.s(4), false, hover_tint, press_alpha);
+        } else if self.hover == Hit::TabList {
+            glass.round_rect_alpha(l.tab_list, self.s(4), false, hover_tint, hover_alpha);
+        }
+        glass_glyph(glass, self.glyph_10, GLYPH_CHEVRON_DOWN, &l.tab_list, p.text);
+
+        let glyphs = [GLYPH_MIN, if maximized { GLYPH_RESTORE } else { GLYPH_MAX }, GLYPH_CLOSE];
+        for (k, (r, hit)) in l.buttons.iter().zip([Hit::Min, Hit::Max, Hit::Close]).enumerate() {
+            let close = k == 2;
+            let mut fg = if window_active { p.text } else { p.text_inactive };
+            if self.pressed == hit {
+                if close {
+                    glass.fill_alpha(r, p.close_pressed, 255);
+                    fg = p.close_text;
+                } else {
+                    glass.fill_alpha(r, hover_tint, press_alpha);
+                    fg = p.text;
+                }
+            } else if self.hover == hit {
+                if close {
+                    glass.fill_alpha(r, p.close_hover, 255);
+                    fg = p.close_text;
+                } else {
+                    glass.fill_alpha(r, hover_tint, hover_alpha);
+                    fg = p.text;
+                }
+            }
+            glass_glyph(glass, self.glyph_10, glyphs[k], r, fg);
+        }
+
+        for (i, r) in l.menus.iter().enumerate() {
+            if self.open_menu == Some(i) {
+                glass.round_rect_alpha(*r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::Menu(i) {
+                glass.round_rect_alpha(*r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            if i == SETTINGS_MENU {
+                glass_glyph(glass, self.glyph_16, GLYPH_SETTINGS, r, p.text);
+                if self.update_dot {
+                    let scale = self.dpi as f32 / 96.0;
+                    let cx = (r.left + r.right) as f32 / 2.0 + 8.5 * scale;
+                    let cy = (r.top + r.bottom) as f32 / 2.0 - 6.5 * scale;
+                    glass.circle_alpha(cx, cy, 3.0 * scale, p.accent, 255);
+                }
+            } else {
+                let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | if self.show_accel { 0 } else { DT_HIDEPREFIX };
+                glass_text(glass, self.menu_font, menu_labels()[i], r, p.text, flags);
+            }
+        }
+
+        if let (Some(r), Some(on)) = (l.pane, self.pane) {
+            if self.pressed == Hit::Pane {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::Pane {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, if on { GLYPH_CLOSE_PANE } else { GLYPH_OPEN_PANE }, &r, p.text);
+        }
+
+        if let (Some(r), Some(on)) = (l.line_numbers, self.line_numbers) {
+            if self.pressed == Hit::LineNumbers {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::LineNumbers || on {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
+        }
+
+        if let (Some(r), Some(mode)) = (l.preview, self.preview) {
+            if self.pressed == Hit::Preview {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::Preview {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            let icon = rect(r.left + self.s(PREVIEW_PAD), r.top, r.left + self.s(PREVIEW_PAD) + self.s(ICON), r.bottom);
+            let g = match mode {
+                ModeButton::MarkdownPreview => GLYPH_PLAY,
+                ModeButton::MarkdownEdit => GLYPH_EDIT,
+                ModeButton::ViewCode | ModeButton::ViewHex | ModeButton::ViewRaw => GLYPH_CODE,
+                ModeButton::ViewTable => GLYPH_TABLE,
+                ModeButton::ViewImage => GLYPH_IMAGE,
+            };
+            glass_glyph(glass, self.glyph_12, g, &icon, p.text);
+            let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
+            glass_text(glass, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        if let Some(r) = l.default_btn {
+            let fg = if self.pressed == Hit::DefaultApp {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+                p.text
+            } else if self.hover == Hit::DefaultApp {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+                p.text
+            } else {
+                p.text_inactive
+            };
+            glass_text(glass, self.tab_font, DEFAULT_BTN_LABEL, &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_tabs_glass(
+        &self,
+        glass: &mut theme::GlassSurface,
+        l: &Layout,
+        tabs: &[TabView],
+        active: usize,
+        p: &Palette,
+        surface_alpha: u8,
+        hover_tint: u32,
+        hover_alpha: u8,
+    ) {
+        let hovered_tab = match self.hover {
+            Hit::Tab(i) | Hit::TabClose(i) => Some(i),
+            _ => None,
+        };
+        for (k, &(i, r)) in l.tabs.iter().enumerate() {
+            let is_active = i == active;
+            let hovered = hovered_tab == Some(i);
+            if is_active {
+                glass.round_rect_alpha(r, self.s(TAB_RADIUS), true, p.surface, surface_alpha);
+            } else if hovered {
+                let hr = rect(r.left + self.s(2), r.top + self.s(2), r.right - self.s(2), r.bottom - self.s(4));
+                glass.round_rect_alpha(hr, self.s(6), false, hover_tint, hover_alpha);
+            } else {
+                let next = l.tabs.get(k + 1).map(|t| t.0);
+                if next.is_some_and(|n| n != active && Some(n) != hovered_tab) {
+                    let y = (r.top + r.bottom) / 2;
+                    glass.fill_alpha(&rect(r.right - 1, y - self.s(8), r.right, y + self.s(8)), p.separator, 90);
+                }
+            }
+            let Some(tab) = tabs.get(i) else { continue };
+            let close = self.tab_close_rect(&r);
+            let title = rect(r.left + self.s(TAB_PAD), r.top, close.left - self.s(2), r.bottom);
+            let fg = if is_active { p.text } else { p.text_secondary };
+            glass_text(glass, self.tab_font, &tab.title, &title, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if tab.modified && !hovered {
+                let (cx, cy) = ((close.left + close.right) as f32 / 2.0, (close.top + close.bottom) as f32 / 2.0);
+                glass.circle_alpha(cx, cy, self.s(3) as f32, fg, 255);
+            } else {
+                if self.hover == Hit::TabClose(i) {
+                    let cr = rect(close.left + self.s(1), close.top + self.s(1), close.right - self.s(1), close.bottom - self.s(1));
+                    glass.round_rect_alpha(cr, self.s(4), false, hover_tint, hover_alpha);
+                }
+                glass_glyph(glass, self.glyph_10, GLYPH_CLOSE, &close, fg);
+            }
         }
     }
 
@@ -624,6 +839,15 @@ fn glyph(hdc: HDC, font: HFONT, code: u16, r: &RECT, color: u32) {
     }
 }
 
+fn glass_text(glass: &mut theme::GlassSurface, font: HFONT, s: &str, r: &RECT, color: u32, flags: u32) {
+    let t: Vec<u16> = s.encode_utf16().collect();
+    glass.draw_text(font, &t, r, color, flags);
+}
+
+fn glass_glyph(glass: &mut theme::GlassSurface, font: HFONT, code: u16, r: &RECT, color: u32) {
+    glass.draw_text(font, &[code], r, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
 /// Formats a tab title for a Win32 popup menu item: prefixes `*` when modified
 /// and escapes `&` as `&&` so filenames containing ampersands do not become mnemonics.
 pub fn format_tab_menu_label(title: &str, modified: bool) -> String {
@@ -687,5 +911,37 @@ mod tests {
         let l = chrome.layout(600, 20, 10);
         assert!(l.tab_list.left > l.new_tab.right);
         assert!(l.tab_list.right <= l.buttons[0].left);
+    }
+
+    #[test]
+    fn glass_chrome_leaves_drag_strip_transparent_and_renders_opaque_text() {
+        let mut chrome = Chrome::new(96);
+        let w = 800;
+        let h = chrome.top_height();
+        let l = chrome.layout(w, 2, 0);
+        let tabs = [
+            TabView { title: "README.md".into(), modified: false },
+            TabView { title: "notes.txt".into(), modified: true },
+        ];
+        unsafe {
+            let hdc = GetDC(std::ptr::null_mut());
+            let mut glass = theme::GlassSurface::new(hdc, w, h).expect("glass surface");
+            chrome.render_glass(&mut glass, &l, w, &tabs, 0, true, false);
+            let px = glass.pixels();
+            // Empty drag area in the tab strip (between tab_list and caption buttons) must stay transparent (alpha = 0).
+            let drag_x = ((l.tab_list.right + l.buttons[0].left) / 2) as usize;
+            let drag_y = 8usize;
+            assert_eq!(px[drag_y * w as usize + drag_x] >> 24, 0, "drag strip must stay transparent for DWM backdrop");
+            // Menu bar row must have translucent non-zero alpha (< 255) so backdrop breathes through.
+            let menu_y = (h - 4) as usize;
+            let menu_alpha = px[menu_y * w as usize + drag_x] >> 24;
+            assert!(menu_alpha > 100 && menu_alpha < 255, "menu bar should be translucent, got alpha={menu_alpha}");
+            // Active tab region must contain non-zero alpha pixels from tab surface and text.
+            let active_r = l.tabs[0].1;
+            let mid_x = ((active_r.left + active_r.right) / 2) as usize;
+            let mid_y = ((active_r.top + active_r.bottom) / 2) as usize;
+            assert!(px[mid_y * w as usize + mid_x] >> 24 > 100, "active tab should have visible alpha");
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
     }
 }
