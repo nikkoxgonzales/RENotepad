@@ -134,7 +134,12 @@ pub struct Args {
     pub import_recent: bool,
     /// /PinToJumpList file: pin the file to the jump list, no window (RENotepad only).
     pub pin: bool,
+    /// --new-window / /NewWindow: always open a fresh window.
+    pub new_window: bool,
+    /// --test-instance: isolate from single-instance forwarding.
+    pub test_instance: bool,
     pub file: Option<String>,
+    pub files: Vec<String>,
 }
 
 /// The long switch at the start of `rest`, if it's `name` as a whole word:
@@ -165,6 +170,16 @@ pub fn parse_args(cmdline: &str) -> Args {
             rest = tail.trim_start();
             continue;
         }
+        if let Some(tail) = long_switch(rest, "--new-window").or_else(|| long_switch(rest, "/NewWindow")) {
+            args.new_window = true;
+            rest = tail.trim_start();
+            continue;
+        }
+        if let Some(tail) = long_switch(rest, "--test-instance") {
+            args.test_instance = true;
+            rest = tail.trim_start();
+            continue;
+        }
         let lower = rest.get(..2).map(str::to_ascii_lowercase);
         let switch_end = rest.as_bytes().get(2).is_none_or(|c| *c == b' ' || *c == b'\t');
         match lower.as_deref() {
@@ -175,11 +190,37 @@ pub fn parse_args(cmdline: &str) -> Args {
         }
         rest = rest[2..].trim_start();
     }
-    let file = rest.trim();
-    let file = file.strip_prefix('"').map_or(file, |f| f.strip_suffix('"').unwrap_or(f));
-    if !file.is_empty() {
-        args.file = Some(file.to_string());
+    let trimmed = rest.trim();
+    if !trimmed.is_empty() {
+        if trimmed.starts_with('"') {
+            let mut cur = trimmed;
+            while !cur.is_empty() {
+                cur = cur.trim_start();
+                if let Some(after_q) = cur.strip_prefix('"') {
+                    if let Some(end) = after_q.find('"') {
+                        let item = &after_q[..end];
+                        if !item.is_empty() {
+                            args.files.push(item.to_string());
+                        }
+                        cur = &after_q[end + 1..];
+                    } else {
+                        if !after_q.is_empty() {
+                            args.files.push(after_q.to_string());
+                        }
+                        break;
+                    }
+                } else {
+                    if !cur.is_empty() {
+                        args.files.push(cur.to_string());
+                    }
+                    break;
+                }
+            }
+        } else {
+            args.files.push(trimmed.to_string());
+        }
     }
+    args.file = args.files.first().cloned();
     args
 }
 
@@ -247,6 +288,20 @@ mod tests {
         assert_eq!((String::from_utf16(&out).unwrap(), n), ("a--b--c".into(), 2));
         let (out, n) = replace_all(&w("Cat cat"), &w("cat"), &w("dog"), false);
         assert_eq!((String::from_utf16(&out).unwrap(), n), ("dog dog".into(), 2));
+    }
+
+    #[test]
+    fn args_new_window_test_instance_and_multi_quoted() {
+        let a = parse_args(r#""C:\x\np.exe" --new-window "C:\a.txt" "C:\b c.txt""#);
+        assert!(a.new_window);
+        assert!(!a.test_instance);
+        assert_eq!(a.files, vec![r"C:\a.txt", r"C:\b c.txt"]);
+        assert_eq!(a.file.as_deref(), Some(r"C:\a.txt"));
+
+        let b = parse_args(r#""C:\x\np.exe" --test-instance C:\my notes.txt"#);
+        assert!(b.test_instance);
+        assert_eq!(b.files, vec![r"C:\my notes.txt"]);
+        assert_eq!(b.file.as_deref(), Some(r"C:\my notes.txt"));
     }
 
     #[test]

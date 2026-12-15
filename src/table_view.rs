@@ -579,8 +579,22 @@ pub fn parse_csv_tsv(text: &str, path: &str) -> TableModel {
 }
 
 fn write_excel_serial(out: &mut String, serial: f64) {
-    let days = serial.floor() as i64;
+    if !serial.is_finite() {
+        return;
+    }
+    let mut days = serial.floor() as i64;
     let frac = serial - (days as f64);
+    let mut has_time = frac.abs() >= 1e-6;
+    let mut total_secs = if has_time {
+        (frac * 86400.0).round() as u32
+    } else {
+        0
+    };
+    if total_secs >= 86400 {
+        days = days.saturating_add(1);
+        total_secs = 0;
+        has_time = true;
+    }
     let adj = if days >= 60 { days - 2 } else { days - 1 };
     let z = (adj - 25567) + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -592,11 +606,10 @@ fn write_excel_serial(out: &mut String, serial: f64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    if frac.abs() < 1e-6 {
+    if !has_time {
         let _ = write!(out, "{y:04}-{m:02}-{d:02}");
     } else {
-        let total_secs = (frac * 86400.0).round() as u32;
-        let hh = (total_secs / 3600) % 24;
+        let hh = total_secs / 3600;
         let mm = (total_secs % 3600) / 60;
         let ss = total_secs % 60;
         let _ = write!(out, "{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}");
@@ -2642,5 +2655,14 @@ David,50,Davao
 
         let id = build_filtered_order(sheet, "   ", None);
         assert!(id.is_empty());
+    }
+
+    #[test]
+    fn excel_serial_date_midnight_rounding_carries_day_and_handles_non_finite() {
+        // 45292.0 is 2024-01-01; 45292.999999 is 2024-01-01 23:59:59.9136 -> rounds to 2024-01-02 00:00:00.
+        assert_eq!(format_excel_serial(45292.999999), "2024-01-02 00:00:00");
+        // Non-finite serials must not produce a bogus 1899-12-30 date.
+        assert_eq!(format_excel_serial(f64::NAN), "");
+        assert_eq!(format_excel_serial(f64::INFINITY), "");
     }
 }

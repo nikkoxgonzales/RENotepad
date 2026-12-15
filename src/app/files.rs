@@ -443,6 +443,10 @@ impl App {
         }
         unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 0, 0) };
         self.doc_mut().hist.mark_saved();
+        if let Some(dir) = crate::session::default_session_dir() {
+            crate::session::cleanup_buffer(&dir, &crate::session::buffer_filename(self.doc().session_id));
+        }
+        self.schedule_autosave();
         self.update_title();
         self.invalidate_chrome();
         self.update_status();
