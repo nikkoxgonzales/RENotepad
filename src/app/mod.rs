@@ -2235,6 +2235,45 @@ impl App {
         }
     }
 
+    /// Opens a native popup menu under the tab list chevron button listing all open tabs.
+    fn track_tab_list_menu(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        self.chrome.pressed = Hit::TabList;
+        self.chrome.hover = Hit::Nothing;
+        self.invalidate_chrome();
+        unsafe { UpdateWindow(self.hwnd) };
+        let l = self.chrome_layout();
+        let mut r = l.tab_list;
+        let picked = unsafe {
+            MapWindowPoints(self.hwnd, std::ptr::null_mut(), (&mut r as *mut RECT).cast(), 2);
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                0
+            } else {
+                for i in 0..self.docs.len() {
+                    let label = chrome::format_tab_menu_label(&self.tab_title(i), self.doc_modified(i));
+                    let w = wide(&label);
+                    let flags = MF_STRING | if i == self.cur { MF_CHECKED } else { 0 };
+                    AppendMenuW(menu, flags, i + 1, w.as_ptr());
+                }
+                let tpm = TPMPARAMS { cbSize: std::mem::size_of::<TPMPARAMS>() as u32, rcExclude: r };
+                let cmd = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_RETURNCMD, r.left, r.bottom, self.hwnd, &tpm);
+                DestroyMenu(menu);
+                cmd
+            }
+        };
+        self.chrome.pressed = Hit::Nothing;
+        self.invalidate_chrome();
+        if picked > 0 {
+            let idx = (picked - 1) as usize;
+            if idx < self.docs.len() {
+                self.switch_to(idx);
+            }
+        }
+    }
+
     /// Fill File › Recent files from the registry; another window may have changed it.
     fn fill_recent_menu(&self) {
         unsafe {
@@ -2866,7 +2905,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -2918,6 +2957,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.invalidate_chrome();
                     SetCapture(hwnd);
                 }
+                Hit::TabList => a.track_tab_list_menu(),
                 Hit::Menu(i) => a.track_menu(i, false),
                 _ => {}
             }
