@@ -2313,7 +2313,8 @@ impl App {
             let ck = |id: u16, on: bool| {
                 CheckMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
             };
-            en(IDM_UNDO, editing && self.doc().hist.can_undo());
+            let pdf_modified = !self.pdf_view().is_null() && pdf_view::is_modified(self.pdf_view());
+            en(IDM_UNDO, (editing && self.doc().hist.can_undo()) || pdf_modified);
             en(IDM_REDO, editing && self.doc().hist.can_redo());
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);

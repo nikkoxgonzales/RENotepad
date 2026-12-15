@@ -16,6 +16,7 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_
 use windows_sys::Win32::UI::Controls::{EM_SETMARGINS, EM_SETSEL, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "RENotepadDialog";
@@ -61,6 +62,8 @@ pub struct Spec<'a> {
     /// The app icon beside the title.
     pub icon: bool,
     pub input: Option<Input<'a>>,
+    /// Optional clickable link (display_text, url) shown below the body text.
+    pub link: Option<(&'a str, &'a str)>,
 }
 
 pub struct Answer {
@@ -206,6 +209,11 @@ struct State {
     text_rc: RECT,
     icon: HICON,
     icon_px: i32,
+    link_label: Vec<u16>,
+    link_url: Vec<u16>,
+    link_rc: Option<RECT>,
+    link_hover: Cell<bool>,
+    link_pressed: Cell<bool>,
     input_rc: Option<RECT>,
     buttons: Vec<Button>,
     title_font: HFONT,
@@ -283,7 +291,10 @@ impl State {
         let n = spec.buttons.len().max(1) as i32;
         let widest_caption = spec.buttons.iter().map(|b| measure(text_font, &b.0.replace('&', "").encode_utf16().collect::<Vec<_>>(), None).0).max().unwrap_or(0);
         let buttons_need = (widest_caption + s(BUTTON_PAD) * 2) * n.max(2) + s(BUTTON_GAP) * (n.max(2) - 1);
-        let content_need = measure(text_font, &text, None).0.max(measure(title_font, &title, None).0 + icon_off).max(buttons_need);
+        let link_label: Vec<u16> = spec.link.map(|(l, _)| l.encode_utf16().collect()).unwrap_or_default();
+        let link_url: Vec<u16> = spec.link.map(|(_, u)| wide(u)).unwrap_or_default();
+        let link_w = if link_label.is_empty() { 0 } else { measure(text_font, &link_label, None).0 };
+        let content_need = measure(text_font, &text, None).0.max(link_w).max(measure(title_font, &title, None).0 + icon_off).max(buttons_need);
         let w = (content_need + s(PAD) * 2).clamp(s(MIN_W), s(MAX_W));
         let content = w - s(PAD) * 2;
 
@@ -293,6 +304,15 @@ impl State {
         let text_h = if text.is_empty() { 0 } else { measure(text_font, &text, Some(content)).1 };
         let text_rc = RECT { left: s(PAD), top: text_top, right: w - s(PAD), bottom: text_top + text_h };
         let mut y = text_rc.bottom;
+        let link_rc = if !link_label.is_empty() {
+            y += s(10);
+            let (lw, lh) = measure(text_font, &link_label, Some(content));
+            let rc = RECT { left: s(PAD), top: y, right: (s(PAD) + lw).min(w - s(PAD)), bottom: y + lh };
+            y = rc.bottom;
+            Some(rc)
+        } else {
+            None
+        };
         let input_rc = spec.input.as_ref().map(|_| {
             y += s(INPUT_GAP);
             let rc = RECT { left: s(PAD), top: y, right: w - s(PAD), bottom: y + s(INPUT_H) };
@@ -329,6 +349,11 @@ impl State {
             text_rc,
             icon,
             icon_px,
+            link_label,
+            link_url,
+            link_rc,
+            link_hover: Cell::new(false),
+            link_pressed: Cell::new(false),
             input_rc,
             buttons,
             title_font,
@@ -351,6 +376,10 @@ impl State {
 
     fn button_at(&self, x: i32, y: i32) -> Option<usize> {
         self.buttons.iter().position(|b| x >= b.rc.left && x < b.rc.right && y >= b.rc.top && y < b.rc.bottom)
+    }
+
+    fn link_at(&self, x: i32, y: i32) -> bool {
+        self.link_rc.is_some_and(|rc| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom)
     }
 
     /// Tab order: the text box, then the buttons.
@@ -620,7 +649,7 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
                     (Some(input), 0) => match (input.check)(&crate::dialogs::get_text(st.edit.get())) {
                         Ok(()) => true,
                         Err(e) => {
-                            show(dlg, &Spec { title: spec.title, text: &e, buttons: &[("OK", IDOK)], icon: false, input: None });
+                            show(dlg, &Spec { title: spec.title, text: &e, buttons: &[("OK", IDOK)], icon: false, input: None, link: None });
                             set_focus(&st, dlg, Focus::Input);
                             false
                         }
@@ -680,6 +709,19 @@ unsafe fn paint(st: &State, hdc: HDC) {
     SelectObject(hdc, st.text_font);
     SetTextColor(hdc, c.text);
     DrawTextW(hdc, st.text.as_ptr(), st.text.len() as i32, &mut rc, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+
+    if let Some(lrc) = st.link_rc {
+        let hovered = st.link_hover.get();
+        let dark_card = (c.body & 0xFF) < 128;
+        let base_link = if dark_card { 0x00FF_CD60 } else { 0x00B8_5F00 };
+        let hover_link = if dark_card { 0x00FF_E399 } else { 0x0092_3E00 };
+        let link_col = if hovered { hover_link } else { base_link };
+        SetTextColor(hdc, link_col);
+        let mut draw_rc = lrc;
+        DrawTextW(hdc, st.link_label.as_ptr(), st.link_label.len() as i32, &mut draw_rc, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        let ul_y = lrc.bottom - 1;
+        theme::fill(hdc, &RECT { left: lrc.left, top: ul_y, right: lrc.right, bottom: ul_y + 1 }, link_col);
+    }
 
     let focus = st.focus.get();
     if let Some(rc) = st.input_rc {
@@ -769,10 +811,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+                if st.link_at(pt.x, pt.y) {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+                    return 1;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point();
             let hit = st.button_at(x, y);
-            if st.hover.replace(hit) != hit {
+            let lh = st.link_at(x, y);
+            if st.hover.replace(hit) != hit || st.link_hover.replace(lh) != lh {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             if !st.tracking.replace(true) {
@@ -783,14 +838,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSELEAVE => {
             st.tracking.set(false);
-            if st.hover.replace(None).is_some() {
+            let b_chg = st.hover.replace(None).is_some();
+            let l_chg = st.link_hover.replace(false);
+            if b_chg || l_chg {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point();
-            if let Some(i) = st.button_at(x, y) {
+            if st.link_at(x, y) {
+                st.link_pressed.set(true);
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if let Some(i) = st.button_at(x, y) {
                 st.pressed.set(Some(i));
                 st.hover.set(Some(i));
                 SetCapture(hwnd);
@@ -799,7 +860,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
-            if let Some(i) = st.pressed.take() {
+            if st.link_pressed.replace(false) {
+                ReleaseCapture();
+                let (x, y) = point();
+                if st.link_at(x, y) && !st.link_url.is_empty() {
+                    let op = wide("open");
+                    ShellExecuteW(hwnd, op.as_ptr(), st.link_url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+                }
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if let Some(i) = st.pressed.take() {
                 ReleaseCapture();
                 let (x, y) = point();
                 if st.button_at(x, y) == Some(i) {
@@ -811,7 +880,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CAPTURECHANGED => {
-            if st.pressed.take().is_some() {
+            let b_chg = st.pressed.take().is_some();
+            let l_chg = st.link_pressed.replace(false);
+            if b_chg || l_chg {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0

@@ -183,7 +183,7 @@ use crate::content_dialog::{self, Input, Spec};
 /// Replacement for MessageBox in the Windows 11 style. `buttons` are (caption, id);
 /// the first is the accent button and has the focus.
 pub fn message_box(owner: HWND, title: &str, text: &str, buttons: &[(&str, i32)]) -> i32 {
-    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None }).id
+    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, link: None }).id
 }
 
 /// Returns the 1-based line the user asked for.
@@ -199,6 +199,7 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
         buttons: &[("Go to", IDOK), ("Cancel", IDCANCEL)],
         icon: false,
         input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
+        link: None,
     };
     let answer = content_dialog::show(owner, &spec);
     if answer.id == IDOK { answer.input.trim().parse().ok() } else { None }
@@ -214,6 +215,7 @@ pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&s
         buttons: &[("Create", IDOK), ("Cancel", IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: false, check }),
+        link: None,
     };
     let answer = content_dialog::show(owner, &spec);
     (answer.id == IDOK).then_some(answer.input)
@@ -240,6 +242,7 @@ pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option
         buttons: &[("Open", IDOK), ("Cancel", IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: true, check: &check }),
+        link: None,
     };
     let answer = content_dialog::show(owner, &spec);
     (answer.id == IDOK).then_some(answer.input)
@@ -255,8 +258,17 @@ Fast, offline, and focused: no Copilot, no Bing, no sign-in, and no telemetry.
 
 MIT licensed.";
 
+pub const REPO_URL: &str = "https://github.com/nikkoxgonzales/RENotepad";
+
 pub fn about(owner: HWND) {
     let text = format!("Version {} \u{b7} by Nikko Gonzales\n\n{STORY}", env!("CARGO_PKG_VERSION"));
-    let spec = Spec { title: crate::app::APP_NAME, text: &text, buttons: &[("OK", IDOK)], icon: true, input: None };
+    let spec = Spec {
+        title: crate::app::APP_NAME,
+        text: &text,
+        buttons: &[("OK", IDOK)],
+        icon: true,
+        input: None,
+        link: Some((REPO_URL, REPO_URL)),
+    };
     content_dialog::show(owner, &spec);
 }

@@ -24,14 +24,23 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PdfCreateRenderer, PDF_RENDER_PARAMS};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -99,10 +108,40 @@ impl PdfTool {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ToolbarHit {
     Tool(PdfTool),
+    Image,
     Color(usize),
     Undo,
     Save,
     Print,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ImageDrag {
+    Move {
+        idx: usize,
+        page: usize,
+        start_x: f32,
+        start_y: f32,
+        orig_x: f32,
+        orig_y: f32,
+    },
+    Resize {
+        idx: usize,
+        page: usize,
+        corner: Corner,
+        orig_x: f32,
+        orig_y: f32,
+        orig_w: f32,
+        orig_h: f32,
+    },
 }
 
 struct D2dPdfEngine {
@@ -297,6 +336,8 @@ struct PdfState {
     active_ink: Option<(usize, Vec<(f32, f32)>)>,
     active_hl: Option<(usize, f32, f32, f32, f32)>,
     pending_text: Option<PendingText>,
+    selected_ann: Option<usize>,
+    image_drag: Option<ImageDrag>,
 }
 
 impl PdfState {
@@ -466,52 +507,183 @@ impl PdfState {
         if tb_h <= 0 {
             return Vec::new();
         }
-        let mut out = Vec::with_capacity(14);
-        let pad_x = self.s(8);
-        let gap = self.s(4);
+        let compact = vp_w < self.s(600);
+        let mut out = Vec::with_capacity(16);
+        let pad_x = self.s(if compact { 6 } else { 8 });
+        let gap = self.s(if compact { 3 } else { 4 });
         let btn_h = self.s(24);
         let y0 = (tb_h - btn_h) / 2;
         let y1 = y0 + btn_h;
 
-        let mut x = pad_x;
-        for (tool, w_dp) in [
-            (PdfTool::Pan, 48),
-            (PdfTool::Text, 44),
-            (PdfTool::Draw, 46),
-            (PdfTool::Highlight, 66),
-            (PdfTool::Erase, 48),
-        ] {
-            let w = self.s(w_dp);
-            out.push((ToolbarHit::Tool(tool), RECT { left: x, top: y0, right: x + w, bottom: y1 }));
-            x += w + gap;
-        }
-
-        // Color swatches
-        x += self.s(8);
-        let sw_sz = self.s(18);
-        let sy0 = (tb_h - sw_sz) / 2;
-        for i in 0..SWATCH_COLORS.len() {
-            out.push((
-                ToolbarHit::Color(i),
-                RECT { left: x, top: sy0, right: x + sw_sz, bottom: sy0 + sw_sz },
-            ));
-            x += sw_sz + self.s(6);
-        }
-
-        // Right-aligned actions: Print, Save, Undo
+        // Reserve right-aligned actions first so Save/Undo/Print stay accessible in narrow windows.
+        let mut right_items = Vec::with_capacity(3);
         let mut rx = vp_w - pad_x;
-        for (hit, w_dp) in [
-            (ToolbarHit::Print, 48),
-            (ToolbarHit::Save, 50),
-            (ToolbarHit::Undo, 48),
-        ] {
+        let right_specs = if compact {
+            [(ToolbarHit::Print, 36), (ToolbarHit::Save, 44), (ToolbarHit::Undo, 40)]
+        } else {
+            [(ToolbarHit::Print, 46), (ToolbarHit::Save, 50), (ToolbarHit::Undo, 46)]
+        };
+        for (hit, w_dp) in right_specs {
             let w = self.s(w_dp);
-            if rx - w > x + self.s(6) {
-                out.push((hit, RECT { left: rx - w, top: y0, right: rx, bottom: y1 }));
+            if rx - w >= pad_x {
+                right_items.push((hit, RECT { left: rx - w, top: y0, right: rx, bottom: y1 }));
                 rx -= w + gap;
             }
         }
+        let max_left_x = rx - self.s(4);
+
+        let mut x = pad_x;
+        let left_specs: [(ToolbarHit, i32); 6] = if compact {
+            [
+                (ToolbarHit::Tool(PdfTool::Pan), 38),
+                (ToolbarHit::Tool(PdfTool::Text), 36),
+                (ToolbarHit::Tool(PdfTool::Draw), 38),
+                (ToolbarHit::Tool(PdfTool::Highlight), 30),
+                (ToolbarHit::Tool(PdfTool::Erase), 40),
+                (ToolbarHit::Image, 34),
+            ]
+        } else {
+            [
+                (ToolbarHit::Tool(PdfTool::Pan), 46),
+                (ToolbarHit::Tool(PdfTool::Text), 42),
+                (ToolbarHit::Tool(PdfTool::Draw), 44),
+                (ToolbarHit::Tool(PdfTool::Highlight), 62),
+                (ToolbarHit::Tool(PdfTool::Erase), 46),
+                (ToolbarHit::Image, 48),
+            ]
+        };
+        for (hit, w_dp) in left_specs {
+            let w = self.s(w_dp);
+            if x + w <= max_left_x {
+                out.push((hit, RECT { left: x, top: y0, right: x + w, bottom: y1 }));
+                x += w + gap;
+            }
+        }
+
+        // Color swatches (hidden only if window is extremely narrow)
+        let sw_sz = self.s(if compact { 14 } else { 18 });
+        let sw_gap = self.s(if compact { 4 } else { 5 });
+        let sw_total = (SWATCH_COLORS.len() as i32) * (sw_sz + sw_gap);
+        if x + self.s(4) + sw_total <= max_left_x {
+            x += self.s(4);
+            let sy0 = (tb_h - sw_sz) / 2;
+            for i in 0..SWATCH_COLORS.len() {
+                out.push((
+                    ToolbarHit::Color(i),
+                    RECT { left: x, top: sy0, right: x + sw_sz, bottom: sy0 + sw_sz },
+                ));
+                x += sw_sz + sw_gap;
+            }
+        }
+
+        out.extend(right_items);
         out
+    }
+
+    fn insert_image_from_path(&mut self, hwnd: HWND, path: &str) -> Result<(), String> {
+        let (img_w, img_h, rgba) = decode_image_rgba(path)?;
+        let total = self.page_count();
+        if total == 0 {
+            return Err("There is no PDF page to place the image on.".into());
+        }
+        let page = self.current_page.min(total - 1);
+        let (pw, ph) = self.page_sizes[page];
+        let pw_f = pw as f32;
+        let ph_f = ph as f32;
+        let aspect = (img_w as f32) / (img_h.max(1) as f32);
+        let mut w_dip = (pw_f * 0.35).min(img_w as f32).clamp(72.0, 260.0);
+        let mut h_dip = w_dip / aspect.max(0.05);
+        if h_dip > ph_f * 0.45 {
+            h_dip = ph_f * 0.45;
+            w_dip = h_dip * aspect;
+        }
+        w_dip = w_dip.min((pw_f - 16.0).max(24.0));
+        h_dip = h_dip.min((ph_f - 16.0).max(24.0));
+
+        // Center within the currently visible portion of the target page when possible.
+        let (mut cx_dip, mut cy_dip) = (pw_f * 0.5, ph_f * 0.5);
+        let (_cw, _ch, rects) = self.sync_scrollbars(hwnd);
+        if let Some(r) = rects.get(page) {
+            unsafe {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let tb_h = self.tb_h();
+                let vis_t = (self.scroll_y).max(r.top);
+                let vis_b = (self.scroll_y + (rc.bottom - tb_h).max(1)).min(r.bottom);
+                let vis_l = (self.scroll_x).max(r.left);
+                let vis_r = (self.scroll_x + rc.right.max(1)).min(r.right);
+                let scale = self.effective_scale.max(0.01);
+                if vis_b > vis_t && vis_r > vis_l {
+                    cx_dip = (((vis_l + vis_r) / 2 - r.left) as f64 / scale) as f32;
+                    cy_dip = (((vis_t + vis_b) / 2 - r.top) as f64 / scale) as f32;
+                }
+            }
+        }
+        let x_dip = (cx_dip - w_dip * 0.5).clamp(4.0, (pw_f - w_dip - 4.0).max(4.0));
+        let y_dip = (cy_dip - h_dip * 0.5).clamp(4.0, (ph_f - h_dip - 4.0).max(4.0));
+
+        self.annotations.push(PdfAnnotation::Image {
+            page,
+            x: x_dip,
+            y: y_dip,
+            w: w_dip,
+            h: h_dip,
+            img_w,
+            img_h,
+            rgba,
+        });
+        self.selected_ann = Some(self.annotations.len() - 1);
+        self.select_tool(PdfTool::Pan);
+        unsafe {
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+        }
+        Ok(())
+    }
+
+    fn hit_image_handle(&mut self, hwnd: HWND, cx: i32, cy: i32) -> Option<(usize, Corner)> {
+        let idx = self.selected_ann?;
+        let PdfAnnotation::Image { page, x, y, w, h, .. } = self.annotations.get(idx)? else {
+            return None;
+        };
+        let (page, x, y, w, h) = (*page, *x, *y, *w, *h);
+        let tb_h = self.tb_h();
+        if cy < tb_h {
+            return None;
+        }
+        let (_cw, _ch, rects) = self.sync_scrollbars(hwnd);
+        let r = rects.get(page)?;
+        let scale = self.effective_scale.max(0.01);
+        let ox = r.left - self.scroll_x;
+        let oy = tb_h + r.top - self.scroll_y;
+        let x0 = ox + (x as f64 * scale).round() as i32;
+        let y0 = oy + (y as f64 * scale).round() as i32;
+        let x1 = ox + ((x + w) as f64 * scale).round() as i32;
+        let y1 = oy + ((y + h) as f64 * scale).round() as i32;
+        let rad = self.s(7).max(6);
+        for (corner, hx, hy) in [
+            (Corner::TopLeft, x0, y0),
+            (Corner::TopRight, x1, y0),
+            (Corner::BottomLeft, x0, y1),
+            (Corner::BottomRight, x1, y1),
+        ] {
+            if (cx - hx).abs() <= rad && (cy - hy).abs() <= rad {
+                return Some((idx, corner));
+            }
+        }
+        None
+    }
+
+    fn hit_image_body(&mut self, hwnd: HWND, cx: i32, cy: i32) -> Option<(usize, usize, f32, f32)> {
+        let (page, px, py) = self.client_to_page_dip(hwnd, cx, cy)?;
+        for (i, ann) in self.annotations.iter().enumerate().rev() {
+            if let PdfAnnotation::Image { page: p, x, y, w, h, .. } = ann {
+                if *p == page && px >= *x && px <= *x + *w && py >= *y && py <= *y + *h {
+                    return Some((i, page, px, py));
+                }
+            }
+        }
+        None
     }
 
     fn hit_toolbar(&self, vp_w: i32, cx: i32, cy: i32) -> Option<ToolbarHit> {
@@ -582,13 +754,14 @@ impl PdfState {
             let cls = wide("EDIT");
             let w = self.s(190);
             let h = self.s(26);
+            let edit_y = (cy - self.s(4)).max(self.tb_h() + 2);
             let edit = CreateWindowExW(
                 0,
                 cls.as_ptr(),
                 std::ptr::null(),
                 WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32,
                 cx,
-                (cy - h / 2).max(self.tb_h() + 2),
+                edit_y,
                 w,
                 h,
                 hwnd,
@@ -759,8 +932,11 @@ impl PdfState {
                     DeleteObject(pen);
                 }
                 _ => {
+                    let narrow_btn = (r.right - r.left) < self.s(40);
                     let (label, active, enabled, accent_fill) = match hit {
+                        ToolbarHit::Tool(PdfTool::Highlight) if narrow_btn => ("Hi", self.tool == PdfTool::Highlight, true, false),
                         ToolbarHit::Tool(t) => (t.label(), self.tool == t, true, false),
+                        ToolbarHit::Image => (if narrow_btn { "Img" } else { "Image" }, false, true, false),
                         ToolbarHit::Undo => ("Undo", false, !self.annotations.is_empty(), false),
                         ToolbarHit::Save => (
                             if self.annotations.is_empty() { "Save" } else { "Save*" },
@@ -768,7 +944,7 @@ impl PdfState {
                             !self.annotations.is_empty(),
                             !self.annotations.is_empty(),
                         ),
-                        ToolbarHit::Print => ("Print", false, true, false),
+                        ToolbarHit::Print => (if narrow_btn { "Prt" } else { "Print" }, false, true, false),
                         ToolbarHit::Color(_) => unreachable!(),
                     };
                     let bg = if accent_fill {
@@ -959,6 +1135,8 @@ impl PdfState {
                     self.active_ink.as_ref(),
                     self.active_hl,
                     self.active_color(),
+                    self.selected_ann,
+                    self.dpi,
                 );
             }
 
@@ -1037,6 +1215,247 @@ unsafe fn blend_highlight_rect(
     }
 }
 
+/// Bilinearly alpha-blends a straight-alpha 32bpp RGBA image onto a top-down 32bpp BGRA DIB.
+#[allow(clippy::too_many_arguments)]
+fn blend_image_rgba(
+    dib: &mut [u8],
+    dib_w: i32,
+    dib_h: i32,
+    clip: RECT,
+    dst_x: i32,
+    dst_y: i32,
+    dst_w: i32,
+    dst_h: i32,
+    img_w: u32,
+    img_h: u32,
+    rgba: &[u8],
+) {
+    if dst_w <= 0 || dst_h <= 0 || img_w == 0 || img_h == 0 {
+        return;
+    }
+    let expected = (img_w as usize).saturating_mul(img_h as usize).saturating_mul(4);
+    if rgba.len() < expected {
+        return;
+    }
+    let l = dst_x.max(clip.left).max(0);
+    let r = (dst_x + dst_w).min(clip.right).min(dib_w);
+    let t = dst_y.max(clip.top).max(0);
+    let b = (dst_y + dst_h).min(clip.bottom).min(dib_h);
+    if l >= r || t >= b {
+        return;
+    }
+
+    let stride = (dib_w as usize) * 4;
+    let sw_f = img_w as f32;
+    let sh_f = img_h as f32;
+    let dw_f = dst_w as f32;
+    let dh_f = dst_h as f32;
+    let max_sx = (img_w - 1) as i32;
+    let max_sy = (img_h - 1) as i32;
+
+    for y in t..b {
+        let fy = (((y - dst_y) as f32 + 0.5) * sh_f / dh_f - 0.5).clamp(0.0, max_sy as f32);
+        let sy0 = (fy.floor() as i32).clamp(0, max_sy);
+        let sy1 = (sy0 + 1).min(max_sy);
+        let wy1 = fy - sy0 as f32;
+        let wy0 = 1.0 - wy1;
+        let row0 = (sy0 as usize) * (img_w as usize) * 4;
+        let row1 = (sy1 as usize) * (img_w as usize) * 4;
+        let dib_row = (y as usize) * stride;
+
+        for x in l..r {
+            let fx = (((x - dst_x) as f32 + 0.5) * sw_f / dw_f - 0.5).clamp(0.0, max_sx as f32);
+            let sx0 = (fx.floor() as i32).clamp(0, max_sx);
+            let sx1 = (sx0 + 1).min(max_sx);
+            let wx1 = fx - sx0 as f32;
+            let wx0 = 1.0 - wx1;
+
+            let i00 = row0 + (sx0 as usize) * 4;
+            let i10 = row0 + (sx1 as usize) * 4;
+            let i01 = row1 + (sx0 as usize) * 4;
+            let i11 = row1 + (sx1 as usize) * 4;
+
+            let w00 = wx0 * wy0;
+            let w10 = wx1 * wy0;
+            let w01 = wx0 * wy1;
+            let w11 = wx1 * wy1;
+
+            // Premultiply before bilinear filtering so transparent borders never bleed dark/white halos.
+            let a00 = rgba[i00 + 3] as f32;
+            let a10 = rgba[i10 + 3] as f32;
+            let a01 = rgba[i01 + 3] as f32;
+            let a11 = rgba[i11 + 3] as f32;
+            let sa = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
+            if sa < 0.5 {
+                continue;
+            }
+            let pr = w00 * rgba[i00] as f32 * a00
+                + w10 * rgba[i10] as f32 * a10
+                + w01 * rgba[i01] as f32 * a01
+                + w11 * rgba[i11] as f32 * a11;
+            let pg = w00 * rgba[i00 + 1] as f32 * a00
+                + w10 * rgba[i10 + 1] as f32 * a10
+                + w01 * rgba[i01 + 1] as f32 * a01
+                + w11 * rgba[i11 + 1] as f32 * a11;
+            let pb = w00 * rgba[i00 + 2] as f32 * a00
+                + w10 * rgba[i10 + 2] as f32 * a10
+                + w01 * rgba[i01 + 2] as f32 * a01
+                + w11 * rgba[i11 + 2] as f32 * a11;
+
+            let inv_a = (255.0 - sa).max(0.0);
+            let off = dib_row + (x as usize) * 4;
+            let db = dib[off] as f32;
+            let dg = dib[off + 1] as f32;
+            let dr = dib[off + 2] as f32;
+            dib[off] = ((pb + db * inv_a) / 255.0).round().clamp(0.0, 255.0) as u8;
+            dib[off + 1] = ((pg + dg * inv_a) / 255.0).round().clamp(0.0, 255.0) as u8;
+            dib[off + 2] = ((pr + dr * inv_a) / 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// Computes an aspect-ratio-preserving resized image rectangle when dragging corner.
+#[allow(clippy::too_many_arguments)]
+fn resize_image_rect(
+    orig_x: f32,
+    orig_y: f32,
+    orig_w: f32,
+    orig_h: f32,
+    corner: Corner,
+    cur_x: f32,
+    cur_y: f32,
+    min_dim: f32,
+) -> (f32, f32, f32, f32) {
+    let aspect = (orig_w / orig_h.max(1.0)).max(0.05);
+    let (ax, ay) = match corner {
+        Corner::TopLeft => (orig_x + orig_w, orig_y + orig_h),
+        Corner::TopRight => (orig_x, orig_y + orig_h),
+        Corner::BottomLeft => (orig_x + orig_w, orig_y),
+        Corner::BottomRight => (orig_x, orig_y),
+    };
+    let raw_w = match corner {
+        Corner::TopLeft | Corner::BottomLeft => (ax - cur_x).max(1.0),
+        Corner::TopRight | Corner::BottomRight => (cur_x - ax).max(1.0),
+    };
+    let raw_h = match corner {
+        Corner::TopLeft | Corner::TopRight => (ay - cur_y).max(1.0),
+        Corner::BottomLeft | Corner::BottomRight => (cur_y - ay).max(1.0),
+    };
+    let scale = (raw_w / orig_w.max(1.0)).max(raw_h / orig_h.max(1.0));
+    let mut new_w = orig_w * scale;
+    let mut new_h = new_w / aspect;
+    if new_w < min_dim {
+        new_w = min_dim;
+        new_h = new_w / aspect;
+    }
+    if new_h < min_dim {
+        new_h = min_dim;
+        new_w = new_h * aspect;
+    }
+    let new_x = match corner {
+        Corner::TopLeft | Corner::BottomLeft => ax - new_w,
+        Corner::TopRight | Corner::BottomRight => ax,
+    };
+    let new_y = match corner {
+        Corner::TopLeft | Corner::TopRight => ay - new_h,
+        Corner::BottomLeft | Corner::BottomRight => ay,
+    };
+    (new_x, new_y, new_w, new_h)
+}
+
+fn pick_image_file(owner: HWND) -> Option<String> {
+    let mut filter: Vec<u16> = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) *.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp All Files (*.*) *.*  "
+        .encode_utf16()
+        .collect();
+    let title = wide("Insert image or signature");
+    let mut buf = vec![0u16; 4096];
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_mut_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if end == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+/// Decodes an image file via Windows Imaging Component (WIC) into straight 32bpp RGBA,
+/// preserving full 8-bit alpha transparency and downscaling oversized images cleanly.
+fn decode_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read image: {e}"))?;
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory failed: {e}"))?;
+        let stream = factory.CreateStream().map_err(|e| format!("WIC stream failed: {e}"))?;
+        stream
+            .InitializeFromMemory(&bytes)
+            .map_err(|e| format!("WIC memory init failed: {e}"))?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
+        let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        frame.GetSize(&mut w, &mut h).map_err(|e| format!("WIC size failed: {e}"))?;
+        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+            return Err(format!("Unsupported image dimensions: {w}x{h}"));
+        }
+
+        const MAX_STAMP_DIM: u32 = 1024;
+        let (out_w, out_h, source): (u32, u32, windows::Win32::Graphics::Imaging::IWICBitmapSource) =
+            if w > MAX_STAMP_DIM || h > MAX_STAMP_DIM {
+                let scale = (MAX_STAMP_DIM as f64 / w as f64).min(MAX_STAMP_DIM as f64 / h as f64);
+                let nw = ((w as f64 * scale).round() as u32).max(1);
+                let nh = ((h as f64 * scale).round() as u32).max(1);
+                let scaler = factory
+                    .CreateBitmapScaler()
+                    .map_err(|e| format!("WIC scaler failed: {e}"))?;
+                scaler
+                    .Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant)
+                    .map_err(|e| format!("WIC scale init failed: {e}"))?;
+                (nw, nh, scaler.cast().map_err(|e| format!("WIC cast failed: {e}"))?)
+            } else {
+                (w, h, frame.cast().map_err(|e| format!("WIC cast failed: {e}"))?)
+            };
+
+        let conv = factory
+            .CreateFormatConverter()
+            .map_err(|e| format!("WIC converter failed: {e}"))?;
+        conv.Initialize(
+            &source,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .map_err(|e| format!("WIC convert failed: {e}"))?;
+
+        let stride = out_w.checked_mul(4).ok_or("Image stride overflow")?;
+        let total = (stride as usize).checked_mul(out_h as usize).ok_or("Image size overflow")?;
+        let mut buf = vec![0u8; total];
+        conv.CopyPixels(std::ptr::null(), stride, &mut buf)
+            .map_err(|e| format!("WIC copy failed: {e}"))?;
+        // Convert BGRA -> straight RGBA in place.
+        for px in buf.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        Ok((out_w, out_h, buf))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_page_annotations(
     mem: HDC,
@@ -1052,11 +1471,20 @@ unsafe fn draw_page_annotations(
     active_ink: Option<&(usize, Vec<(f32, f32)>)>,
     active_hl: Option<(usize, f32, f32, f32, f32)>,
     active_color: [u8; 3],
+    selected_ann: Option<usize>,
+    dpi: u32,
 ) {
-    let has_hl = annotations.iter().any(|a| matches!(a, PdfAnnotation::Highlight { page, .. } if *page == page_idx))
-        || active_hl.is_some_and(|(p, ..)| p == page_idx);
-    if has_hl {
+    let has_dib_ops = annotations.iter().any(|a| {
+        matches!(
+            a,
+            PdfAnnotation::Highlight { page, .. } | PdfAnnotation::Image { page, .. }
+            if *page == page_idx
+        )
+    }) || active_hl.is_some_and(|(p, ..)| p == page_idx);
+
+    if has_dib_ops {
         GdiFlush();
+        // 1. Highlights first
         for ann in annotations {
             if let PdfAnnotation::Highlight { page, x0, y0, x1, y1, color } = ann {
                 if *page == page_idx {
@@ -1090,8 +1518,22 @@ unsafe fn draw_page_annotations(
                 );
             }
         }
+
+        // 2. Alpha-blended image / signature stamps
+        for ann in annotations {
+            if let PdfAnnotation::Image { page, x, y, w, h, img_w, img_h, rgba } = ann {
+                if *page == page_idx {
+                    let dx = origin_x + (*x as f64 * scale).round() as i32;
+                    let dy = origin_y + (*y as f64 * scale).round() as i32;
+                    let dw = (*w as f64 * scale).round().max(1.0) as i32;
+                    let dh = (*h as f64 * scale).round().max(1.0) as i32;
+                    blend_image_rgba(dib_pixels, dib_w, dib_h, clip, dx, dy, dw, dh, *img_w, *img_h, rgba);
+                }
+            }
+        }
     }
 
+    // 3. Freehand ink strokes
     let draw_ink = |pts: &[(f32, f32)], stroke_w: f32, color: [u8; 3]| {
         if pts.is_empty() {
             return;
@@ -1129,7 +1571,9 @@ unsafe fn draw_page_annotations(
         }
     }
 
+    // 4. Text annotations (baseline-aligned to match lopdf saved output)
     SetBkMode(mem, TRANSPARENT as i32);
+    let old_align = SetTextAlign(mem, TA_LEFT | TA_BASELINE);
     for ann in annotations {
         if let PdfAnnotation::Text { page, x, y, text, font_size, color } = ann {
             if *page != page_idx || text.is_empty() {
@@ -1146,16 +1590,54 @@ unsafe fn draw_page_annotations(
             let f = CreateFontIndirectW(&lf);
             let old_f = SelectObject(mem, f);
             SetTextColor(mem, theme::rgb(color[0], color[1], color[2]));
-            let mut tr = RECT {
-                left: origin_x + (*x as f64 * scale).round() as i32,
-                top: origin_y + (*y as f64 * scale).round() as i32,
-                right: clip.right,
-                bottom: clip.bottom,
-            };
-            let wt = wide(text);
-            DrawTextW(mem, wt.as_ptr(), -1, &mut tr, DT_LEFT | DT_TOP | DT_NOPREFIX);
+            let tx = origin_x + (*x as f64 * scale).round() as i32;
+            for (li, line) in text.lines().enumerate() {
+                let ty = origin_y
+                    + ((*y + font_size * 0.85 + (li as f32) * font_size * 1.25) as f64 * scale)
+                        .round() as i32;
+                let wl: Vec<u16> = line.encode_utf16().collect();
+                if !wl.is_empty() {
+                    TextOutW(mem, tx, ty, wl.as_ptr(), wl.len() as i32);
+                }
+            }
             SelectObject(mem, old_f);
             DeleteObject(f);
+        }
+    }
+    SetTextAlign(mem, old_align);
+
+    // 5. Crisp selection frame + 4 corner resize handles for selected image (never drawn on print)
+    if let Some(sel_idx) = selected_ann {
+        if let Some(PdfAnnotation::Image { page, x, y, w, h, .. }) = annotations.get(sel_idx) {
+            if *page == page_idx {
+                let p = theme::palette();
+                let x0 = origin_x + (*x as f64 * scale).round() as i32;
+                let y0 = origin_y + (*y as f64 * scale).round() as i32;
+                let x1 = origin_x + ((*x + *w) as f64 * scale).round() as i32;
+                let y1 = origin_y + ((*y + *h) as f64 * scale).round() as i32;
+
+                let pen = CreatePen(PS_SOLID, muldiv(1, dpi as i32, 96).max(1), p.accent);
+                let old_p = SelectObject(mem, pen);
+                let old_b = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
+                Rectangle(mem, x0, y0, x1, y1);
+                SelectObject(mem, old_b);
+                SelectObject(mem, old_p);
+                DeleteObject(pen);
+
+                let hs = muldiv(4, dpi as i32, 96).max(4);
+                let hrad = muldiv(2, dpi as i32, 96).max(2);
+                let hpen = CreatePen(PS_SOLID, 1, p.accent);
+                let hbrush = CreateSolidBrush(theme::rgb(255, 255, 255));
+                let old_p = SelectObject(mem, hpen);
+                let old_b = SelectObject(mem, hbrush);
+                for (hx, hy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                    RoundRect(mem, hx - hs, hy - hs, hx + hs + 1, hy + hs + 1, hrad, hrad);
+                }
+                SelectObject(mem, old_b);
+                SelectObject(mem, old_p);
+                DeleteObject(hbrush);
+                DeleteObject(hpen);
+            }
         }
     }
 }
@@ -1311,6 +1793,8 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             active_ink: None,
             active_hl: None,
             pending_text: None,
+            selected_ann: None,
+            image_drag: None,
         });
         let class = wide(CLASS);
         let hwnd = CreateWindowExW(
@@ -1382,7 +1866,10 @@ pub fn zoom_fit_width(hwnd: HWND) {
 pub fn is_modified(hwnd: HWND) -> bool {
     unsafe {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PdfState;
-        ptr.as_ref().is_some_and(|st| !st.annotations.is_empty() || st.pending_text.is_some())
+        ptr.as_ref().is_some_and(|st| {
+            !st.annotations.is_empty()
+                || st.pending_text.as_ref().is_some_and(|pt| GetWindowTextLengthW(pt.hwnd) > 0)
+        })
     }
 }
 
@@ -1393,6 +1880,10 @@ pub fn undo(hwnd: HWND) {
             if st.pending_text.is_some() {
                 st.cancel_pending_text(hwnd);
             } else if st.annotations.pop().is_some() {
+                if st.selected_ann.is_some_and(|idx| idx >= st.annotations.len()) {
+                    st.selected_ann = None;
+                }
+                st.image_drag = None;
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
             }
@@ -1425,6 +1916,8 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         if res.is_ok() {
             st.path = dst_path.to_string();
             st.annotations.clear();
+            st.selected_ann = None;
+            st.image_drag = None;
             st.cache.clear();
             st.cache_bytes = 0;
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -1498,6 +1991,8 @@ pub fn print_document(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result
                         None,
                         None,
                         [0, 0, 0],
+                        None,
+                        96,
                     );
                     GdiFlush();
                     pixels.copy_from_slice(dib);
@@ -1679,8 +2174,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 match hit {
                     ToolbarHit::Tool(t) => {
                         st.select_tool(t);
+                        if t != PdfTool::Pan {
+                            st.selected_ann = None;
+                        }
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                         PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+                    }
+                    ToolbarHit::Image => {
+                        let owner = GetParent(hwnd);
+                        if let Some(img_path) = pick_image_file(owner) {
+                            if let Err(e) = st.insert_image_from_path(hwnd, &img_path) {
+                                dialogs::message_box(owner, crate::app::APP_NAME, &e, &[("OK", IDOK)]);
+                            }
+                        }
                     }
                     ToolbarHit::Color(idx) => {
                         st.color_idx = idx;
@@ -1688,6 +2194,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     ToolbarHit::Undo => {
                         if st.annotations.pop().is_some() {
+                            if st.selected_ann.is_some_and(|idx| idx >= st.annotations.len()) {
+                                st.selected_ann = None;
+                            }
+                            st.image_drag = None;
                             InvalidateRect(hwnd, std::ptr::null(), 0);
                             PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
                         }
@@ -1708,9 +2218,49 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
 
+            // Corner resize handle hit takes priority over panning/tools (except Erase).
+            if st.tool != PdfTool::Erase {
+                if let Some((idx, corner)) = st.hit_image_handle(hwnd, x, y) {
+                    if let Some(PdfAnnotation::Image { page, x: ix, y: iy, w, h, .. }) = st.annotations.get(idx) {
+                        let (page, orig_x, orig_y, orig_w, orig_h) = (*page, *ix, *iy, *w, *h);
+                        st.commit_pending_text(hwnd);
+                        SetCapture(hwnd);
+                        st.image_drag = Some(ImageDrag::Resize {
+                            idx,
+                            page,
+                            corner,
+                            orig_x,
+                            orig_y,
+                            orig_w,
+                            orig_h,
+                        });
+                        return 0;
+                    }
+                }
+            }
+
             match st.tool {
                 PdfTool::Pan => {
                     st.commit_pending_text(hwnd);
+                    if let Some((idx, page, px, py)) = st.hit_image_body(hwnd, x, y) {
+                        if let Some(PdfAnnotation::Image { x: ix, y: iy, .. }) = st.annotations.get(idx) {
+                            st.selected_ann = Some(idx);
+                            SetCapture(hwnd);
+                            st.image_drag = Some(ImageDrag::Move {
+                                idx,
+                                page,
+                                start_x: px,
+                                start_y: py,
+                                orig_x: *ix,
+                                orig_y: *iy,
+                            });
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                            return 0;
+                        }
+                    }
+                    if st.selected_ann.take().is_some() {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
                     SetCapture(hwnd);
                     st.dragging = true;
                     st.drag_start = (x, y);
@@ -1747,6 +2297,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             .rposition(|a| pdf_edit::hit_test(a, page, px, py, tol))
                         {
                             st.annotations.remove(pos);
+                            st.selected_ann = match st.selected_ann {
+                                Some(sel) if sel == pos => None,
+                                Some(sel) if sel > pos => Some(sel - 1),
+                                other => other,
+                            };
+                            st.image_drag = None;
                             InvalidateRect(hwnd, std::ptr::null(), 0);
                             PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
                         }
@@ -1758,6 +2314,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(drag) = st.image_drag {
+                if let Some((page, px, py)) = st.client_to_page_dip(hwnd, x, y) {
+                    match drag {
+                        ImageDrag::Move { idx, page: dp, start_x, start_y, orig_x, orig_y } if dp == page => {
+                            let (pw, ph) = st.page_sizes.get(page).copied().unwrap_or((612.0, 792.0));
+                            if let Some(PdfAnnotation::Image { x: ix, y: iy, w, h, .. }) = st.annotations.get_mut(idx) {
+                                *ix = (orig_x + (px - start_x)).clamp(0.0, (pw as f32 - *w).max(0.0));
+                                *iy = (orig_y + (py - start_y)).clamp(0.0, (ph as f32 - *h).max(0.0));
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                            }
+                        }
+                        ImageDrag::Resize { idx, page: dp, corner, orig_x, orig_y, orig_w, orig_h } if dp == page => {
+                            let (nx, ny, nw, nh) = resize_image_rect(orig_x, orig_y, orig_w, orig_h, corner, px, py, 24.0);
+                            if let Some(PdfAnnotation::Image { x: ix, y: iy, w, h, .. }) = st.annotations.get_mut(idx) {
+                                *ix = nx;
+                                *iy = ny;
+                                *w = nw;
+                                *h = nh;
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return 0;
+            }
             if st.dragging {
                 st.scroll_x = st.drag_scroll.0 - (x - st.drag_start.0);
                 st.scroll_y = st.drag_scroll.1 - (y - st.drag_start.1);
@@ -1805,6 +2387,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
+            if st.image_drag.take().is_some() {
+                ReleaseCapture();
+            }
             if st.dragging {
                 st.dragging = false;
                 ReleaseCapture();
@@ -1842,6 +2427,50 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_CAPTURECHANGED => {
+            st.dragging = false;
+            st.image_drag = None;
+            0
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let mut pt: POINT = std::mem::zeroed();
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let cur_id = if pt.y < st.tb_h() {
+                    if st.hit_toolbar(rc.right, pt.x, pt.y).is_some() { IDC_HAND } else { IDC_ARROW }
+                } else if let Some(ImageDrag::Resize { corner, .. }) = st.image_drag {
+                    match corner {
+                        Corner::TopLeft | Corner::BottomRight => IDC_SIZENWSE,
+                        Corner::TopRight | Corner::BottomLeft => IDC_SIZENESW,
+                    }
+                } else if matches!(st.image_drag, Some(ImageDrag::Move { .. })) {
+                    IDC_SIZEALL
+                } else if let Some((_, corner)) = (st.tool != PdfTool::Erase)
+                    .then(|| st.hit_image_handle(hwnd, pt.x, pt.y))
+                    .flatten()
+                {
+                    match corner {
+                        Corner::TopLeft | Corner::BottomRight => IDC_SIZENWSE,
+                        Corner::TopRight | Corner::BottomLeft => IDC_SIZENESW,
+                    }
+                } else if st.tool == PdfTool::Pan && st.hit_image_body(hwnd, pt.x, pt.y).is_some() {
+                    IDC_SIZEALL
+                } else {
+                    match st.tool {
+                        PdfTool::Pan => IDC_HAND,
+                        PdfTool::Text => IDC_IBEAM,
+                        PdfTool::Draw | PdfTool::Highlight => IDC_CROSS,
+                        PdfTool::Erase => IDC_HAND,
+                    }
+                };
+                SetCursor(LoadCursorW(std::ptr::null_mut(), cur_id));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_KEYDOWN => {
             let vk = wparam as u16;
             let mut rc: RECT = std::mem::zeroed();
@@ -1849,8 +2478,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let page_step = (rc.bottom - st.tb_h() - st.s(40)).max(st.s(80));
             let line_step = st.s(48);
             match vk {
+                v if v == VK_DELETE || v == VK_BACK => {
+                    if let Some(idx) = st.selected_ann.take() {
+                        if idx < st.annotations.len() {
+                            st.annotations.remove(idx);
+                            st.image_drag = None;
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+                        }
+                        return 0;
+                    }
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
                 v if v == VK_ESCAPE => {
                     st.cancel_pending_text(hwnd);
+                    st.selected_ann = None;
                     st.select_tool(PdfTool::Pan);
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                     PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
@@ -1891,5 +2533,38 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_image_preserves_aspect_and_min_size() {
+        let (x, y, w, h) = resize_image_rect(100.0, 50.0, 200.0, 100.0, Corner::BottomRight, 400.0, 200.0, 24.0);
+        assert!((x - 100.0).abs() < 0.01);
+        assert!((y - 50.0).abs() < 0.01);
+        assert!((w - 300.0).abs() < 0.01);
+        assert!((h - 150.0).abs() < 0.01);
+
+        let (x2, y2, w2, h2) = resize_image_rect(100.0, 50.0, 200.0, 100.0, Corner::TopLeft, 295.0, 145.0, 24.0);
+        assert!((h2 - 24.0).abs() < 0.01);
+        assert!((w2 - 48.0).abs() < 0.01);
+        assert!((x2 + w2 - 300.0).abs() < 0.01, "bottom-right anchor must stay fixed");
+        assert!((y2 + h2 - 150.0).abs() < 0.01, "bottom-right anchor must stay fixed");
+    }
+
+    #[test]
+    fn blend_image_rgba_respects_alpha_transparency() {
+        let mut dib = vec![255u8; 2 * 4];
+        let clip = RECT { left: 0, top: 0, right: 2, bottom: 1 };
+        let rgba = vec![
+            255, 0, 0, 0,
+            0, 0, 255, 255,
+        ];
+        blend_image_rgba(&mut dib, 2, 1, clip, 0, 0, 2, 1, 2, 1, &rgba);
+        assert_eq!(&dib[0..3], &[255, 255, 255]);
+        assert_eq!(&dib[4..7], &[255, 0, 0]);
     }
 }

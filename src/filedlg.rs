@@ -71,6 +71,40 @@ pub fn save_as(owner: *mut core::ffi::c_void, current: Option<&str>, enc: Encodi
 }
 
 /// File › Open folder: the folder picker, starting in `start` when it exists.
+/// Save As dialog for PDF documents (PDF filter, default .pdf extension, no Encoding combo).
+pub fn save_pdf_as(owner: *mut core::ffi::c_void, current: Option<&str>) -> Option<String> {
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+        let base: IFileDialog = dlg.cast().ok()?;
+        let pdf_name = HSTRING::from("PDF Documents (*.pdf)");
+        let pdf_spec = HSTRING::from("*.pdf");
+        let all_name = HSTRING::from("All Files (*.*)");
+        let all_spec = HSTRING::from("*.*");
+        let specs = [
+            COMDLG_FILTERSPEC { pszName: PCWSTR(pdf_name.as_ptr()), pszSpec: PCWSTR(pdf_spec.as_ptr()) },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(all_name.as_ptr()), pszSpec: PCWSTR(all_spec.as_ptr()) },
+        ];
+        base.SetFileTypes(&specs).ok()?;
+        base.SetFileTypeIndex(1).ok()?;
+        base.SetDefaultExtension(&HSTRING::from("pdf")).ok()?;
+        if let Some(path) = current {
+            let p = std::path::Path::new(path);
+            if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None) {
+                    let _ = base.SetFolder(&item);
+                }
+            }
+            if let Some(name) = p.file_name() {
+                let _ = base.SetFileName(&HSTRING::from(name));
+            }
+        }
+        dlg.Show(Some(HWND(owner))).ok()?;
+        result_path(&dlg.GetResult().ok()?)
+    }
+}
+
 pub fn pick_folder(owner: *mut core::ffi::c_void, start: Option<&std::path::Path>) -> Option<String> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;

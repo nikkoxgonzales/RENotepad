@@ -468,6 +468,7 @@ impl App {
             Ok(()) => {
                 self.doc_mut().path = Some(path.to_string());
                 self.doc_mut().disk_stamp = file_stamp(path);
+                self.update_title();
                 self.invalidate_chrome();
                 self.update_status();
                 true
@@ -481,8 +482,8 @@ impl App {
 
     pub(super) fn save_as(&mut self) -> bool {
         if !self.pdf_view().is_null() {
-            return match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
-                Some(picked) => self.save_pdf_to(&picked.path),
+            return match filedlg::save_pdf_as(self.hwnd, self.doc().path.as_deref()) {
+                Some(path) => self.save_pdf_to(&path),
                 None => false,
             };
         }

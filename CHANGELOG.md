@@ -2,6 +2,17 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.17.0:
+  - **PDF Image & Transparent PNG Signature Upload**:
+    - Added an **Image** button to the PDF toolbar opening the native file picker (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) with WIC 32bpp RGBA decoding, clean downscaling, and full 8-bit alpha transparency.
+    - Interactive selection frame with 4 corner resize handles: drag inside to move, drag any corner to resize preserving aspect ratio, and remove via Delete/Backspace, **Erase**, or **Undo** (Ctrl+Z).
+    - Alpha-blended live preview on the 32bpp DIBSection, unsaved image compositing during printing, and lopdf persistence as /FlateDecode RGB Image XObjects with /FlateDecode DeviceGray /SMask soft-masks so transparent signatures render cleanly across Windows PDF, Edge, Chrome, Firefox, and Acrobat.
+  - **PDF Editing Bug Fixes & Polish**:
+    - Fixed coordinate mapping on rotated PDF pages (/Rotate 90/180/270) and non-zero /CropBox origins via a unified page-level CTM.
+    - Handled indirect-array, single-stream, and missing /Contents plus inherited /Resources from parent /Pages nodes without clobbering existing page dictionaries.
+    - Aligned text annotation baselines between live preview and saved PDFs, added WinAnsi (CP1252) literal escaping, fixed PDF Save As (.pdf filter/extension), wired Edit > Undo menu state for PDF edits, added adaptive narrow-window toolbar layout, and added tool/handle-aware Win32 cursors.
+  - **About Dialog**:
+    - Added a clickable GitHub repository link (https://github.com/nikkoxgonzales/RENotepad) styled with Fluent hyperlink colors for both Dark and Light modes, opening via ShellExecuteW.
 - 2026-12-15 — 0.16.0:
   - **Basic PDF editing (Firefox-style annotations, backed by `lopdf`)**:
     - Added a native PDF toolbar with **Hand**, **Text** (inline text box), **Draw** (freehand ink), **Highlight** (multiply-blended translucent marker), **Erase**, 4 color swatches, **Undo** (`Ctrl+Z`), **Save** (`Ctrl+S` / `Ctrl+Shift+S`), and **Print** (`Ctrl+P`).

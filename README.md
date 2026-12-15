@@ -93,7 +93,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 | Format | Mode | Raw Toggle | Native Engine |
 |---|---|---|---|
 | **Markdown** (`.md`) | Editable + Read-Only Preview | Preview ↔ Edit (`Ctrl+Shift+M`) | `pulldown-cmark` → RichEdit |
-| **PDF** (`.pdf`) | View, Annotate & Print | Text, Draw, Highlight, Erase, Save | `Windows.Data.Pdf` + Direct2D COM + pure-Rust `lopdf` |
+| **PDF** (`.pdf`) | View, Annotate & Print | Text, Draw, Highlight, Image/Signature, Erase, Save | `Windows.Data.Pdf` + Direct2D COM + pure-Rust `lopdf` |
 | **CSV / TSV** (`.csv`, `.tsv`) | Read-Only Table + Editable Raw | Table ↔ Raw text | Virtual `SysListView32` (`LVS_OWNERDATA`) |
 | **RTF** (`.rtf`) | Read-Only Preview + Editable Raw | Preview ↔ Raw text | Native RichEdit (`EM_STREAMIN` / `SF_RTF`) |
 | **Images** (`.png`, `.jpg`, `.bmp`, `.gif`, `.webp`, `.ico`, `.tif`) | Read-Only Viewer | View image ↔ View hex | Windows Imaging Component (WIC) |
@@ -102,7 +102,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 | **Word** (`.docx`) | Read-Only Formatted Preview | - | Pure-Rust `docx-lite` → RichEdit |
 | **ZIP Archives** (`.zip`) | Read-Only Entry Listing | - | Pure-Rust `zip` → virtual `SysListView32` |
 
-- **PDF viewer:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and `Page X of Y` in the status bar.
+- **PDF viewer & editor:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and native annotations (Text, Draw, Highlight, Erase, and transparent PNG/image signature upload with drag/corner-resize and `/SMask` alpha persistence).
 - **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, supports click-to-sort headers, `Ctrl+F` live row filtering, `Ctrl+C` row copy, lazy multi-sheet loading, and a compact themed bottom sheet-switcher bar with overflow scrolling.
 - **Binary & large file gate:** Unrecognized binary files and multi-megabyte text files open with a non-blocking confirmation card offering read-only text or instant hex preview.
 
