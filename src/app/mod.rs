@@ -690,9 +690,6 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
         add(view, IDM_PREVIEW, tr.view_markdown_preview);
-        add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+B");
-        add(view, IDM_REVEAL_FILE, "Reveal active &file in pane");
-        add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
         add(view, IDM_SPLIT_MARKDOWN, "Markdown &live preview split\tCtrl+Alt+M");
         add(view, IDM_SPLIT_TABS, "Split &view (side by side)\tCtrl+Alt+S");
 
