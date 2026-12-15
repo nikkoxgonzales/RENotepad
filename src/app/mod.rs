@@ -16,11 +16,11 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
-use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, COPYDATASTRUCT};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::Dialogs::{ChooseFontW, CF_ENABLEHOOK, CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCREENFONTS, CHOOSEFONTW};
@@ -92,6 +92,7 @@ const IDM_LINE_NUMBERS: u16 = 62;
 const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
+const IDM_OPEN_IN_EXISTING: u16 = 66;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -490,7 +491,7 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         let show = if a.settings.maximized && a.settings.window.is_some() { SW_SHOWMAXIMIZED } else { cmd_show };
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
-        if let Some(f) = &args.file {
+        if !args.files.is_empty() {
             let forced = if args.force_ansi {
                 Some(Encoding::Ansi)
             } else if args.force_unicode {
@@ -498,7 +499,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             } else {
                 None
             };
-            a.open_from_command_line(f, forced);
+            for f in &args.files {
+                a.open_from_command_line(f, forced);
+            }
         }
         if a.settings.check_updates {
             update::check_async(hwnd, false);
@@ -644,6 +647,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
         sep(settings);
         add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
+        add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
         sep(settings);
         add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
         add(settings, IDM_FILE_ASSOC, "File &associations...");
@@ -2378,6 +2382,7 @@ impl App {
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
+            ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -2421,7 +2426,7 @@ impl App {
                 IDM_NEW => self.new_tab(),
                 IDM_NEW_WINDOW => {
                     if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
+                        let _ = std::process::Command::new(exe).arg("--new-window").spawn();
                     }
                 }
                 IDM_OPEN => self.open(),
@@ -2550,6 +2555,7 @@ impl App {
                 }
                 IDM_AUTO_UPDATES => self.settings.check_updates = !self.settings.check_updates,
                 IDM_AUTO_FORMAT_JSON => self.settings.format_json = !self.settings.format_json,
+                IDM_OPEN_IN_EXISTING => self.settings.open_in_existing_window = !self.settings.open_in_existing_window,
                 IDM_IMPORT_PINS => {
                     self.set_message("Importing Notepad's pinned files…");
                     jumplist::run_async(self.hwnd, jumplist::IMPORT, vec!["/ImportNotepadPins".into()]);
@@ -3259,6 +3265,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         pdf_view::WM_PDF_PRINT => {
             a.print(true);
+            0
+        }
+        WM_COPYDATA => {
+            if lparam != 0 {
+                let cds = &*(lparam as *const COPYDATASTRUCT);
+                if cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                    let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                    if let Some(payload) = ipc::decode_payload(bytes) {
+                        let forced = if payload.force_ansi {
+                            Some(Encoding::Ansi)
+                        } else if payload.force_unicode {
+                            Some(Encoding::Utf16Le)
+                        } else {
+                            None
+                        };
+                        for p in &payload.paths {
+                            a.open_from_command_line(p, forced);
+                        }
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return 1;
+                    }
+                }
+            }
             0
         }
         WM_DROPFILES => {
