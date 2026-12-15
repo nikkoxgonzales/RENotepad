@@ -326,6 +326,8 @@ pub struct App {
     view_split: split::SplitState,
     view_split_drag: bool,
     view_split_hover: bool,
+    split_clone_edit: HWND,
+    split_syncing: bool,
     /// Sidebar header button hover & press states.
     pane_hdr_hover: Option<chrome::PaneHeaderBtn>,
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
@@ -423,6 +425,8 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             view_split: split::SplitState::default(),
             view_split_drag: false,
             view_split_hover: false,
+            split_clone_edit: std::ptr::null_mut(),
+            split_syncing: false,
             pane_hdr_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
@@ -1010,6 +1014,7 @@ impl App {
                     }
                 }
             }
+            if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
             if !iv.is_null() {
                 defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
             }
@@ -1149,7 +1154,62 @@ impl App {
         theme::fill(hdc, &r, col);
     }
 
+    fn destroy_split_clone_edit(&mut self) {
+        let h = std::mem::replace(&mut self.split_clone_edit, std::ptr::null_mut());
+        if !h.is_null() {
+            unsafe { DestroyWindow(h) };
+        }
+    }
+
+    fn ensure_split_clone_edit(&mut self) {
+        self.destroy_split_clone_edit();
+        let text = get_edit_text(self.edit());
+        let zoom = self.doc().zoom;
+        let clone = self.make_edit(&text, (0, 0), false, zoom);
+        self.split_clone_edit = clone;
+        unsafe { ShowWindow(clone, SW_SHOW) };
+    }
+
+    fn sync_split_edit(&mut self, from_right: bool) {
+        if self.split_syncing || !self.view_split.is_same_doc() || self.split_clone_edit.is_null() {
+            return;
+        }
+        self.split_syncing = true;
+        let (src, dst) = if from_right { (self.split_clone_edit, self.edit()) } else { (self.edit(), self.split_clone_edit) };
+        let text = get_edit_text(src);
+        unsafe {
+            let (mut s, mut e) = (0u32, 0u32);
+            SendMessageW(dst, EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize);
+            let top_line = SendMessageW(dst, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            SendMessageW(dst, WM_SETREDRAW, 0, 0);
+            set_edit_text(dst, &text);
+            let len = text.len() as u32;
+            SendMessageW(dst, EM_SETSEL, s.min(len) as usize, e.min(len) as isize);
+            let cur_top = SendMessageW(dst, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            if top_line != cur_top {
+                SendMessageW(dst, EM_LINESCROLL, 0, (top_line - cur_top) as isize);
+            }
+            SendMessageW(dst, WM_SETREDRAW, 1, 0);
+            InvalidateRect(dst, std::ptr::null(), 1);
+            if from_right {
+                SendMessageW(dst, EM_SETMODIFY, 1, 0);
+            }
+        }
+        if from_right {
+            EDITED.with(|f| f.set(true));
+            self.doc_mut().rev = self.doc().rev.wrapping_add(1);
+            if !SUPPRESS.with(|f| f.get()) {
+                self.capture(Route::Record);
+            }
+            self.update_title();
+            self.update_status();
+            self.update_brackets();
+        }
+        self.split_syncing = false;
+    }
+
     fn toggle_markdown_live_split(&mut self) {
+        self.destroy_split_clone_edit();
         let turning_on = self.view_split.toggle_markdown_live();
         if turning_on {
             if self.preview().is_null() {
@@ -1206,10 +1266,15 @@ impl App {
             }
             if on {
                 if let Some(s) = sec {
+                    self.destroy_split_clone_edit();
                     if s < self.docs.len() {
                         ShowWindow(self.docs[s].edit, SW_SHOW);
                     }
+                } else if self.view_split.is_same_doc() {
+                    self.ensure_split_clone_edit();
                 }
+            } else {
+                self.destroy_split_clone_edit();
             }
             ShowWindow(self.edit(), SW_SHOW);
         }
@@ -1815,6 +1880,7 @@ impl App {
         let prev_cur = self.cur;
         self.cur = i;
         self.view_split.on_active_tab_changed(prev_cur, i, self.docs.len());
+        if self.view_split.is_same_doc() { self.ensure_split_clone_edit(); }
         if self.view_split.is_markdown_live() && self.docs[i].preview.is_null() {
             unsafe {
                 let p = preview::create(self.hwnd, PREVIEW_ID);
@@ -2492,8 +2558,8 @@ impl App {
             en(IDM_TIME_DATE, editing);
             ck(IDM_PREVIEW, !editing && !self.view_split.is_markdown_live());
             ck(IDM_SPLIT_MARKDOWN, self.view_split.is_markdown_live());
-            en(IDM_SPLIT_TABS, self.docs.len() >= 2 || self.view_split.secondary_tab().is_some());
-            ck(IDM_SPLIT_TABS, self.view_split.secondary_tab().is_some());
+            en(IDM_SPLIT_TABS, !self.docs.is_empty());
+            ck(IDM_SPLIT_TABS, self.view_split.is_split_editor());
             en(IDM_FIND, has_text || has_table);
             en(IDM_FIND_NEXT, has_text);
             en(IDM_FIND_PREV, has_text);
@@ -3354,6 +3420,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
@@ -3364,6 +3431,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                         if a.view_split.is_markdown_live() {
                             SetTimer(hwnd, LIVE_PREVIEW_TIMER, 200, None);
+                        }
+                        if a.view_split.is_same_doc() && !a.split_syncing {
+                            a.sync_split_edit(false);
                         }
                         a.update_title();
                         a.update_status();

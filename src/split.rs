@@ -16,6 +16,8 @@ pub enum SplitMode {
     MarkdownLive,
     /// Left: active tab; Right: another open tab's editor.
     Tabs { secondary: usize },
+    /// Left and right panes edit synchronized viewports of the active tab.
+    SameDoc,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +49,14 @@ impl SplitState {
 
     pub fn is_markdown_live(&self) -> bool {
         self.mode == SplitMode::MarkdownLive
+    }
+
+    pub fn is_same_doc(&self) -> bool {
+        self.mode == SplitMode::SameDoc
+    }
+
+    pub fn is_split_editor(&self) -> bool {
+        matches!(self.mode, SplitMode::Tabs { .. } | SplitMode::SameDoc)
     }
 
     pub fn secondary_tab(&self) -> Option<usize> {
@@ -117,16 +127,20 @@ impl SplitState {
         }
     }
 
-    /// Toggle side-by-side tab split. Returns true if now active; false if closed
-    /// or fewer than 2 tabs are open.
+    /// Toggle side-by-side split editor. With 2+ tabs, opens another tab on the
+    /// right; with 1 tab, opens a synchronized second viewport of the same document.
     pub fn toggle_tab_split(&mut self, cur: usize, tab_count: usize) -> bool {
-        if matches!(self.mode, SplitMode::Tabs { .. }) {
+        if self.is_split_editor() {
             self.mode = SplitMode::Off;
             return false;
         }
-        if tab_count < 2 {
+        if tab_count == 0 {
             self.mode = SplitMode::Off;
             return false;
+        }
+        if tab_count == 1 {
+            self.mode = SplitMode::SameDoc;
+            return true;
         }
         let secondary = if cur + 1 < tab_count { cur + 1 } else { cur - 1 };
         self.mode = SplitMode::Tabs { secondary };
@@ -222,6 +236,10 @@ mod tests {
     #[test]
     fn state_transitions_markdown_and_tabs() {
         let mut s = SplitState::default();
+        // Single tab enters SameDoc dual-viewport split mode, and toggles off cleanly.
+        assert!(s.toggle_tab_split(0, 1));
+        assert!(s.is_same_doc());
+        assert!(s.is_split_editor());
         assert!(!s.toggle_tab_split(0, 1));
         assert!(!s.is_open());
 
