@@ -125,9 +125,7 @@ fn pdf_num(obj: &Object) -> Option<f32> {
     }
 }
 
-/// Resolves the page's visible box `[min_x, min_y, max_x, max_y]` in PDF points,
-/// preferring `/CropBox` over `/MediaBox` and walking up `/Parent` nodes.
-fn resolve_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
+fn resolve_inherited_box(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<[f32; 4]> {
     let mut cur = Some(page_id);
     let mut depth = 0;
     while let Some(id) = cur {
@@ -136,22 +134,20 @@ fn resolve_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
         }
         depth += 1;
         if let Ok(Object::Dictionary(dict)) = doc.get_object(id) {
-            for key in [b"CropBox".as_slice(), b"MediaBox".as_slice()] {
-                if let Ok(obj) = dict.get(key) {
-                    let resolved = match obj {
-                        Object::Reference(r) => doc.get_object(*r).ok(),
-                        other => Some(other),
-                    };
-                    if let Some(Object::Array(arr)) = resolved {
-                        if arr.len() == 4 {
-                            if let (Some(a), Some(b), Some(c), Some(d)) = (
-                                pdf_num(&arr[0]),
-                                pdf_num(&arr[1]),
-                                pdf_num(&arr[2]),
-                                pdf_num(&arr[3]),
-                            ) {
-                                return [a.min(c), b.min(d), a.max(c), b.max(d)];
-                            }
+            if let Ok(obj) = dict.get(key) {
+                let resolved = match obj {
+                    Object::Reference(r) => doc.get_object(*r).ok(),
+                    other => Some(other),
+                };
+                if let Some(Object::Array(arr)) = resolved {
+                    if arr.len() == 4 {
+                        if let (Some(a), Some(b), Some(c), Some(d)) = (
+                            pdf_num(&arr[0]),
+                            pdf_num(&arr[1]),
+                            pdf_num(&arr[2]),
+                            pdf_num(&arr[3]),
+                        ) {
+                            return Some([a.min(c), b.min(d), a.max(c), b.max(d)]);
                         }
                     }
                 }
@@ -161,7 +157,25 @@ fn resolve_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
             break;
         }
     }
-    [0.0, 0.0, 612.0, 792.0]
+    None
+}
+
+/// Resolves the page's visible box `[min_x, min_y, max_x, max_y]` in PDF points.
+/// Per PDF 1.7 §7.7.3.3, `/MediaBox` and `/CropBox` inherit independently along
+/// `/Parent`, and the visible region is the intersection of `/CropBox` with `/MediaBox`.
+fn resolve_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
+    let media = resolve_inherited_box(doc, page_id, b"MediaBox")
+        .unwrap_or([0.0, 0.0, 612.0, 792.0]);
+    if let Some(crop) = resolve_inherited_box(doc, page_id, b"CropBox") {
+        let x0 = media[0].max(crop[0]);
+        let y0 = media[1].max(crop[1]);
+        let x1 = media[2].min(crop[2]);
+        let y1 = media[3].min(crop[3]);
+        if x1 > x0 && y1 > y0 {
+            return [x0, y0, x1, y1];
+        }
+    }
+    media
 }
 
 /// Resolves the page's clockwise `/Rotate` angle (0, 90, 180, or 270), walking up `/Parent`.
@@ -1120,5 +1134,40 @@ mod tests {
         };
         assert!(hit_test(&img, 0, 100.0, 80.0, 2.0));
         assert!(!hit_test(&img, 0, 200.0, 80.0, 2.0));
+    }
+
+    #[test]
+    fn resolve_box_clips_cropbox_to_mediabox_and_respects_inherited_cropbox() {
+        // Case 1: CropBox extends outside MediaBox -> must be intersected with MediaBox (PDF 1.7 7.7.3.3).
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "CropBox" => vec![(-50).into(), (-20).into(), 700.into(), 850.into()],
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }));
+        assert_eq!(resolve_box(&doc, page_id), [0.0, 0.0, 612.0, 792.0]);
+
+        // Case 2: Page sets MediaBox, Parent sets inherited CropBox -> must honor inherited CropBox.
+        let mut doc2 = Document::with_version("1.5");
+        let pages_id2 = doc2.new_object_id();
+        let page_id2 = doc2.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id2,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc2.objects.insert(pages_id2, Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "CropBox" => vec![36.into(), 36.into(), 576.into(), 756.into()],
+            "Kids" => vec![page_id2.into()],
+            "Count" => 1,
+        }));
+        assert_eq!(resolve_box(&doc2, page_id2), [36.0, 36.0, 576.0, 756.0]);
     }
 }

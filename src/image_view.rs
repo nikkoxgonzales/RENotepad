@@ -204,33 +204,70 @@ fn decode_raster_to_dib(bytes: &[u8]) -> Result<(HBITMAP, i32, i32), String> {
     }
 }
 
-/// Lightweight CSS class inliner for Direct2D SVG (which ignores `<style>` blocks).
-/// Extracts simple `.cls { decls }` rules and appends them to matching `class="cls"` tags.
-pub fn inline_svg_styles(svg: &str) -> String {
-    let Some(s_start) = svg.find("<style") else { return svg.to_string() };
-    let Some(s_open_end) = svg[s_start..].find('>').map(|i| s_start + i + 1) else {
-        return svg.to_string();
-    };
-    let Some(s_end) = svg[s_open_end..].find("</style>").map(|i| s_open_end + i) else {
-        return svg.to_string();
-    };
-    let css = &svg[s_open_end..s_end];
-
-    let mut rules: Vec<(String, String)> = Vec::new();
-    for block in css.split('}') {
-        let Some((sel, body)) = block.split_once('{') else { continue };
-        let decls = body.trim().replace("!important", "");
-        if decls.is_empty() {
-            continue;
+/// Strip CSS `/* ... */` comments from a `<style>` block body.
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => return out,
         }
-        for s in sel.split(',') {
-            let s = s.trim();
-            if let Some(cls) = s.strip_prefix('.') {
-                if !cls.is_empty() && !cls.contains(char::is_whitespace) {
-                    rules.push((cls.to_string(), decls.trim().to_string()));
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Finds an XML attribute value by exact name (must be preceded by whitespace) inside a single open tag.
+fn find_tag_attr_span(tag: &str, name: &str) -> Option<(usize, usize)> {
+    let bytes = tag.as_bytes();
+    let name_b = name.as_bytes();
+    let mut i = 0;
+    while i + name_b.len() + 2 <= bytes.len() {
+        let prev_ws = i > 0 && bytes[i - 1].is_ascii_whitespace();
+        if prev_ws && &bytes[i..i + name_b.len()] == name_b && bytes[i + name_b.len()] == b'=' {
+            let q = bytes[i + name_b.len() + 1];
+            if q == b'"' || q == b'\'' {
+                let val_start = i + name_b.len() + 2;
+                if let Some(rel_end) = tag[val_start..].find(q as char) {
+                    return Some((val_start, val_start + rel_end));
                 }
             }
         }
+        i += 1;
+    }
+    None
+}
+
+/// Lightweight CSS class inliner for Direct2D SVG (which ignores `<style>` blocks).
+/// Extracts simple `.cls { decls }` rules across all `<style>` blocks and merges them
+/// into matching `class="cls"` tags without creating duplicate `style="..."` attributes.
+pub fn inline_svg_styles(svg: &str) -> String {
+    let mut rules: Vec<(String, String)> = Vec::new();
+    let mut scan = svg;
+    while let Some(s_start) = scan.find("<style") {
+        let after_tag = &scan[s_start + 6..];
+        let Some(open_rel) = after_tag.find('>') else { break };
+        let body_start = s_start + 6 + open_rel + 1;
+        let Some(end_rel) = scan[body_start..].find("</style>") else { break };
+        let css = strip_css_comments(&scan[body_start..body_start + end_rel]);
+        for block in css.split('}') {
+            let Some((sel, body)) = block.split_once('{') else { continue };
+            let decls = body.trim().replace("!important", "");
+            if decls.is_empty() {
+                continue;
+            }
+            for s in sel.split(',') {
+                let s = s.trim();
+                if let Some(cls) = s.strip_prefix('.') {
+                    if !cls.is_empty() && !cls.contains(char::is_whitespace) {
+                        rules.push((cls.to_string(), decls.trim().to_string()));
+                    }
+                }
+            }
+        }
+        scan = &scan[body_start + end_rel + 8..];
     }
     if rules.is_empty() {
         return svg.to_string();
@@ -238,46 +275,85 @@ pub fn inline_svg_styles(svg: &str) -> String {
 
     let mut out = String::with_capacity(svg.len() + 256);
     let mut rest = svg;
-    while let Some(pos) = rest.find("class=\"") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 7..];
-        let Some(end_q) = after.find('"') else {
-            out.push_str(&rest[pos..]);
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after_lt = &rest[lt..];
+        if after_lt.starts_with("<!--") {
+            let end = after_lt.find("-->").map_or(after_lt.len(), |n| n + 3);
+            out.push_str(&after_lt[..end]);
+            rest = &after_lt[end..];
+            continue;
+        }
+        let Some(gt) = after_lt.find('>') else {
+            out.push_str(after_lt);
             return out;
         };
-        let cls_list = &after[..end_q];
-        let mut merged = String::new();
-        for cls in cls_list.split_whitespace() {
-            for (k, v) in &rules {
-                if k == cls {
-                    if !merged.is_empty() && !merged.ends_with(';') {
-                        merged.push(';');
+        let tag = &after_lt[..=gt];
+        if let Some((cs, ce)) = find_tag_attr_span(tag, "class") {
+            let cls_list = &tag[cs..ce];
+            let mut merged = String::new();
+            for cls in cls_list.split_whitespace() {
+                for (k, v) in &rules {
+                    if k == cls {
+                        if !merged.is_empty() && !merged.ends_with(';') {
+                            merged.push(';');
+                        }
+                        merged.push_str(v);
                     }
-                    merged.push_str(v);
                 }
             }
+            if !merged.is_empty() {
+                if let Some((ss, se)) = find_tag_attr_span(tag, "style") {
+                    // Merge into existing style attribute (class rules first so inline style wins).
+                    out.push_str(&tag[..ss]);
+                    out.push_str(&merged);
+                    let existing = tag[ss..se].trim();
+                    if !existing.is_empty() {
+                        if !merged.ends_with(';') {
+                            out.push(';');
+                        }
+                        out.push_str(existing);
+                    }
+                    out.push_str(&tag[se..]);
+                } else {
+                    // Insert right after the closing quote of class="...".
+                    let insert_at = ce + 1;
+                    out.push_str(&tag[..insert_at]);
+                    out.push_str(" style=\"");
+                    out.push_str(&merged);
+                    out.push('"');
+                    out.push_str(&tag[insert_at..]);
+                }
+                rest = &after_lt[gt + 1..];
+                continue;
+            }
         }
-        out.push_str("class=\"");
-        out.push_str(cls_list);
-        out.push('"');
-        if !merged.is_empty() {
-            out.push_str(" style=\"");
-            out.push_str(&merged);
-            out.push('"');
-        }
-        rest = &after[end_q + 1..];
+        out.push_str(tag);
+        rest = &after_lt[gt + 1..];
     }
     out.push_str(rest);
     out
 }
 
-/// Extracts intrinsic (width, height) from root `<svg>` attributes or viewBox.
+/// Extracts intrinsic (width, height) from the root `<svg>` open tag attributes or viewBox.
 fn parse_svg_size(svg: &str) -> (f32, f32) {
-    let head = svg.get(..svg.len().min(2048)).unwrap_or(svg);
+    let root_tag = (|| {
+        let mut scan = svg;
+        while let Some(pos) = scan.find("<svg") {
+            let after = &scan[pos + 4..];
+            if after.starts_with(|c: char| c.is_ascii_whitespace() || c == '>') {
+                let end = scan[pos..].find('>')?;
+                return Some(&scan[pos..=pos + end]);
+            }
+            scan = after;
+        }
+        None
+    })()
+    .unwrap_or_else(|| svg.get(..svg.len().min(2048)).unwrap_or(svg));
+
     let parse_attr = |name: &str| -> Option<f32> {
-        let pat = format!("{name}=\"");
-        let idx = head.find(&pat)? + pat.len();
-        let val = head[idx..].split('"').next()?.trim();
+        let (s, e) = find_tag_attr_span(root_tag, name)?;
+        let val = root_tag[s..e].trim();
         if val.ends_with('%') {
             return None;
         }
@@ -287,8 +363,8 @@ fn parse_svg_size(svg: &str) -> (f32, f32) {
     if let (Some(w), Some(h)) = (parse_attr("width"), parse_attr("height")) {
         return (w, h);
     }
-    if let Some(idx) = head.find("viewBox=\"") {
-        let val = head[idx + 9..].split('"').next().unwrap_or("");
+    if let Some((s, e)) = find_tag_attr_span(root_tag, "viewBox") {
+        let val = &root_tag[s..e];
         let nums: Vec<f32> = val
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter_map(|s| s.parse::<f32>().ok())
@@ -1124,5 +1200,21 @@ mod tests {
         let mid = ((dec.height / 2) * dec.width + (dec.width / 2)) as usize * 4;
         assert_eq!(dec.pbgra[mid + 1], 255); // G
         assert_eq!(dec.pbgra[mid + 3], 255); // A
+    }
+
+    #[test]
+    fn inline_svg_styles_merges_existing_style_without_duplicate_attr() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><style>/* comment */ .a{fill:#00ff00}</style><rect class="a" style="opacity:1" width="32" height="32"/></svg>"##;
+        let inlined = inline_svg_styles(std::str::from_utf8(svg).unwrap());
+        assert_eq!(inlined.matches("style=\"").count(), 1, "must not emit duplicate style attr: {inlined}");
+        let dec = decode_svg(svg).expect("Direct2D must parse SVG with both class and inline style");
+        let mid = ((dec.height / 2) * dec.width + (dec.width / 2)) as usize * 4;
+        assert_eq!(dec.pbgra[mid + 1], 255); // G
+    }
+
+    #[test]
+    fn parse_svg_size_uses_root_svg_tag_not_child_or_stroke_width() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" stroke-width="2"><rect width="10" height="20"/></svg>"#;
+        assert_eq!(parse_svg_size(svg), (800.0, 600.0));
     }
 }

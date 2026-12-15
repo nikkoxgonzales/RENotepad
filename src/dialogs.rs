@@ -188,15 +188,16 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: &[(&str, i32)]
 
 /// Returns the 1-based line the user asked for.
 pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
+    let tr = crate::i18n::tr();
     let check = |s: &str| match s.trim().parse::<u32>() {
         Ok(n) if n >= 1 && n <= max => Ok(()),
-        _ => Err("The line number is beyond the total number of lines".to_string()),
+        _ => Err(tr.dlg_goto_err.to_string()),
     };
     let current = current.to_string();
     let spec = Spec {
-        title: "Go to line",
-        text: "Line number",
-        buttons: &[("Go to", IDOK), ("Cancel", IDCANCEL)],
+        title: tr.dlg_goto_title,
+        text: tr.dlg_goto_label,
+        buttons: &[(tr.dlg_goto_ok, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
         link: None,
@@ -207,12 +208,13 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
 
 /// Prompt for a new file or folder name before creating anything on disk.
 pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&str) -> Result<(), String>) -> Option<String> {
-    let title = if folder { "New folder" } else { "New file" };
+    let tr = crate::i18n::tr();
+    let title = if folder { tr.dlg_new_folder } else { tr.dlg_new_file };
     let text = format!("Name (in {dir_label})");
     let spec = Spec {
         title,
         text: &text,
-        buttons: &[("Create", IDOK), ("Cancel", IDCANCEL)],
+        buttons: &[(tr.dlg_create, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: false, check }),
         link: None,
@@ -223,23 +225,22 @@ pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&s
 
 
 /// Prompt for a PDF password using the native Windows 11-style content dialog.
-pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option<String> {
+pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option<String> { let tr = crate::i18n::tr();
     let check = |s: &str| {
         if s.is_empty() {
-            Err("Enter the document password.".to_string())
+            Err(tr.pwd_empty_err.to_string())
         } else {
             Ok(())
         }
     };
     let text = match err {
-        Some(e) => format!("{filename} is password-protected.
-{e}"),
-        None => format!("{filename} is password-protected. Enter the password to open it."),
+        Some(e) => format!("{filename} {}\n{e}", tr.pwd_protected_suffix),
+        None => format!("{filename} {}", tr.pwd_prompt_suffix),
     };
     let spec = Spec {
-        title: "Password required",
+        title: tr.pwd_title,
         text: &text,
-        buttons: &[("Open", IDOK), ("Cancel", IDCANCEL)],
+        buttons: &[(tr.dlg_open, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: true, check: &check }),
         link: None,
@@ -250,22 +251,15 @@ pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option
 
 // ---------------------------------------------------------------- about
 
-const STORY: &str = "An improved, native Win32 Notepad rebuilt in Rust, combining Windows 10 Notepad's reverse-engineered core behavior with a modern Windows 11 interface.
-
-Classic encodings, mixed line endings, .LOG timestamps, and find/replace are implemented from scratch with no Microsoft code inside, expanded with tabs, dark mode by default, syntax highlighting, a folder pane, Quick Open, Markdown preview, and built-in viewers for PDF, CSV/TSV, spreadsheets, Word, RTF, images, SVG, and ZIP archives.
-
-Fast, offline, and focused: no Copilot, no Bing, no sign-in, and no telemetry.
-
-MIT licensed.";
-
 pub const REPO_URL: &str = "https://github.com/nikkoxgonzales/RENotepad";
 
 pub fn about(owner: HWND) {
-    let text = format!("Version {} \u{b7} by Nikko Gonzales\n\n{STORY}", env!("CARGO_PKG_VERSION"));
+    let tr = crate::i18n::tr();
+    let text = format!("{} {} \u{b7} {}\n\n{}", tr.about_version_prefix, env!("CARGO_PKG_VERSION"), tr.about_by, tr.about_story);
     let spec = Spec {
         title: crate::app::APP_NAME,
         text: &text,
-        buttons: &[("OK", IDOK)],
+        buttons: &[(tr.dlg_ok, IDOK)],
         icon: true,
         input: None,
         link: Some((REPO_URL, REPO_URL)),

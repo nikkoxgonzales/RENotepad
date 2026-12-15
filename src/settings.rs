@@ -13,6 +13,42 @@ pub const RECENT_MAX: usize = 10;
 
 const KEY: &str = r"Software\RENotepad";
 
+/// Optional Windows 11 DWM system backdrop material.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Backdrop {
+    #[default]
+    None = 0,
+    Mica = 1,
+    Acrylic = 2,
+}
+
+impl Backdrop {
+    pub fn from_dword(v: i32) -> Self {
+        match v {
+            1 => Backdrop::Mica,
+            2 => Backdrop::Acrylic,
+            _ => Backdrop::None,
+        }
+    }
+
+    pub fn to_dword(self) -> i32 {
+        self as i32
+    }
+}
+
+pub const OPACITY_MIN: i32 = 70;
+pub const OPACITY_MAX: i32 = 100;
+
+/// Clamp window opacity percentage into [70, 100].
+pub fn clamp_opacity(v: i32) -> i32 {
+    v.clamp(OPACITY_MIN, OPACITY_MAX)
+}
+
+/// Convert clamped opacity percentage (70..=100) into a Win32 alpha byte (0..=255).
+pub fn opacity_to_alpha(pct: i32) -> u8 {
+    ((clamp_opacity(pct) as u32 * 255 + 50) / 100) as u8
+}
+
 /// Where the folder pane's root came from. An automatic root follows the file
 /// that opens; a chosen root stays where the user put it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -31,6 +67,11 @@ fn root_kind(chosen: Option<i32>) -> RootKind {
 /// real settings or recent files.
 fn key_path() -> String {
     std::env::var("RENOTEPAD_KEY").unwrap_or_else(|_| KEY.to_string())
+}
+
+/// True when running under an isolated test registry key (UI tests).
+pub fn is_test_mode() -> bool {
+    std::env::var_os("RENOTEPAD_KEY").is_some()
 }
 
 pub struct Settings {
@@ -69,6 +110,16 @@ pub struct Settings {
     pub folder_root_kind: RootKind,
     /// The folder pane lists hidden and system items too.
     pub show_hidden: bool,
+    /// Forward files opened from Explorer/CLI into an existing window's tabs.
+    pub open_in_existing_window: bool,
+    /// Periodically autosave unsaved tabs and restore the previous session on launch.
+    pub autosave: bool,
+    /// Optional Windows 11 backdrop (None / Mica / Acrylic).
+    pub backdrop: Backdrop,
+    /// Window opacity percentage (70..=100; 100 = opaque / layered off).
+    pub opacity: i32,
+    /// UI language preference (Auto / English / Simplified Chinese).
+    pub language: crate::i18n::LangPref,
 }
 
 impl Default for Settings {
@@ -99,6 +150,11 @@ impl Default for Settings {
             folder_root: None,
             folder_root_kind: RootKind::Automatic,
             show_hidden: false,
+            open_in_existing_window: true,
+            autosave: false,
+            backdrop: Backdrop::None,
+            opacity: OPACITY_MAX,
+            language: crate::i18n::LangPref::Auto,
         }
     }
 }
@@ -107,9 +163,13 @@ struct Key(HKEY);
 
 impl Key {
     fn open(write: bool) -> Option<Key> {
+        Self::open_at(&key_path(), write)
+    }
+
+    fn open_at(subkey: &str, write: bool) -> Option<Key> {
         let mut hkey: HKEY = std::ptr::null_mut();
         let access = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
-        let path = wide(&key_path());
+        let path = wide(subkey);
         // Reads only open the key; it is created on the first save.
         let rc = unsafe {
             if write {
@@ -184,8 +244,12 @@ impl Drop for Key {
 
 impl Settings {
     pub fn load() -> Settings {
+        Self::load_from(&key_path())
+    }
+
+    pub fn load_from(subkey: &str) -> Settings {
         let mut s = Settings::default();
-        let Some(k) = Key::open(false) else { return s };
+        let Some(k) = Key::open_at(subkey, false) else { return s };
         let flag = |name: &str, def: bool| k.dword(name).map_or(def, |v| v != 0);
         if let Some(f) = k.string("lfFaceName").filter(|f| !f.is_empty()) {
             s.face = f;
@@ -224,11 +288,20 @@ impl Settings {
         s.folder_root = k.string("FolderRoot").filter(|r| !r.is_empty());
         s.folder_root_kind = root_kind(k.dword("fFolderRootChosen"));
         s.show_hidden = flag("fShowHidden", s.show_hidden);
+        s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
+        s.autosave = flag("fAutosave", s.autosave);
+        s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
+        s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
+        s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
         s
     }
 
     pub fn save(&self) {
-        let Some(k) = Key::open(true) else { return };
+        self.save_to(&key_path());
+    }
+
+    pub fn save_to(&self, subkey: &str) {
+        let Some(k) = Key::open_at(subkey, true) else { return };
         k.set_string("lfFaceName", &self.face);
         k.set_dword("iPointSize", self.point_size);
         k.set_dword("lfWeight", self.weight);
@@ -261,6 +334,11 @@ impl Settings {
         k.set_string("FolderRoot", self.folder_root.as_deref().unwrap_or(""));
         k.set_dword("fFolderRootChosen", (self.folder_root_kind == RootKind::Chosen) as i32);
         k.set_dword("fShowHidden", self.show_hidden as i32);
+        k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
+        k.set_dword("fAutosave", self.autosave as i32);
+        k.set_dword("iBackdrop", self.backdrop.to_dword());
+        k.set_dword("iOpacity", clamp_opacity(self.opacity));
+        k.set_dword("iLanguage", self.language.to_dword());
     }
 }
 
@@ -318,6 +396,56 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn opacity_clamping_and_alpha_mapping() {
+        assert_eq!(clamp_opacity(0), OPACITY_MIN);
+        assert_eq!(clamp_opacity(69), OPACITY_MIN);
+        assert_eq!(clamp_opacity(70), 70);
+        assert_eq!(clamp_opacity(85), 85);
+        assert_eq!(clamp_opacity(100), OPACITY_MAX);
+        assert_eq!(clamp_opacity(150), OPACITY_MAX);
+
+        assert_eq!(opacity_to_alpha(100), 255);
+        assert_eq!(opacity_to_alpha(70), 179);
+        assert_eq!(opacity_to_alpha(10), 179);
+        assert_eq!(opacity_to_alpha(200), 255);
+    }
+
+    #[test]
+    fn backdrop_dword_roundtrip_and_invalid_fallback() {
+        assert_eq!(Backdrop::from_dword(Backdrop::None.to_dword()), Backdrop::None);
+        assert_eq!(Backdrop::from_dword(Backdrop::Mica.to_dword()), Backdrop::Mica);
+        assert_eq!(Backdrop::from_dword(Backdrop::Acrylic.to_dword()), Backdrop::Acrylic);
+        assert_eq!(Backdrop::from_dword(-1), Backdrop::None);
+        assert_eq!(Backdrop::from_dword(99), Backdrop::None);
+    }
+
+    #[test]
+    fn backdrop_and_opacity_registry_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.Backdrop.{}", std::process::id());
+        let mut s = Settings::default();
+        assert_eq!(s.backdrop, Backdrop::None);
+        assert_eq!(s.opacity, 100);
+        s.backdrop = Backdrop::Acrylic;
+        s.opacity = 85;
+        s.save_to(&subkey);
+        let loaded = Settings::load_from(&subkey);
+        assert_eq!(loaded.backdrop, Backdrop::Acrylic);
+        assert_eq!(loaded.opacity, 85);
+
+        // Out-of-range values written directly to registry clamp on load.
+        if let Some(k) = Key::open_at(&subkey, true) {
+            k.set_dword("iOpacity", 15);
+            k.set_dword("iBackdrop", 42);
+        }
+        let clamped = Settings::load_from(&subkey);
+        assert_eq!(clamped.opacity, OPACITY_MIN);
+        assert_eq!(clamped.backdrop, Backdrop::None);
+
+        let w = wide(&subkey);
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
     }
 
     #[test]

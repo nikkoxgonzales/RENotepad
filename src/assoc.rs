@@ -452,7 +452,8 @@ fn show_dialog_impl(owner: HWND) -> bool {
     }
     words.push(0);
     words.push(0);
-    push_str(&mut words, "File associations");
+    let tr = crate::i18n::tr();
+    push_str(&mut words, tr.assoc_title);
     words.push(9);
     push_str(&mut words, "Segoe UI");
 
@@ -479,21 +480,21 @@ fn show_dialog_impl(owner: HWND) -> bool {
     };
 
     // 1. Header label
-    add_ord(&mut words, dialogs::STATIC, "Select extensions to register for RENotepad, then set defaults in Windows Settings:", 0xFFFF, 0, 10, 8, 248, 16);
+    add_ord(&mut words, dialogs::STATIC, tr.assoc_header, 0xFFFF, 0, 10, 8, 248, 16);
     // 2. SysListView32
     add_cls(&mut words, "SysListView32", "", IDC_LIST, WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 10, 28, 248, 134);
     // 3. Custom extension edit
     add_ord(&mut words, dialogs::EDIT, "", IDC_CUSTOM_EDIT, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, 10, 170, 118, 14);
     // 4. Add button
-    add_ord(&mut words, dialogs::BUTTON, "&Add ext", IDC_ADD_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 134, 169, 54, 15);
+    add_ord(&mut words, dialogs::BUTTON, tr.assoc_add_ext, IDC_ADD_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 134, 169, 54, 15);
     // 5. Remove custom button
-    add_ord(&mut words, dialogs::BUTTON, "&Remove", IDC_REMOVE_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 194, 169, 64, 15);
+    add_ord(&mut words, dialogs::BUTTON, tr.assoc_remove, IDC_REMOVE_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 194, 169, 64, 15);
     // 6. Open Windows Default Apps
-    add_ord(&mut words, dialogs::BUTTON, "&Windows Default Apps...", IDC_OPEN_WIN_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 10, 202, 110, 16);
+    add_ord(&mut words, dialogs::BUTTON, tr.assoc_win_defaults, IDC_OPEN_WIN_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 10, 202, 110, 16);
     // 7. Save
-    add_ord(&mut words, dialogs::BUTTON, "&Save", IDC_SAVE_BTN, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 148, 202, 52, 16);
+    add_ord(&mut words, dialogs::BUTTON, tr.dlg_save, IDC_SAVE_BTN, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 148, 202, 52, 16);
     // 8. Cancel
-    add_ord(&mut words, dialogs::BUTTON, "Cancel", IDC_CANCEL_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 206, 202, 52, 16);
+    add_ord(&mut words, dialogs::BUTTON, tr.dlg_cancel, IDC_CANCEL_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 206, 202, 52, 16);
 
     let mut state = DlgState { rows: build_rows() };
     let rc = unsafe {

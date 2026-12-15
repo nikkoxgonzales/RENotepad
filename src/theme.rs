@@ -14,7 +14,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
-use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetWindowLongW, GWL_STYLE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetClassNameW, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
+    LWA_ALPHA, WS_EX_LAYERED,
+};
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -374,6 +377,40 @@ pub fn apply_window(hwnd: HWND) {
         }
         let v: i32 = dark as i32;
         DwmSetWindowAttribute(hwnd, 20, (&v as *const i32).cast(), 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+    }
+}
+
+/// Apply Windows 11 system backdrop (None / Mica / Acrylic) via DWMWA_SYSTEMBACKDROP_TYPE.
+/// Gracefully no-ops on Windows 10 where attribute 38 is unsupported.
+pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop) -> bool {
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMSBT_NONE: i32 = 1;
+    const DWMSBT_MAINWINDOW: i32 = 2;
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+    let val = match backdrop {
+        crate::settings::Backdrop::None => DWMSBT_NONE,
+        crate::settings::Backdrop::Mica => DWMSBT_MAINWINDOW,
+        crate::settings::Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+    };
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&val as *const i32).cast(), 4) == 0 }
+}
+
+/// Apply window opacity (70..=100%). At 100%, removes WS_EX_LAYERED so
+/// classic rendering and high-refresh repaint performance remain untouched.
+pub fn apply_opacity(hwnd: HWND, opacity: i32) {
+    let pct = crate::settings::clamp_opacity(opacity);
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if pct >= crate::settings::OPACITY_MAX {
+            if (ex & WS_EX_LAYERED) != 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED) as i32);
+            }
+        } else {
+            if (ex & WS_EX_LAYERED) == 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED) as i32);
+            }
+            SetLayeredWindowAttributes(hwnd, 0, crate::settings::opacity_to_alpha(pct), LWA_ALPHA);
+        }
     }
 }
 

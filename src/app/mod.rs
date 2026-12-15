@@ -16,11 +16,11 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, image_view, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, split, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, split, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
-use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, COPYDATASTRUCT};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::Dialogs::{ChooseFontW, CF_ENABLEHOOK, CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCREENFONTS, CHOOSEFONTW};
@@ -92,6 +92,20 @@ const IDM_LINE_NUMBERS: u16 = 62;
 const IDM_FILE_ASSOC: u16 = 63;
 const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
+const IDM_OPEN_IN_EXISTING: u16 = 66;
+const IDM_AUTOSAVE: u16 = 67;
+const IDM_BACKDROP_NONE: u16 = 68;
+const IDM_BACKDROP_MICA: u16 = 69;
+const IDM_BACKDROP_ACRYLIC: u16 = 70;
+const IDM_OPACITY_100: u16 = 71;
+const IDM_OPACITY_95: u16 = 72;
+const IDM_OPACITY_90: u16 = 73;
+const IDM_OPACITY_85: u16 = 74;
+const IDM_OPACITY_80: u16 = 75;
+const IDM_OPACITY_70: u16 = 76;
+const IDM_LANG_AUTO: u16 = 77;
+const IDM_LANG_EN: u16 = 78;
+const IDM_LANG_ZH_CN: u16 = 79;
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
@@ -113,6 +127,7 @@ const PREVIEW_PAD: i32 = 32;
 const PREVIEW_TIMER: usize = 7;
 /// Polls the active tab's file while Follow tail is enabled.
 const TAIL_TIMER: usize = 8;
+const AUTOSAVE_TIMER: usize = 9;
 const LIVE_PREVIEW_TIMER: usize = 10;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
@@ -226,6 +241,10 @@ struct Doc {
     follow_tail: bool,
     /// Monotonic edit revision; invalidates the viewport span cache.
     rev: u64,
+    /// Stable per-tab ID used for session recovery buffer filenames.
+    session_id: u64,
+    /// Last edit revision flushed to the session recovery buffer.
+    saved_session_rev: u64,
 }
 
 /// Where `capture` puts the change that it found.
@@ -363,6 +382,10 @@ pub struct App {
     update_available: bool,
     /// Cached premultiplied ARGB dot bitmap attached to IDM_CHECK_UPDATES.
     update_dot_bmp: HBITMAP,
+    /// Monotonic generator for per-tab session IDs.
+    next_session_id: u64,
+    /// True when tab list or buffer contents changed since last session flush.
+    session_dirty: bool,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -379,6 +402,7 @@ pub fn try_app() -> Option<&'static mut App> {
 pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
     unsafe {
         let settings = Settings::load();
+        i18n::set_language(settings.language);
         theme::set_app_dark(settings.dark);
         let hinst = dialogs::hinstance();
         let class = wide(APP_NAME);
@@ -445,6 +469,8 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             paint_dx: Vec::new(),
             update_available: false,
             update_dot_bmp: std::ptr::null_mut(),
+            next_session_id: 1,
+            session_dirty: false,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -462,6 +488,12 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
+        if a.settings.backdrop != settings::Backdrop::None {
+            theme::apply_backdrop(hwnd, a.settings.backdrop);
+        }
+        if a.settings.opacity < settings::OPACITY_MAX {
+            theme::apply_opacity(hwnd, a.settings.opacity);
+        }
         if let Some((x, y, dx, dy)) = a.settings.window {
             let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
             wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
@@ -504,7 +536,10 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         let show = if a.settings.maximized && a.settings.window.is_some() { SW_SHOWMAXIMIZED } else { cmd_show };
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
-        if let Some(f) = &args.file {
+        if a.settings.autosave {
+            a.restore_session();
+        }
+        if !args.files.is_empty() {
             let forced = if args.force_ansi {
                 Some(Encoding::Ansi)
             } else if args.force_unicode {
@@ -512,7 +547,9 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             } else {
                 None
             };
-            a.open_from_command_line(f, forced);
+            for f in &args.files {
+                a.open_from_command_line(f, forced);
+            }
         }
         if a.settings.check_updates {
             update::check_async(hwnd, false);
@@ -592,63 +629,67 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         };
 
+        let tr = i18n::tr();
         let file = CreatePopupMenu();
-        add(file, IDM_NEW, "&New tab\tCtrl+N");
-        add(file, IDM_NEW_WINDOW, "New &window\tCtrl+Shift+N");
-        add(file, IDM_OPEN, "&Open...\tCtrl+O");
-        add(file, IDM_OPEN_FOLDER, "Op&en folder...");
-        add(file, IDM_QUICK_OPEN, "&Quick open...\tCtrl+Shift+P");
+        add(file, IDM_NEW, tr.file_new_tab);
+        add(file, IDM_NEW_WINDOW, tr.file_new_window);
+        add(file, IDM_OPEN, tr.file_open);
+        add(file, IDM_OPEN_FOLDER, tr.file_open_folder);
+        add(file, IDM_QUICK_OPEN, tr.file_quick_open);
         let recent = CreatePopupMenu();
-        let w = wide("Recent &files");
+        let w = wide(tr.file_recent);
         AppendMenuW(file, MF_POPUP, recent as usize, w.as_ptr());
-        add(file, IDM_SAVE, "&Save\tCtrl+S");
-        add(file, IDM_SAVE_AS, "Save &as...\tCtrl+Shift+S");
-        add(file, IDM_SAVE_ALL, "Save a&ll");
+        add(file, IDM_SAVE, tr.file_save);
+        add(file, IDM_SAVE_AS, tr.file_save_as);
+        add(file, IDM_SAVE_ALL, tr.file_save_all);
         sep(file);
-        add(file, IDM_PIN, "Pin to &jump list");
+        add(file, IDM_PIN, tr.file_pin);
         sep(file);
-        add(file, IDM_PAGE_SETUP, "Page set&up...");
-        add(file, IDM_PRINT, "&Print...\tCtrl+P");
+        add(file, IDM_PAGE_SETUP, tr.file_page_setup);
+        add(file, IDM_PRINT, tr.file_print);
         sep(file);
-        add(file, IDM_CLOSE_TAB, "&Close tab\tCtrl+W");
-        add(file, IDM_CLOSE_WINDOW, "Close win&dow\tCtrl+Shift+W");
-        add(file, IDM_EXIT, "E&xit");
+        add(file, IDM_CLOSE_TAB, tr.file_close_tab);
+        add(file, IDM_CLOSE_WINDOW, tr.file_close_window);
+        add(file, IDM_EXIT, tr.file_exit);
 
         let edit = CreatePopupMenu();
-        add(edit, IDM_UNDO, "&Undo\tCtrl+Z");
-        add(edit, IDM_REDO, "&Redo\tCtrl+Y");
+        add(edit, IDM_UNDO, tr.edit_undo);
+        add(edit, IDM_REDO, tr.edit_redo);
         sep(edit);
-        add(edit, IDM_CUT, "Cu&t\tCtrl+X");
-        add(edit, IDM_COPY, "&Copy\tCtrl+C");
-        add(edit, IDM_PASTE, "&Paste\tCtrl+V");
-        add(edit, IDM_DELETE, "De&lete\tDel");
+        add(edit, IDM_CUT, tr.edit_cut);
+        add(edit, IDM_COPY, tr.edit_copy);
+        add(edit, IDM_PASTE, tr.edit_paste);
+        add(edit, IDM_DELETE, tr.edit_delete);
         sep(edit);
-        add(edit, IDM_FIND, "&Find...\tCtrl+F");
-        add(edit, IDM_FIND_NEXT, "Find &next\tF3");
-        add(edit, IDM_FIND_PREV, "Find pre&vious\tShift+F3");
-        add(edit, IDM_REPLACE, "&Replace...\tCtrl+H");
-        add(edit, IDM_GOTO, "&Go to...\tCtrl+G");
+        add(edit, IDM_FIND, tr.edit_find);
+        add(edit, IDM_FIND_NEXT, tr.edit_find_next);
+        add(edit, IDM_FIND_PREV, tr.edit_find_prev);
+        add(edit, IDM_REPLACE, tr.edit_replace);
+        add(edit, IDM_GOTO, tr.edit_goto);
         sep(edit);
-        add(edit, IDM_SELECT_ALL, "Select &all\tCtrl+A");
-        add(edit, IDM_TIME_DATE, "Time/&date\tF5");
-        add(edit, IDM_DUPLICATE, "Duplicate l&ine\tCtrl+D");
-        add(edit, IDM_FORMAT_JSON, "Format &JSON\tShift+Alt+F");
+        add(edit, IDM_SELECT_ALL, tr.edit_select_all);
+        add(edit, IDM_TIME_DATE, tr.edit_time_date);
+        add(edit, IDM_DUPLICATE, tr.edit_duplicate);
+        add(edit, IDM_FORMAT_JSON, tr.edit_format_json);
         sep(edit);
-        add(edit, IDM_FONT, "F&ont...");
+        add(edit, IDM_FONT, tr.edit_font);
 
         let view = CreatePopupMenu();
         let zoom = CreatePopupMenu();
-        add(zoom, IDM_ZOOM_IN, "Zoom &in\tCtrl+Plus");
-        add(zoom, IDM_ZOOM_OUT, "Zoom &out\tCtrl+Minus");
-        add(zoom, IDM_ZOOM_RESET, "&Restore default zoom\tCtrl+0");
-        let w = wide("&Zoom");
+        add(zoom, IDM_ZOOM_IN, tr.view_zoom_in);
+        add(zoom, IDM_ZOOM_OUT, tr.view_zoom_out);
+        add(zoom, IDM_ZOOM_RESET, tr.view_zoom_reset);
+        let w = wide(tr.view_zoom);
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
-        add(view, IDM_STATUS_BAR, "&Status bar");
-        add(view, IDM_WRAP, "&Word wrap");
-        add(view, IDM_SYNTAX, "Syntax &colors");
-        add(view, IDM_FOLLOW_TAIL, "Follow &tail");
-        add(view, IDM_LINE_NUMBERS, "&Line numbers");
+        add(view, IDM_STATUS_BAR, tr.view_status_bar);
+        add(view, IDM_WRAP, tr.view_word_wrap);
+        add(view, IDM_SYNTAX, tr.view_syntax);
+        add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
+        add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         sep(view);
+        add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
+        add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
+        add(view, IDM_PREVIEW, tr.view_markdown_preview);
         add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+B");
         add(view, IDM_REVEAL_FILE, "Reveal active &file in pane");
         add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
@@ -656,17 +697,40 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_SPLIT_TABS, "Split &view (side by side)\tCtrl+Alt+S");
 
         let settings = CreatePopupMenu();
-        add(settings, IDM_DARK, "&Dark mode");
+        add(settings, IDM_DARK, tr.settings_dark_mode);
+        let backdrop_menu = CreatePopupMenu();
+        add(backdrop_menu, IDM_BACKDROP_NONE, "&None (Classic)");
+        add(backdrop_menu, IDM_BACKDROP_MICA, "&Mica (Windows 11)");
+        add(backdrop_menu, IDM_BACKDROP_ACRYLIC, "&Acrylic (Windows 11)");
+        let bw = wide("&Backdrop");
+        AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
+        let opacity_menu = CreatePopupMenu();
+        add(opacity_menu, IDM_OPACITY_100, "&100% (Off)");
+        add(opacity_menu, IDM_OPACITY_95, "9&5%");
+        add(opacity_menu, IDM_OPACITY_90, "&90%");
+        add(opacity_menu, IDM_OPACITY_85, "85%");
+        add(opacity_menu, IDM_OPACITY_80, "&80%");
+        add(opacity_menu, IDM_OPACITY_70, "&70%");
+        let ow = wide("&Opacity");
+        AppendMenuW(settings, MF_POPUP, opacity_menu as usize, ow.as_ptr());
+        let lang_menu = CreatePopupMenu();
+        add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
+        add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
+        add(lang_menu, IDM_LANG_ZH_CN, tr.settings_lang_zh_cn);
+        let lw = wide(tr.settings_language);
+        AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         sep(settings);
-        add(settings, IDM_CHECK_UPDATES, "Check for &updates");
-        add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
+        add(settings, IDM_CHECK_UPDATES, tr.settings_check_updates);
+        add(settings, IDM_AUTO_UPDATES, tr.settings_auto_updates);
         sep(settings);
-        add(settings, IDM_AUTO_FORMAT_JSON, "&Format minified JSON files on open");
+        add(settings, IDM_AUTO_FORMAT_JSON, tr.settings_format_json);
+        add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
+        add(settings, IDM_AUTOSAVE, "&Autosave and restore session");
         sep(settings);
-        add(settings, IDM_IMPORT_PINS, "&Import pinned files from Notepad");
-        add(settings, IDM_FILE_ASSOC, "File &associations...");
+        add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
+        add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
         sep(settings);
-        add(settings, IDM_ABOUT, &format!("&About {APP_NAME}"));
+        add(settings, IDM_ABOUT, &format!("{} {APP_NAME}", tr.settings_about_prefix));
         ([file, edit, view, settings], recent)
     }
 }
@@ -1447,7 +1511,7 @@ impl App {
     fn tab_title(&self, i: usize) -> String {
         match &self.docs[i].path {
             Some(p) => std::path::Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned()),
-            None => "Untitled".into(),
+            None => i18n::tr().untitled.into(),
         }
     }
 
@@ -1523,15 +1587,16 @@ impl App {
         }
         let (ln, col) = self.caret();
         let (sel, total) = self.char_counts();
-        let noun = if total == 1 { "character" } else { "characters" };
-        let chars = if sel > 0 { format!("{} of {} {noun}", group(sel), group(total)) } else { format!("{} {noun}", group(total)) };
+        let tr = i18n::tr();
+        let noun = if total == 1 { tr.status_char_singular } else { tr.status_char_plural };
+        let chars = if sel > 0 { format!("{} {} {} {noun}", group(sel), tr.status_of, group(total)) } else { format!("{} {noun}", group(total)) };
         let eol = match unsafe { SendMessageW(self.edit(), EM_GETENDOFLINE, 0, 0) } {
             2 => "Macintosh (CR)",
             3 => "Unix (LF)",
             _ => "Windows (CRLF)",
         };
         if !self.gate().is_null() {
-            self.status.set(status::POS, "Large file");
+            self.status.set(status::POS, tr.status_large_file);
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
@@ -1562,11 +1627,11 @@ impl App {
                     _ => "Markdown preview".into(),
                 }
             } else if self.doc().image_hex_readonly {
-                format!("Ln {ln}, Col {col} (Hex, read-only)")
+                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_hex_ro)
             } else if self.doc().binary_readonly {
-                format!("Ln {ln}, Col {col} (Binary, read-only)")
+                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_binary_ro)
             } else {
-                format!("Ln {ln}, Col {col}")
+                format!("{} {ln}, {} {col}", tr.status_ln, tr.status_col)
             };
             self.status.set(status::POS, &pos);
             self.status.set(status::CHARS, &chars);
@@ -1620,7 +1685,7 @@ impl App {
                 lines.join("\n\n")
             }
         };
-        dialogs::message_box(self.hwnd, "Import pinned files from Notepad", &text, &[("OK", IDOK)]);
+        let tr = crate::i18n::tr(); dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
     }
 
     fn sync_update_menu_dot(&mut self) {
@@ -1648,7 +1713,7 @@ impl App {
     /// A finished update check. The startup check stays subtle: a dot on the
     /// settings gear (dismissed when clicked, until restart) and a dot on
     /// Settings › Check for updates. A manual check always answers.
-    fn update_result(&mut self, outcome: update::Outcome, manual: bool) {
+    fn update_result(&mut self, outcome: update::Outcome, manual: bool) { let tr = crate::i18n::tr();
         use update::Outcome::*;
         let current = update::current();
         if manual {
@@ -1664,8 +1729,8 @@ impl App {
             (Available { version, url }, true) => {
                 self.update_available = true;
                 self.sync_update_menu_dot();
-                let text = format!("{APP_NAME} {version} is available. You have {current}.\n\nThe download page has the installer and the portable version.");
-                if dialogs::message_box(self.hwnd, "Update available", &text, &[("&Download", IDOK), ("Later", IDCANCEL)]) == IDOK {
+                let text = format!("{APP_NAME} {version} {} {current}.\n\n{}", tr.msg_update_avail_1, tr.msg_update_avail_2);
+                if dialogs::message_box(self.hwnd, tr.dlg_update_avail_title, &text, &[(tr.dlg_download, IDOK), (tr.dlg_later, IDCANCEL)]) == IDOK {
                     open_url(self.hwnd, &url);
                 }
             }
@@ -1674,12 +1739,12 @@ impl App {
                 self.chrome.update_dot = false;
                 self.sync_update_menu_dot();
                 self.invalidate_chrome();
-                let text = format!("You're up to date. {APP_NAME} {current} is the latest version.");
-                dialogs::message_box(self.hwnd, "Check for updates", &text, &[("OK", IDOK)]);
+                let text = format!("{} {APP_NAME} {current}", tr.msg_update_up_to_date);
+                dialogs::message_box(self.hwnd, tr.dlg_check_updates_title, &text, &[(tr.dlg_ok, IDOK)]);
             }
             (Failed(e), true) => {
-                let text = format!("Couldn't check for updates.\n\n{e}");
-                dialogs::message_box(self.hwnd, "Check for updates", &text, &[("OK", IDOK)]);
+                let text = format!("{}\n\n{e}", tr.msg_update_failed);
+                dialogs::message_box(self.hwnd, tr.dlg_check_updates_title, &text, &[(tr.dlg_ok, IDOK)]);
             }
             _ => {}
         }
@@ -1818,20 +1883,20 @@ impl App {
     fn format_json(&mut self) {
         let t = &self.doc().shadow;
         match json::format(t, json::eol_of(t)) {
-            Ok(f) if f == *t => self.set_message("The JSON is already formatted."),
+            Ok(f) if f == *t => self.set_message(crate::i18n::tr().msg_json_already_formatted),
             Ok(f) => {
                 let ed = lines::Edit { start: 0, end: t.len(), with: f, sel: (0, 0) };
                 self.apply_edit(ed);
                 self.set_message("");
             }
-            Err(json::Error::TooBig) => self.set_message("The JSON is nested too deep to format."),
+            Err(json::Error::TooBig) => self.set_message(crate::i18n::tr().msg_json_too_deep),
             Err(json::Error::At(at)) => {
                 let (ln, col) = json::line_col(t, at);
                 unsafe {
                     SendMessageW(self.edit(), EM_SETSEL, at, at as isize);
                     SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
                 }
-                self.set_message(&format!("Not valid JSON at Ln {ln}, Col {col}."));
+                let tr = crate::i18n::tr(); self.set_message(&format!("{} {} {ln}, {} {col}.", tr.msg_json_invalid_prefix, tr.status_ln, tr.status_col));
                 self.update_status();
             }
         }
@@ -1864,12 +1929,137 @@ impl App {
 
     // ------------------------------------------------------------ tabs
 
+    fn alloc_session_id(&mut self) -> u64 {
+        let id = self.next_session_id;
+        self.next_session_id = self.next_session_id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn schedule_autosave(&mut self) {
+        if !self.settings.autosave || self.hwnd.is_null() {
+            return;
+        }
+        self.session_dirty = true;
+        unsafe { SetTimer(self.hwnd, AUTOSAVE_TIMER, 2000, None) };
+    }
+
+    fn flush_session(&mut self) {
+        if !self.settings.autosave {
+            return;
+        }
+        let Some(dir) = session::default_session_dir() else { return };
+        let total_docs = self.docs.len();
+        let mut tabs = Vec::with_capacity(total_docs);
+        let mut dirty_buffers = Vec::new();
+        for (idx, d) in self.docs.iter_mut().enumerate() {
+            let modified = unsafe { SendMessageW(d.edit, EM_GETMODIFY, 0, 0) != 0 };
+            let has_unsaved = d.kind == DocKind::Text || d.kind == DocKind::Markdown;
+            let needs_buf = has_unsaved && (modified || (d.path.is_none() && !d.shadow.is_empty()));
+            let mut sel_start: u32 = 0;
+            let mut sel_end: u32 = 0;
+            unsafe {
+                SendMessageW(d.edit, EM_GETSEL, &mut sel_start as *mut u32 as usize, &mut sel_end as *mut u32 as isize);
+            }
+            let buffer_file = if needs_buf {
+                let fname = session::buffer_filename(d.session_id);
+                if d.saved_session_rev != d.rev || !dir.join(&fname).exists() {
+                    dirty_buffers.push((fname.clone(), String::from_utf16_lossy(&d.shadow)));
+                    d.saved_session_rev = d.rev;
+                }
+                Some(fname)
+            } else {
+                None
+            };
+            if d.path.is_some() || buffer_file.is_some() || total_docs > 1 {
+                tabs.push(session::SessionTab {
+                    id: d.session_id,
+                    path: d.path.clone(),
+                    modified,
+                    encoding: d.encoding,
+                    caret: sel_start as usize,
+                    buffer_file,
+                });
+            }
+            let _ = idx;
+        }
+        if tabs.is_empty() {
+            session::clear_session(&dir);
+        } else {
+            let snap = session::SessionSnapshot {
+                active_tab: self.cur.min(tabs.len().saturating_sub(1)),
+                tabs,
+            };
+            let _ = session::save_snapshot_to(&dir, &snap, &dirty_buffers);
+        }
+        self.session_dirty = false;
+    }
+
+    fn restore_session(&mut self) {
+        let Some(dir) = session::default_session_dir() else { return };
+        let Some(snap) = session::load_snapshot_from(&dir) else { return };
+        let mut restored = 0usize;
+        for t in &snap.tabs {
+            if let Some(ref bfile) = t.buffer_file {
+                if let Some(content) = session::read_buffer(&dir, bfile) {
+                    if restored > 0 || !self.is_pristine(self.cur) {
+                        self.new_tab();
+                    }
+                    let utf16: Vec<u16> = content.encode_utf16().collect();
+                    let mut w = utf16.clone();
+                    w.push(0);
+                    let e = self.edit();
+                    let pos = t.caret.min(utf16.len());
+                    SUPPRESS.with(|f| f.set(true));
+                    unsafe {
+                        SetWindowTextW(e, w.as_ptr());
+                        SendMessageW(e, EM_SETSEL, pos, pos as isize);
+                        SendMessageW(e, EM_SETMODIFY, 1, 0);
+                    }
+                    SUPPRESS.with(|f| f.set(false));
+                    let d = self.doc_mut();
+                    d.session_id = t.id;
+                    d.path = t.path.clone();
+                    d.encoding = t.encoding;
+                    d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
+                    d.shadow = utf16;
+                    d.hist.reset();
+                    d.rev = 1;
+                    d.saved_session_rev = 1;
+                    if self.next_session_id <= t.id {
+                        self.next_session_id = t.id.wrapping_add(1);
+                    }
+                    restored += 1;
+                    continue;
+                }
+            }
+            if let Some(ref p) = t.path {
+                if std::path::Path::new(p).exists() {
+                    self.open_path(p, None);
+                    self.doc_mut().session_id = t.id;
+                    if self.next_session_id <= t.id {
+                        self.next_session_id = t.id.wrapping_add(1);
+                    }
+                    restored += 1;
+                }
+            }
+        }
+        if restored > 0 {
+            let target = snap.active_tab.min(self.docs.len().saturating_sub(1));
+            self.switch_to(target);
+            self.update_title();
+            self.invalidate_chrome();
+            self.update_status();
+        }
+    }
+
     fn new_tab(&mut self) {
         let edit = self.make_edit(&[], (0, 0), false, 100);
         let mut hist = undo::History::default();
         hist.reset();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0 });
+        let session_id = self.alloc_session_id();
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0 });
         self.switch_to(self.docs.len() - 1);
+        self.schedule_autosave();
     }
 
     fn switch_to(&mut self, i: usize) {
@@ -1968,10 +2158,16 @@ impl App {
         }
         if self.docs.len() == 1 {
             // Closing the last tab closes the window, as in Windows 11.
+            if let Some(dir) = session::default_session_dir() {
+                session::clear_session(&dir);
+            }
             self.quit();
             return true;
         }
         let d = self.docs.remove(i);
+        if let Some(dir) = session::default_session_dir() {
+            session::cleanup_buffer(&dir, &session::buffer_filename(d.session_id));
+        }
         unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
@@ -1993,6 +2189,7 @@ impl App {
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.view_split.on_tab_closed(i, self.docs.len(), next);
         self.switch_to(next);
+        self.schedule_autosave();
         true
     }
 
@@ -2373,6 +2570,9 @@ impl App {
             self.sync_update_menu_dot();
         }
         theme::apply_window(self.hwnd);
+        if self.settings.backdrop != settings::Backdrop::None {
+            theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+        }
         self.explorer.apply_theme();
         for (i, d) in self.docs.iter().enumerate() {
             theme::apply_control(d.edit, "DarkMode_Explorer");
@@ -2464,6 +2664,45 @@ impl App {
         self.invalidate_chrome();
         if picked != 0 {
             self.command(picked as u16);
+        }
+    }
+
+    /// Opens a native popup menu under the tab list chevron button listing all open tabs.
+    fn track_tab_list_menu(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        self.chrome.pressed = Hit::TabList;
+        self.chrome.hover = Hit::Nothing;
+        self.invalidate_chrome();
+        unsafe { UpdateWindow(self.hwnd) };
+        let l = self.chrome_layout();
+        let mut r = l.tab_list;
+        let picked = unsafe {
+            MapWindowPoints(self.hwnd, std::ptr::null_mut(), (&mut r as *mut RECT).cast(), 2);
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                0
+            } else {
+                for i in 0..self.docs.len() {
+                    let label = chrome::format_tab_menu_label(&self.tab_title(i), self.doc_modified(i));
+                    let w = wide(&label);
+                    let flags = MF_STRING | if i == self.cur { MF_CHECKED } else { 0 };
+                    AppendMenuW(menu, flags, i + 1, w.as_ptr());
+                }
+                let tpm = TPMPARAMS { cbSize: std::mem::size_of::<TPMPARAMS>() as u32, rcExclude: r };
+                let cmd = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_RETURNCMD, r.left, r.bottom, self.hwnd, &tpm);
+                DestroyMenu(menu);
+                cmd
+            }
+        };
+        self.chrome.pressed = Hit::Nothing;
+        self.invalidate_chrome();
+        if picked > 0 {
+            let idx = (picked - 1) as usize;
+            if idx < self.docs.len() {
+                self.switch_to(idx);
+            }
         }
     }
 
@@ -2572,8 +2811,22 @@ impl App {
             ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
+            ck(IDM_BACKDROP_NONE, self.settings.backdrop == settings::Backdrop::None);
+            ck(IDM_BACKDROP_MICA, self.settings.backdrop == settings::Backdrop::Mica);
+            ck(IDM_BACKDROP_ACRYLIC, self.settings.backdrop == settings::Backdrop::Acrylic);
+            ck(IDM_OPACITY_100, self.settings.opacity == 100);
+            ck(IDM_OPACITY_95, self.settings.opacity == 95);
+            ck(IDM_OPACITY_90, self.settings.opacity == 90);
+            ck(IDM_OPACITY_85, self.settings.opacity == 85);
+            ck(IDM_OPACITY_80, self.settings.opacity == 80);
+            ck(IDM_OPACITY_70, self.settings.opacity == 70);
+            ck(IDM_LANG_AUTO, self.settings.language == i18n::LangPref::Auto);
+            ck(IDM_LANG_EN, self.settings.language == i18n::LangPref::En);
+            ck(IDM_LANG_ZH_CN, self.settings.language == i18n::LangPref::ZhCn);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
+            ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
+            ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -2617,7 +2870,7 @@ impl App {
                 IDM_NEW => self.new_tab(),
                 IDM_NEW_WINDOW => {
                     if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
+                        let _ = std::process::Command::new(exe).arg("--new-window").spawn();
                     }
                 }
                 IDM_OPEN => self.open(),
@@ -2739,15 +2992,75 @@ impl App {
                     self.update_status();
                 }
                 IDM_DARK => self.toggle_dark(),
+                IDM_BACKDROP_NONE => {
+                    self.settings.backdrop = settings::Backdrop::None;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_BACKDROP_MICA => {
+                    self.settings.backdrop = settings::Backdrop::Mica;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_BACKDROP_ACRYLIC => {
+                    self.settings.backdrop = settings::Backdrop::Acrylic;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_OPACITY_100 | IDM_OPACITY_95 | IDM_OPACITY_90 | IDM_OPACITY_85 | IDM_OPACITY_80 | IDM_OPACITY_70 => {
+                    let pct = match id {
+                        IDM_OPACITY_95 => 95,
+                        IDM_OPACITY_90 => 90,
+                        IDM_OPACITY_85 => 85,
+                        IDM_OPACITY_80 => 80,
+                        IDM_OPACITY_70 => 70,
+                        _ => 100,
+                    };
+                    self.settings.opacity = settings::clamp_opacity(pct);
+                    theme::apply_opacity(self.hwnd, self.settings.opacity);
+                }
+                IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
+                    let pref = match id {
+                        IDM_LANG_EN => i18n::LangPref::En,
+                        IDM_LANG_ZH_CN => i18n::LangPref::ZhCn,
+                        _ => i18n::LangPref::Auto,
+                    };
+                    self.settings.language = pref;
+                    i18n::set_language(pref);
+                    for m in self.menus {
+                        DestroyMenu(m);
+                    }
+                    let (menus, recent_menu) = build_menus();
+                    self.menus = menus;
+                    self.recent_menu = recent_menu;
+                    self.sync_update_menu_dot();
+                    self.chrome.set_dpi(self.dpi);
+                    self.update_title();
+                    self.update_status();
+                    self.invalidate_chrome();
+                }
                 IDM_ABOUT => dialogs::about(self.hwnd),
                 IDM_CHECK_UPDATES | status::MESSAGE_CLICKED => {
-                    self.set_message("Checking for updates…");
+                    self.set_message(crate::i18n::tr().msg_checking_updates);
                     update::check_async(self.hwnd, true);
                 }
                 IDM_AUTO_UPDATES => self.settings.check_updates = !self.settings.check_updates,
                 IDM_AUTO_FORMAT_JSON => self.settings.format_json = !self.settings.format_json,
+                IDM_OPEN_IN_EXISTING => self.settings.open_in_existing_window = !self.settings.open_in_existing_window,
+                IDM_AUTOSAVE => {
+                    self.settings.autosave = !self.settings.autosave;
+                    if self.settings.autosave {
+                        self.session_dirty = true;
+                        self.flush_session();
+                    } else {
+                        KillTimer(self.hwnd, AUTOSAVE_TIMER);
+                        if let Some(dir) = session::default_session_dir() {
+                            session::clear_session(&dir);
+                        }
+                    }
+                }
                 IDM_IMPORT_PINS => {
-                    self.set_message("Importing Notepad's pinned files…");
+                    self.set_message(crate::i18n::tr().msg_importing_pins);
                     jumplist::run_async(self.hwnd, jumplist::IMPORT, vec!["/ImportNotepadPins".into()]);
                 }
                 IDM_PIN => {
@@ -3130,7 +3443,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -3198,6 +3511,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.invalidate_chrome();
                     SetCapture(hwnd);
                 }
+                Hit::TabList => a.track_tab_list_menu(),
                 Hit::Menu(i) => a.track_menu(i, false),
                 _ => {}
             }
@@ -3360,6 +3674,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             EndPaint(hwnd, &ps);
             0
         }
+        WM_TIMER if wparam == AUTOSAVE_TIMER => {
+            KillTimer(hwnd, AUTOSAVE_TIMER);
+            if a.settings.autosave && a.session_dirty {
+                a.flush_session();
+            }
+            0
+        }
         WM_TIMER if wparam == TAIL_TIMER => {
             a.poll_tail();
             0
@@ -3429,6 +3750,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if !SUPPRESS.with(|f| f.get()) {
                             a.capture(Route::Record);
                         }
+                        a.schedule_autosave();
                         if a.view_split.is_markdown_live() {
                             SetTimer(hwnd, LIVE_PREVIEW_TIMER, 200, None);
                         }
@@ -3527,6 +3849,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.print(true);
             0
         }
+        WM_COPYDATA => {
+            if lparam != 0 {
+                let cds = &*(lparam as *const COPYDATASTRUCT);
+                if cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                    let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                    if let Some(payload) = ipc::decode_payload(bytes) {
+                        let forced = if payload.force_ansi {
+                            Some(Encoding::Ansi)
+                        } else if payload.force_unicode {
+                            Some(Encoding::Utf16Le)
+                        } else {
+                            None
+                        };
+                        for p in &payload.paths {
+                            a.open_from_command_line(p, forced);
+                        }
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return 1;
+                    }
+                }
+            }
+            0
+        }
         WM_DROPFILES => {
             let drop = wparam as HDROP;
             let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
@@ -3572,7 +3920,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CLOSE => {
-            if a.confirm_close_all() {
+            if a.settings.autosave {
+                KillTimer(hwnd, AUTOSAVE_TIMER);
+                a.flush_session();
+                a.quit();
+            } else if a.confirm_close_all() {
                 a.quit();
             }
             0

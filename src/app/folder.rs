@@ -45,7 +45,7 @@ impl App {
                     .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
             });
         let Some(root) = root else {
-            self.set_message("Open a file or folder first.");
+            self.set_message(crate::i18n::tr().msg_open_file_or_folder_first);
             return;
         };
         if let Some(path) = quick_open::show(self.hwnd, &root, self.settings.show_hidden) {
@@ -100,7 +100,7 @@ impl App {
             return;
         }
         if !self.pane_shown() {
-            self.set_message("Widen the window to show the folder pane.");
+            self.set_message(crate::i18n::tr().msg_widen_for_folder_pane);
             return;
         }
         if self.focus_in_tree() {
@@ -113,21 +113,21 @@ impl App {
     /// View › Reveal active file in pane: open/focus the pane and scroll to the active tab's file.
     pub(super) fn reveal_active_file(&mut self) {
         let Some(path) = self.doc().path.clone() else {
-            self.set_message("Save the file first to reveal it in the folder pane.");
+            self.set_message(crate::i18n::tr().msg_save_first_to_reveal);
             return;
         };
         if !self.pane_on() && !self.show_pane(true) {
             return;
         }
         if !self.pane_shown() {
-            self.set_message("Widen the window to show the folder pane.");
+            self.set_message(crate::i18n::tr().msg_widen_for_folder_pane);
             return;
         }
         if let Some(root) = self.explorer.root() {
             if self.settings.folder_root_kind == settings::RootKind::Chosen
                 && explorer::rel_components(root, std::path::Path::new(&path)).is_none()
             {
-                self.set_message("Active file is outside the current folder.");
+                self.set_message(crate::i18n::tr().msg_file_outside_folder);
                 return;
             }
         }
@@ -229,8 +229,9 @@ impl App {
         let unsaved = (0..self.docs.len()).any(|i| inside(&self.docs[i]) && self.doc_modified(i));
         if unsaved {
             let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-            let msg = format!("{name} is open with unsaved changes.\n\nMove it to the Recycle Bin anyway? Its tab stays open, so you can still save the text.");
-            if dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("&Delete", IDYES), ("Cancel", IDCANCEL)]) != IDYES {
+            let tr = crate::i18n::tr();
+            let msg = format!("{name} {}", tr.prompt_delete_unsaved_suffix);
+            if dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_delete, IDYES), (tr.dlg_cancel, IDCANCEL)]) != IDYES {
                 return;
             }
         }

@@ -18,8 +18,9 @@ impl App {
             self.load(&p, forced);
             return;
         }
-        let msg = format!("Cannot find the {p} file.\n\nDo you want to create a new file?");
-        match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("&Yes", IDYES), ("&No", IDNO), ("Cancel", IDCANCEL)]) {
+        let tr = crate::i18n::tr();
+        let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
+        match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
                 Ok(_) => {
                     self.load(&p, forced);
@@ -308,7 +309,7 @@ impl App {
         settings::add_recent(path);
         self.update_title();
         self.invalidate_chrome();
-        self.set_message(if formatted { "Formatted the minified JSON. Save keeps the new layout." } else { "" });
+        self.set_message(if formatted { crate::i18n::tr().msg_json_formatted_on_open } else { "" });
         self.update_status();
         self.fit_scrollbars();
         true
@@ -329,7 +330,7 @@ impl App {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
                 SendMessageW(e, EM_SCROLLCARET, 0, 0);
             }
-            self.set_message("Following tail.");
+            self.set_message(crate::i18n::tr().msg_following_tail);
         } else {
             if !self.docs.iter().any(|d| d.follow_tail) {
                 unsafe { KillTimer(self.hwnd, TAIL_TIMER) };
@@ -404,8 +405,9 @@ impl App {
             return;
         }
         self.prompting_reload = true;
-        let msg = format!("{path}\n\nThis file has been modified by another program.\nDo you want to reload it?");
-        let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("Reload", IDYES), ("Keep mine", IDNO)]);
+        let tr = crate::i18n::tr();
+        let msg = format!("{path}\n\n{}", tr.prompt_reload_body);
+        let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_reload, IDYES), (tr.dlg_keep_mine, IDNO)]);
         self.prompting_reload = false;
         if ans == IDYES {
             let enc = self.doc().encoding;
@@ -418,8 +420,8 @@ impl App {
         let bytes = match encoding::encode(&content, enc, false) {
             Ok(b) => b,
             Err(()) => {
-                let msg = "This file contains characters in Unicode format which will be lost if you save this file as an ANSI encoded text file. To keep the Unicode information, click Cancel below and then select one of the Unicode options from the Encoding drop down list. Continue?";
-                if dialogs::message_box(self.hwnd, APP_NAME, msg, &[("OK", IDOK), ("Cancel", IDCANCEL)]) != IDOK {
+                let tr = crate::i18n::tr();
+                if dialogs::message_box(self.hwnd, APP_NAME, tr.prompt_unicode_ansi, &[(tr.dlg_ok, IDOK), (tr.dlg_cancel, IDCANCEL)]) != IDOK {
                     return false;
                 }
                 encoding::encode(&content, enc, true).unwrap_or_default()
@@ -441,6 +443,10 @@ impl App {
         }
         unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 0, 0) };
         self.doc_mut().hist.mark_saved();
+        if let Some(dir) = crate::session::default_session_dir() {
+            crate::session::cleanup_buffer(&dir, &crate::session::buffer_filename(self.doc().session_id));
+        }
+        self.schedule_autosave();
         self.update_title();
         self.invalidate_chrome();
         self.update_status();
@@ -511,9 +517,10 @@ impl App {
         if !self.modified() {
             return true;
         }
-        let name = self.doc().path.clone().unwrap_or_else(|| "Untitled".into());
-        let msg = format!("Do you want to save changes to {name}?");
-        match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[("&Save", IDYES), ("Do&n't save", IDNO), ("Cancel", IDCANCEL)]) {
+        let tr = crate::i18n::tr();
+        let name = self.doc().path.clone().unwrap_or_else(|| tr.untitled.into());
+        let msg = format!("{} {name}?", tr.prompt_save_prefix);
+        match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_save, IDYES), (tr.dlg_dont_save, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => self.save(),
             IDNO => true,
             _ => false,
@@ -527,7 +534,7 @@ impl App {
     }
 
     pub(super) fn error(&self, msg: &str) {
-        dialogs::message_box(self.hwnd, APP_NAME, msg, &[("OK", IDOK)]);
+        dialogs::message_box(self.hwnd, APP_NAME, msg, &[(crate::i18n::tr().dlg_ok, IDOK)]);
     }
 
     pub(super) fn print(&mut self, ask: bool) {
