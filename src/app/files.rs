@@ -305,7 +305,7 @@ impl App {
             }
             self.replace_sel(&text::timestamp(true));
         }
-        add_to_shell_recent(path);
+        self.queue_shell_recent(path);
         settings::add_recent(path);
         self.update_title();
         self.invalidate_chrome();

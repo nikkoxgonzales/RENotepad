@@ -173,10 +173,11 @@ fn contains(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 impl Chrome {
-    pub fn new(dpi: u32) -> Chrome {
+    /// Placeholder with no GDI resources allocated yet; initialize once with set_dpi.
+    pub fn empty() -> Chrome {
         let null = std::ptr::null_mut();
-        let mut c = Chrome {
-            dpi,
+        Chrome {
+            dpi: 96,
             menu_font: null,
             tab_font: null,
             glyph_10: null,
@@ -196,7 +197,12 @@ impl Chrome {
             show_accel: false,
             update_dot: false,
             first_tab: 0,
-        };
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new(dpi: u32) -> Chrome {
+        let mut c = Chrome::empty();
         c.set_dpi(dpi);
         c
     }
