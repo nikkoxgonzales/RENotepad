@@ -37,6 +37,7 @@ mod print;
 mod quick_open;
 mod session;
 mod settings;
+mod split;
 mod status;
 mod syntax;
 mod table_view;

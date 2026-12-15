@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, split, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -106,6 +106,8 @@ const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
 const IDM_LANG_EN: u16 = 78;
 const IDM_LANG_ZH_CN: u16 = 79;
+const IDM_SPLIT_MARKDOWN: u16 = 80;
+const IDM_SPLIT_TABS: u16 = 81;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -126,6 +128,7 @@ const PREVIEW_TIMER: usize = 7;
 /// Polls the active tab's file while Follow tail is enabled.
 const TAIL_TIMER: usize = 8;
 const AUTOSAVE_TIMER: usize = 9;
+const LIVE_PREVIEW_TIMER: usize = 10;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -338,6 +341,12 @@ pub struct App {
     split_drag: Option<(i32, i32, i32)>,
     /// Pointer is hovering over the folder pane splitter.
     split_hover: bool,
+    /// Vertical side-by-side split view state (Off by default).
+    view_split: split::SplitState,
+    view_split_drag: bool,
+    view_split_hover: bool,
+    split_clone_edit: HWND,
+    split_syncing: bool,
     /// Sidebar header button hover & press states.
     pane_hdr_hover: Option<chrome::PaneHeaderBtn>,
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
@@ -437,6 +446,11 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
             explorer: Explorer::empty(),
             split_drag: None,
             split_hover: false,
+            view_split: split::SplitState::default(),
+            view_split_drag: false,
+            view_split_hover: false,
+            split_clone_edit: std::ptr::null_mut(),
+            split_syncing: false,
             pane_hdr_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
@@ -579,6 +593,8 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'H' as u16, IDM_REPLACE),
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
+            (FVIRTKEY | FCONTROL | FALT, b'M' as u16, IDM_SPLIT_MARKDOWN),
+            (FVIRTKEY | FCONTROL | FALT, b'S' as u16, IDM_SPLIT_TABS),
             (c, b'B' as u16, IDM_FOLDER_PANE),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
             (cs, b'P' as u16, IDM_QUICK_OPEN),
@@ -674,6 +690,11 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
         add(view, IDM_PREVIEW, tr.view_markdown_preview);
+        add(view, IDM_FOLDER_PANE, "&Folder pane\tCtrl+B");
+        add(view, IDM_REVEAL_FILE, "Reveal active &file in pane");
+        add(view, IDM_PREVIEW, "&Markdown preview	Ctrl+Shift+M");
+        add(view, IDM_SPLIT_MARKDOWN, "Markdown &live preview split\tCtrl+Alt+M");
+        add(view, IDM_SPLIT_TABS, "Split &view (side by side)\tCtrl+Alt+S");
 
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, tr.settings_dark_mode);
@@ -995,7 +1016,8 @@ impl App {
             let height = (rc.bottom - sh - top).max(0);
             let pane = self.pane_width();
             let left = self.editor_left();
-            let dragging = self.split_drag.is_some();
+            let dragging = self.split_drag.is_some() || self.view_split_drag;
+            let split_geo = self.view_split.compute_layout(left, (rc.right - left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
             let tree = self.explorer.hwnd;
             let edit = self.edit();
             let p = self.preview();
@@ -1042,8 +1064,21 @@ impl App {
             if !p.is_null() {
                 // RichEdit re-wraps on a resize but repaints only the new strip;
                 // without NOCOPYBITS the old wrap stays on screen while the user drags.
-                defer(p, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+                let (px, pw) = match (self.view_split.is_markdown_live(), split_geo) {
+                    (true, Some(g)) => g.right,
+                    _ => (left, (rc.right - left).max(0)),
+                };
+                defer(p, px, top, pw, height, flags | SWP_NOCOPYBITS);
             }
+            if let (Some(sec), Some(g)) = (self.view_split.secondary_tab(), split_geo) {
+                if sec < self.docs.len() && sec != self.cur {
+                    let sec_edit = self.docs[sec].edit;
+                    if !sec_edit.is_null() {
+                        defer(sec_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+                    }
+                }
+            }
+            if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
             if !iv.is_null() {
                 defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
             }
@@ -1075,6 +1110,9 @@ impl App {
                 InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
                 InvalidateRect(self.hwnd, &self.pane_header_rect(), 0);
             }
+            if split_geo.is_some() {
+                InvalidateRect(self.hwnd, &self.view_splitter_rect(), 0);
+            }
             if gw > 0 {
                 self.gutter.invalidate();
             }
@@ -1098,12 +1136,15 @@ impl App {
             let top = self.chrome.top_height();
             let sh = if self.settings.status_bar { self.status.height() } else { 0 };
             let height = (rc.bottom - sh - top).max(0);
-            let left = self.editor_left() + self.gutter.width;
+            let area_left = self.editor_left();
+            let split_geo = self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
+            let left = area_left + self.gutter.width;
+            let pane_right = split_geo.map_or(rc.right, |g| g.left.0 + g.left.1);
             // An unneeded scrollbar is pushed past the window edge / under the status bar.
             let (v, h) = self.bars;
-            let extra_w = if v { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
+            let extra_w = if v || split_geo.is_some() { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
             let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-            (left, top, (rc.right - left).max(0) + extra_w, height + extra_h)
+            (left, top, (pane_right - left).max(0) + extra_w, height + extra_h)
         }
     }
 
@@ -1143,6 +1184,167 @@ impl App {
             let title = self.explorer.root_name().unwrap_or("");
             self.chrome.paint_pane_header(hdc, &r, title, self.pane_hdr_hover, self.pane_hdr_pressed);
         }
+    }
+
+    fn view_splitter_rect(&self) -> RECT {
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetClientRect(self.hwnd, &mut rc) };
+        let sh = if self.settings.status_bar { self.status.height() } else { 0 };
+        let area_left = self.editor_left();
+        match self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX)) {
+            Some(g) => RECT { left: g.splitter.0, top: self.chrome.top_height(), right: g.splitter.0 + g.splitter.1, bottom: rc.bottom - sh },
+            None => RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        }
+    }
+
+    fn on_view_splitter(&self, x: i32, y: i32) -> bool {
+        let r = self.view_splitter_rect();
+        r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    }
+
+    fn paint_view_splitter(&self, hdc: HDC) {
+        let r = self.view_splitter_rect();
+        if r.right <= r.left {
+            return;
+        }
+        let p = theme::palette();
+        let col = if self.view_split_drag {
+            p.accent
+        } else if self.view_split_hover {
+            p.separator
+        } else {
+            p.line
+        };
+        theme::fill(hdc, &r, col);
+    }
+
+    fn destroy_split_clone_edit(&mut self) {
+        let h = std::mem::replace(&mut self.split_clone_edit, std::ptr::null_mut());
+        if !h.is_null() {
+            unsafe { DestroyWindow(h) };
+        }
+    }
+
+    fn ensure_split_clone_edit(&mut self) {
+        self.destroy_split_clone_edit();
+        let text = get_edit_text(self.edit());
+        let zoom = self.doc().zoom;
+        let clone = self.make_edit(&text, (0, 0), false, zoom);
+        self.split_clone_edit = clone;
+        unsafe { ShowWindow(clone, SW_SHOW) };
+    }
+
+    fn sync_split_edit(&mut self, from_right: bool) {
+        if self.split_syncing || !self.view_split.is_same_doc() || self.split_clone_edit.is_null() {
+            return;
+        }
+        self.split_syncing = true;
+        let (src, dst) = if from_right { (self.split_clone_edit, self.edit()) } else { (self.edit(), self.split_clone_edit) };
+        let text = get_edit_text(src);
+        unsafe {
+            let (mut s, mut e) = (0u32, 0u32);
+            SendMessageW(dst, EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize);
+            let top_line = SendMessageW(dst, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            SendMessageW(dst, WM_SETREDRAW, 0, 0);
+            set_edit_text(dst, &text);
+            let len = text.len() as u32;
+            SendMessageW(dst, EM_SETSEL, s.min(len) as usize, e.min(len) as isize);
+            let cur_top = SendMessageW(dst, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            if top_line != cur_top {
+                SendMessageW(dst, EM_LINESCROLL, 0, (top_line - cur_top) as isize);
+            }
+            SendMessageW(dst, WM_SETREDRAW, 1, 0);
+            InvalidateRect(dst, std::ptr::null(), 1);
+            if from_right {
+                SendMessageW(dst, EM_SETMODIFY, 1, 0);
+            }
+        }
+        if from_right {
+            EDITED.with(|f| f.set(true));
+            self.doc_mut().rev = self.doc().rev.wrapping_add(1);
+            if !SUPPRESS.with(|f| f.get()) {
+                self.capture(Route::Record);
+            }
+            self.update_title();
+            self.update_status();
+            self.update_brackets();
+        }
+        self.split_syncing = false;
+    }
+
+    fn toggle_markdown_live_split(&mut self) {
+        self.destroy_split_clone_edit();
+        let turning_on = self.view_split.toggle_markdown_live();
+        if turning_on {
+            if self.preview().is_null() {
+                unsafe {
+                    let p = preview::create(self.hwnd, PREVIEW_ID);
+                    SetWindowSubclass(p, Some(preview_subclass), 1, 0);
+                    theme::apply_control(p, "DarkMode_Explorer");
+                    let zoom = self.doc().zoom;
+                    if zoom != 100 {
+                        SendMessageW(p, EM_SETZOOM, zoom as usize, 100);
+                    }
+                    SetWindowPos(self.status.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    self.doc_mut().preview = p;
+                }
+            }
+            unsafe {
+                ShowWindow(self.edit(), SW_SHOW);
+                ShowWindow(self.preview(), SW_SHOW);
+            }
+            self.layout();
+            self.render_preview(self.cur);
+            unsafe { SetFocus(self.edit()) };
+        } else {
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+            if !p.is_null() {
+                unsafe { DestroyWindow(p) };
+            }
+            unsafe { ShowWindow(self.edit(), SW_SHOW) };
+            self.layout();
+            unsafe { SetFocus(self.edit()) };
+        }
+        self.fit_scrollbars();
+        self.invalidate_chrome();
+        self.update_status();
+    }
+
+    fn toggle_tab_split(&mut self) {
+        let was_md = self.view_split.is_markdown_live();
+        if was_md {
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+            if !p.is_null() {
+                unsafe { DestroyWindow(p) };
+            }
+        }
+        let on = self.view_split.toggle_tab_split(self.cur, self.docs.len());
+        let sec = self.view_split.secondary_tab();
+        unsafe {
+            for (k, d) in self.docs.iter().enumerate() {
+                if k != self.cur && Some(k) != sec {
+                    ShowWindow(d.edit, SW_HIDE);
+                }
+            }
+            if on {
+                if let Some(s) = sec {
+                    self.destroy_split_clone_edit();
+                    if s < self.docs.len() {
+                        ShowWindow(self.docs[s].edit, SW_SHOW);
+                    }
+                } else if self.view_split.is_same_doc() {
+                    self.ensure_split_clone_edit();
+                }
+            } else {
+                self.destroy_split_clone_edit();
+            }
+            ShowWindow(self.edit(), SW_SHOW);
+        }
+        self.layout();
+        self.fit_scrollbars();
+        self.invalidate_chrome();
     }
 
     fn splitter_rect(&self) -> RECT {
@@ -1865,16 +2067,33 @@ impl App {
         if i >= self.docs.len() {
             return;
         }
+        let prev_cur = self.cur;
         self.cur = i;
+        self.view_split.on_active_tab_changed(prev_cur, i, self.docs.len());
+        if self.view_split.is_same_doc() { self.ensure_split_clone_edit(); }
+        if self.view_split.is_markdown_live() && self.docs[i].preview.is_null() {
+            unsafe {
+                let p = preview::create(self.hwnd, PREVIEW_ID);
+                SetWindowSubclass(p, Some(preview_subclass), 1, 0);
+                theme::apply_control(p, "DarkMode_Explorer");
+                let zoom = self.docs[i].zoom;
+                if zoom != 100 {
+                    SendMessageW(p, EM_SETZOOM, zoom as usize, 100);
+                }
+                self.docs[i].preview = p;
+            }
+        }
+        let md_live = self.view_split.is_markdown_live();
+        let sec_tab = self.view_split.secondary_tab();
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
-                let has_overlay = !d.preview.is_null()
+                let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
                     || !d.image_view.is_null()
                     || !d.table_view.is_null()
                     || !d.pdf_view.is_null()
                     || !d.gate.is_null();
-                if k != i || has_overlay {
+                if (k != i && Some(k) != sec_tab) || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
                 if k != i && !d.preview.is_null() {
@@ -1894,9 +2113,24 @@ impl App {
                 }
             }
             self.layout();
-            ShowWindow(self.view(), SW_SHOW);
-            SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
-            SetFocus(self.view());
+            if self.view_split.is_markdown_live() {
+                ShowWindow(self.edit(), SW_SHOW);
+                if !self.preview().is_null() {
+                    ShowWindow(self.preview(), SW_SHOW);
+                }
+                self.render_preview(self.cur);
+                SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
+                SetFocus(self.edit());
+            } else {
+                ShowWindow(self.view(), SW_SHOW);
+                if let Some(s) = self.view_split.secondary_tab() {
+                    if s < self.docs.len() {
+                        ShowWindow(self.docs[s].edit, SW_SHOW);
+                    }
+                }
+                SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
+                SetFocus(self.view());
+            }
         }
         self.fit_scrollbars();
         self.update_title();
@@ -1953,6 +2187,7 @@ impl App {
             }
         }
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
+        self.view_split.on_tab_closed(i, self.docs.len(), next);
         self.switch_to(next);
         self.schedule_autosave();
         true
@@ -2560,7 +2795,10 @@ impl App {
             en(IDM_PASTE, editing && IsClipboardFormatAvailable(13 /* CF_UNICODETEXT */) != 0);
             en(IDM_GOTO, editing);
             en(IDM_TIME_DATE, editing);
-            ck(IDM_PREVIEW, !editing);
+            ck(IDM_PREVIEW, !editing && !self.view_split.is_markdown_live());
+            ck(IDM_SPLIT_MARKDOWN, self.view_split.is_markdown_live());
+            en(IDM_SPLIT_TABS, !self.docs.is_empty());
+            ck(IDM_SPLIT_TABS, self.view_split.is_split_editor());
             en(IDM_FIND, has_text || has_table);
             en(IDM_FIND_NEXT, has_text);
             en(IDM_FIND_PREV, has_text);
@@ -2840,10 +3078,15 @@ impl App {
                         self.toggle_table_view();
                     } else if matches!(self.doc().kind, DocKind::Pdf | DocKind::Spreadsheet | DocKind::Zip | DocKind::Docx) {
                         // Read-only native document viewers stay in their formatted view.
+                    } else if self.view_split.is_markdown_live() {
+                        self.view_split.close();
+                        self.set_preview(false);
                     } else {
                         self.set_preview(self.preview().is_null());
                     }
                 }
+                IDM_SPLIT_MARKDOWN => self.toggle_markdown_live_split(),
+                IDM_SPLIT_TABS => self.toggle_tab_split(),
                 IDM_FILE_ASSOC => {
                     if assoc::show_dialog(self.hwnd) {
                         self.refresh_default_btn();
@@ -3164,10 +3407,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCursor(LoadCursorW(std::ptr::null_mut(), if over_editor { IDC_HAND } else { IDC_NO }));
                 return 0;
             }
+            if a.view_split_drag {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let area_left = a.editor_left();
+                let old_r = a.view_splitter_rect();
+                let ratio = split::SplitState::ratio_from_x(
+                    area_left,
+                    (rc.right - area_left).max(0),
+                    a.s(SPLIT_W),
+                    a.s(split::MIN_PANE_PX),
+                    x,
+                );
+                a.view_split.set_ratio(ratio);
+                a.layout();
+                a.fit_scrollbars();
+                InvalidateRect(hwnd, &old_r, 0);
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+                return 0;
+            }
             let sh = a.on_splitter(x, y);
             if sh != a.split_hover {
                 a.split_hover = sh;
                 InvalidateRect(hwnd, &a.splitter_rect(), 0);
+            }
+            let vsh = a.on_view_splitter(x, y);
+            if vsh != a.view_split_hover {
+                a.view_split_hover = vsh;
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
             }
             let hdr = a.pane_header_rect();
             let ph = a.chrome.pane_header_hit(&hdr, x, y);
@@ -3190,6 +3457,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.split_hover = false;
                 InvalidateRect(hwnd, &a.splitter_rect(), 0);
             }
+            if a.view_split_hover {
+                a.view_split_hover = false;
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+            }
             if a.pane_hdr_hover.is_some() {
                 a.pane_hdr_hover = None;
                 InvalidateRect(hwnd, &a.pane_header_rect(), 0);
@@ -3203,10 +3474,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.relayout();
                 return 0;
             }
+            if a.on_view_splitter(x, y) {
+                a.view_split.set_ratio(split::DEFAULT_RATIO);
+                a.layout();
+                a.fit_scrollbars();
+                return 0;
+            }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
+            if a.on_view_splitter(x, y) {
+                a.view_split_drag = true;
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+                SetCapture(hwnd);
+                return 0;
+            }
             if a.on_splitter(x, y) {
                 let pw = a.pane_width();
                 a.split_drag = Some((x - pw, pw, a.settings.folder_width));
@@ -3283,6 +3566,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
+            if a.view_split_drag {
+                a.view_split_drag = false;
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+                if a.view_split.is_markdown_live() && !a.preview().is_null() {
+                    a.render_preview(a.cur);
+                }
+                return 0;
+            }
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
@@ -3355,7 +3649,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
             ScreenToClient(hwnd, &mut pt);
-            if a.on_splitter(pt.x, pt.y) {
+            if a.on_splitter(pt.x, pt.y) || a.on_view_splitter(pt.x, pt.y) {
                 SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
                 return 1;
             }
@@ -3372,6 +3666,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             a.paint_splitter(hdc);
+            a.paint_view_splitter(hdc);
             a.paint_pane_header(hdc);
             if ps.rcPaint.top < a.chrome.top_height() {
                 a.paint_chrome(hdc);
@@ -3392,6 +3687,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_CHECK_EXTERNAL => {
             a.check_external_change();
+            0
+        }
+        WM_TIMER if wparam == LIVE_PREVIEW_TIMER => {
+            KillTimer(hwnd, LIVE_PREVIEW_TIMER);
+            if a.view_split.is_markdown_live() && !a.preview().is_null() {
+                a.render_preview(a.cur);
+            }
             0
         }
         WM_TIMER if wparam == PREVIEW_TIMER => {
@@ -3439,6 +3741,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
@@ -3448,6 +3751,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             a.capture(Route::Record);
                         }
                         a.schedule_autosave();
+                        if a.view_split.is_markdown_live() {
+                            SetTimer(hwnd, LIVE_PREVIEW_TIMER, 200, None);
+                        }
+                        if a.view_split.is_same_doc() && !a.split_syncing {
+                            a.sync_split_edit(false);
+                        }
                         a.update_title();
                         a.update_status();
                         a.update_brackets();
