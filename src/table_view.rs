@@ -1,14 +1,23 @@
 //! Native virtual table viewer (Win32 SysListView32 with LVS_OWNERDATA).
 //! Shared by CSV/TSV files, Spreadsheets (.xlsx/.xls/.xlsb/.ods via calamine),
-//! and ZIP archives (.zip via zip). 100k+ rows open instantaneously with minimal RAM.
+//! and ZIP archives (.zip via zip). Uses a flat contiguous string arena for
+//! minimal allocations and lazy sheet loading for multi-sheet workbooks.
 
 use crate::{dialogs, gate, muldiv, theme, wide};
-use std::io::Read;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use std::fmt::Write as _;
+use std::io::{BufReader, Read};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, 
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -23,13 +32,97 @@ const CELL_PAD_X: i32 = 12;
 const SHEET_BAR_H: i32 = 30;
 const SHEET_TAB_PAD: i32 = 14;
 const SHEET_TAB_GAP: i32 = 4;
+const FILTER_BAR_H: i32 = 34;
+const FILTER_EDIT_ID: usize = 2002;
+const EM_SETCUEBANNER: u32 = 0x1501;
 
+/// Compact flat-arena sheet representation (zero per-cell heap allocations).
 #[derive(Clone, Debug)]
 pub struct SheetData {
     pub name: String,
     pub headers: Vec<String>,
-    pub rows: Vec<Vec<String>>,
+    pub arena: String,
+    pub cell_ends: Vec<u32>,
+    pub row_starts: Vec<u32>,
     pub right_align: Vec<bool>,
+    pub loaded: bool,
+}
+
+impl SheetData {
+    pub fn empty(name: String, headers: Vec<String>) -> Self {
+        let right_align = vec![false; headers.len()];
+        Self {
+            name,
+            headers,
+            arena: String::new(),
+            cell_ends: Vec::new(),
+            row_starts: vec![0],
+            right_align,
+            loaded: true,
+        }
+    }
+
+    pub fn unloaded(name: String) -> Self {
+        Self {
+            name,
+            headers: Vec::new(),
+            arena: String::new(),
+            cell_ends: Vec::new(),
+            row_starts: vec![0],
+            right_align: Vec::new(),
+            loaded: false,
+        }
+    }
+
+    #[inline]
+    pub fn row_count(&self) -> usize {
+        self.row_starts.len().saturating_sub(1)
+    }
+
+    #[inline]
+    pub fn row_len(&self, row: usize) -> usize {
+        if row + 1 >= self.row_starts.len() {
+            return 0;
+        }
+        (self.row_starts[row + 1] - self.row_starts[row]) as usize
+    }
+
+    #[inline]
+    pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
+        if row + 1 >= self.row_starts.len() {
+            return None;
+        }
+        let r0 = self.row_starts[row] as usize;
+        let r1 = self.row_starts[row + 1] as usize;
+        let idx = r0 + col;
+        if idx >= r1 || idx >= self.cell_ends.len() {
+            return None;
+        }
+        let start = if idx == 0 { 0 } else { self.cell_ends[idx - 1] as usize };
+        let end = self.cell_ends[idx] as usize;
+        self.arena.get(start..end)
+    }
+
+    #[inline]
+    fn finish_cell(&mut self) {
+        self.cell_ends.push(self.arena.len().min(u32::MAX as usize) as u32);
+    }
+
+    #[inline]
+    fn finish_row(&mut self) {
+        self.row_starts.push(self.cell_ends.len().min(u32::MAX as usize) as u32);
+    }
+
+    fn pop_last_row(&mut self) {
+        if self.row_starts.len() <= 1 {
+            return;
+        }
+        self.row_starts.pop();
+        let prev_cells = *self.row_starts.last().unwrap_or(&0) as usize;
+        self.cell_ends.truncate(prev_cells);
+        let prev_bytes = if prev_cells == 0 { 0 } else { self.cell_ends[prev_cells - 1] as usize };
+        self.arena.truncate(prev_bytes);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -39,11 +132,31 @@ pub struct TableModel {
     pub active_sheet: usize,
     pub show_sheet_bar: bool,
     pub footer_summary: Option<String>,
+    pub workbook_path: Option<String>,
 }
 
 impl TableModel {
     pub fn current(&self) -> Option<&SheetData> {
         self.sheets.get(self.active_sheet)
+    }
+
+    /// Loads an unloaded spreadsheet sheet on demand when switched to.
+    pub fn ensure_sheet_loaded(&mut self, idx: usize) {
+        let Some(sheet) = self.sheets.get(idx) else {
+            return;
+        };
+        if sheet.loaded {
+            return;
+        }
+        let Some(ref path) = self.workbook_path else {
+            return;
+        };
+        let name = sheet.name.clone();
+        if let Ok(loaded) = load_single_sheet(path, &name) {
+            self.sheets[idx] = loaded;
+        } else {
+            self.sheets[idx] = SheetData::empty(name, vec!["A".into()]);
+        }
     }
 
     pub fn status_string(&self) -> String {
@@ -53,9 +166,9 @@ impl TableModel {
         let Some(sheet) = self.current() else {
             return self.kind_label.clone();
         };
-        let rows = format_count(sheet.rows.len());
+        let rows = format_count(sheet.row_count());
         let cols = sheet.headers.len();
-        let row_word = if sheet.rows.len() == 1 { "row" } else { "rows" };
+        let row_word = if sheet.row_count() == 1 { "row" } else { "rows" };
         let col_word = if cols == 1 { "col" } else { "cols" };
         if self.show_sheet_bar {
             format!(
@@ -165,68 +278,162 @@ pub fn detect_delimiter(text: &str, path: &str) -> u8 {
     best_delim
 }
 
-/// RFC-4180 streaming CSV/TSV parser supporting quoted fields, escaped quotes (""),
-/// and multiline quoted values.
-pub fn parse_delimited(text: &str, delim: u8) -> Vec<Vec<String>> {
+/// Fast slice-copying RFC-4180 parser writing straight into a flat SheetData arena.
+/// Supports quoted fields, escaped quotes (""), multiline quoted values, UTF-8 BOM,
+/// mixed CRLF/LF, and ragged rows.
+fn parse_delimited_into_sheet(text: &str, delim: u8) -> (Vec<String>, SheetData) {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let bytes = text.as_bytes();
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut i = 0;
+    let len = bytes.len();
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_quotes {
-            if b == b'"' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
-                    field.push('"');
-                    i += 2;
+    let mut headers: Vec<String> = Vec::new();
+    let mut sheet = SheetData {
+        name: "Data".into(),
+        headers: Vec::new(),
+        arena: String::with_capacity(len),
+        cell_ends: Vec::with_capacity((len / 10).max(16)),
+        row_starts: Vec::with_capacity((len / 80).max(16)),
+        right_align: Vec::new(),
+        loaded: true,
+    };
+    sheet.row_starts.push(0);
+
+    let mut i = 0usize;
+    let mut is_first_row = true;
+    let mut max_cols = 0usize;
+    let mut cur_col = 0usize;
+    let mut hdr_buf = String::new();
+
+    while i < len {
+        // Parse one field
+        let field_start_arena = sheet.arena.len();
+        if is_first_row {
+            hdr_buf.clear();
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut seg = i;
+            while i < len {
+                if bytes[i] == b'"' {
+                    if i > seg {
+                        if is_first_row {
+                            hdr_buf.push_str(&text[seg..i]);
+                        } else {
+                            sheet.arena.push_str(&text[seg..i]);
+                        }
+                    }
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        if is_first_row {
+                            hdr_buf.push('"');
+                        } else {
+                            sheet.arena.push('"');
+                        }
+                        i += 2;
+                        seg = i;
+                    } else {
+                        i += 1;
+                        seg = i;
+                        break;
+                    }
                 } else {
-                    in_quotes = false;
                     i += 1;
                 }
-            } else {
-                let ch = text[i..].chars().next().unwrap();
-                field.push(ch);
-                i += ch.len_utf8();
             }
-        } else if b == b'"' && field.is_empty() {
-            in_quotes = true;
-            i += 1;
-        } else if b == delim {
-            row.push(std::mem::take(&mut field));
-            i += 1;
-        } else if b == b'\r' {
-            row.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut row));
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i += 2;
-            } else {
+            if i > seg && seg < len {
+                if is_first_row {
+                    hdr_buf.push_str(&text[seg..i]);
+                } else {
+                    sheet.arena.push_str(&text[seg..i]);
+                }
+            }
+            // Skip any trailing chars before delimiter or newline
+            let trail = i;
+            while i < len && bytes[i] != delim && bytes[i] != b'\r' && bytes[i] != b'\n' {
                 i += 1;
             }
-        } else if b == b'\n' {
-            row.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut row));
-            i += 1;
+            if i > trail {
+                if is_first_row {
+                    hdr_buf.push_str(&text[trail..i]);
+                } else {
+                    sheet.arena.push_str(&text[trail..i]);
+                }
+            }
         } else {
-            let ch = text[i..].chars().next().unwrap();
-            field.push(ch);
-            i += ch.len_utf8();
+            let start = i;
+            while i < len && bytes[i] != delim && bytes[i] != b'\r' && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i > start {
+                if is_first_row {
+                    hdr_buf.push_str(&text[start..i]);
+                } else {
+                    sheet.arena.push_str(&text[start..i]);
+                }
+            }
+        }
+
+        if is_first_row {
+            headers.push(std::mem::take(&mut hdr_buf));
+        } else {
+            sheet.finish_cell();
+        }
+        cur_col += 1;
+
+        if i < len && bytes[i] == delim {
+            i += 1;
+            // Trailing delimiter at EOF produces one final empty field on this row
+            if i == len {
+                if is_first_row {
+                    headers.push(String::new());
+                } else {
+                    sheet.finish_cell();
+                }
+                cur_col += 1;
+                if cur_col > max_cols {
+                    max_cols = cur_col;
+                }
+                if !is_first_row {
+                    sheet.finish_row();
+                }
+                break;
+            }
+        } else {
+            // End of row (CRLF, CR, LF, or EOF)
+            if i < len && bytes[i] == b'\r' {
+                i += 1;
+                if i < len && bytes[i] == b'\n' {
+                    i += 1;
+                }
+            } else if i < len && bytes[i] == b'\n' {
+                i += 1;
+            }
+            if cur_col > max_cols {
+                max_cols = cur_col;
+            }
+            if is_first_row {
+                is_first_row = false;
+            } else {
+                let _ = field_start_arena;
+                sheet.finish_row();
+            }
+            cur_col = 0;
         }
     }
 
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
+    // Trim trailing completely blank 1-cell rows
+    while sheet.row_count() > 0 {
+        let last = sheet.row_count() - 1;
+        if sheet.row_len(last) == 1 && sheet.cell(last, 0) == Some("") {
+            sheet.pop_last_row();
+        } else {
+            break;
+        }
     }
 
-    while rows.last().is_some_and(|r| r.len() == 1 && r[0].is_empty()) {
-        rows.pop();
+    if headers.len() < max_cols {
+        headers.resize(max_cols, String::new());
     }
-
-    rows
+    (headers, sheet)
 }
 
 /// Returns true if a trimmed cell string looks numeric (currency, percent, signed, grouped).
@@ -260,13 +467,42 @@ pub fn is_numeric_cell(s: &str) -> bool {
     digits > 0 && dots <= 1
 }
 
-fn detect_right_align(col_count: usize, rows: &[Vec<String>]) -> Vec<bool> {
+/// Parses a numeric-looking cell (with optional currency, commas, or percent) for sorting.
+fn parse_sort_number(s: &str) -> Option<f64> {
+    let mut t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut neg = false;
+    for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            if prefix == "-" {
+                neg = !neg;
+            }
+            t = rest.trim_start();
+        }
+    }
+    if let Some(rest) = t.strip_suffix('%') {
+        t = rest.trim_end();
+    }
+    if t.contains(',') {
+        let clean: String = t.chars().filter(|&c| c != ',').collect();
+        let v = clean.parse::<f64>().ok()?;
+        Some(if neg { -v } else { v })
+    } else {
+        let v = t.parse::<f64>().ok()?;
+        Some(if neg { -v } else { v })
+    }
+}
+
+fn detect_right_align_sheet(col_count: usize, sheet: &SheetData) -> Vec<bool> {
     let mut right = vec![false; col_count];
+    let sample_rows = sheet.row_count().min(200);
     for (c, slot) in right.iter_mut().enumerate().take(col_count) {
         let mut non_empty = 0usize;
         let mut numeric = 0usize;
-        for r in rows.iter().take(200) {
-            if let Some(val) = r.get(c) {
+        for r in 0..sample_rows {
+            if let Some(val) = sheet.cell(r, c) {
                 let t = val.trim();
                 if !t.is_empty() {
                     non_empty += 1;
@@ -305,49 +541,44 @@ pub fn parse_csv_tsv(text: &str, path: &str) -> TableModel {
         b';' => "CSV (;)".to_string(),
         _ => "CSV (,)".to_string(),
     };
-    let mut all_rows = parse_delimited(text, delim);
-    let max_cols = all_rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    if max_cols == 0 {
+    let (raw_headers, mut sheet) = parse_delimited_into_sheet(text, delim);
+    let max_cols = raw_headers.len();
+    if max_cols == 0 || (max_cols == 1 && raw_headers[0].trim().is_empty() && sheet.row_count() == 0) {
         return TableModel {
             kind_label,
-            sheets: vec![SheetData {
-                name: "Data".into(),
-                headers: vec!["Column 1".into()],
-                rows: Vec::new(),
-                right_align: vec![false],
-            }],
+            sheets: vec![SheetData::empty("Data".into(), vec!["Column 1".into()])],
             active_sheet: 0,
             show_sheet_bar: false,
             footer_summary: None,
+            workbook_path: None,
         };
     }
 
-    let first = all_rows.remove(0);
     let mut headers = Vec::with_capacity(max_cols);
-    for c in 0..max_cols {
-        let h = first.get(c).map(|s| s.trim()).unwrap_or("");
-        if h.is_empty() {
+    for (c, raw) in raw_headers.into_iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             headers.push(format!("Col {}", c + 1));
+        } else if trimmed.len() == raw.len() {
+            headers.push(raw);
         } else {
-            headers.push(h.to_string());
+            headers.push(trimmed.to_string());
         }
     }
-    let right_align = detect_right_align(max_cols, &all_rows);
+    let right_align = detect_right_align_sheet(max_cols, &sheet);
+    sheet.headers = headers;
+    sheet.right_align = right_align;
     TableModel {
         kind_label,
-        sheets: vec![SheetData {
-            name: "Data".into(),
-            headers,
-            rows: all_rows,
-            right_align,
-        }],
+        sheets: vec![sheet],
         active_sheet: 0,
         show_sheet_bar: false,
         footer_summary: None,
+        workbook_path: None,
     }
 }
 
-fn format_excel_serial(serial: f64) -> String {
+fn write_excel_serial(out: &mut String, serial: f64) {
     let days = serial.floor() as i64;
     let frac = serial - (days as f64);
     let adj = if days >= 60 { days - 2 } else { days - 1 };
@@ -362,36 +593,119 @@ fn format_excel_serial(serial: f64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     if frac.abs() < 1e-6 {
-        format!("{y:04}-{m:02}-{d:02}")
+        let _ = write!(out, "{y:04}-{m:02}-{d:02}");
     } else {
         let total_secs = (frac * 86400.0).round() as u32;
         let hh = (total_secs / 3600) % 24;
         let mm = (total_secs % 3600) / 60;
         let ss = total_secs % 60;
-        format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+        let _ = write!(out, "{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}");
     }
 }
 
-fn format_calamine_cell(cell: &calamine::Data) -> String {
+#[cfg(test)]
+fn format_excel_serial(serial: f64) -> String {
+    let mut s = String::new();
+    write_excel_serial(&mut s, serial);
+    s
+}
+
+fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
     use calamine::Data;
     match cell {
-        Data::Empty => String::new(),
-        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.clone(),
-        Data::Int(i) => i.to_string(),
+        Data::Empty => {}
+        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => out.push_str(s),
+        Data::Int(i) => {
+            let _ = write!(out, "{i}");
+        }
         Data::Float(f) => {
             if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 {
-                format!("{:.0}", f)
+                let _ = write!(out, "{f:.0}");
             } else {
-                format!("{}", f)
+                let _ = write!(out, "{f}");
             }
         }
-        Data::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
-        Data::DateTime(dt) => format_excel_serial(dt.as_f64()),
-        Data::Error(e) => format!("#ERR({e:?})"),
+        Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+        Data::DateTime(dt) => write_excel_serial(out, dt.as_f64()),
+        Data::Error(e) => {
+            let _ = write!(out, "#ERR({e:?})");
+        }
     }
+}
+
+fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> SheetData {
+    let (h, w) = range.get_size();
+    if h == 0 || w == 0 {
+        return SheetData::empty(name, vec!["A".into()]);
+    }
+
+    let mut rows_iter = range.rows();
+    let first_row = rows_iter.next();
+    let mut first_strs: Vec<String> = Vec::with_capacity(w);
+    if let Some(r0) = first_row {
+        for cell in r0 {
+            let mut s = String::new();
+            push_calamine_cell(&mut s, cell);
+            first_strs.push(s);
+        }
+    }
+    let first_has_text = first_strs.iter().any(|c| !c.trim().is_empty() && !is_numeric_cell(c));
+
+    let data_rows_est = if first_has_text { h.saturating_sub(1) } else { h };
+    let mut sheet = SheetData {
+        name,
+        headers: Vec::with_capacity(w),
+        arena: String::with_capacity(data_rows_est * w * 8),
+        cell_ends: Vec::with_capacity(data_rows_est * w),
+        row_starts: Vec::with_capacity(data_rows_est + 1),
+        right_align: Vec::new(),
+        loaded: true,
+    };
+    sheet.row_starts.push(0);
+
+    if first_has_text {
+        for (c, s) in first_strs.into_iter().enumerate() {
+            let t = s.trim();
+            if t.is_empty() {
+                sheet.headers.push(excel_col_name(c));
+            } else if t.len() == s.len() {
+                sheet.headers.push(s);
+            } else {
+                sheet.headers.push(t.to_string());
+            }
+        }
+    } else {
+        sheet.headers = (0..w).map(excel_col_name).collect();
+        for s in &first_strs {
+            sheet.arena.push_str(s);
+            sheet.finish_cell();
+        }
+        sheet.finish_row();
+    }
+
+    for row in rows_iter {
+        for cell in row {
+            push_calamine_cell(&mut sheet.arena, cell);
+            sheet.finish_cell();
+        }
+        sheet.finish_row();
+    }
+
+    sheet.right_align = detect_right_align_sheet(w, &sheet);
+    sheet
+}
+
+fn load_single_sheet(path: &str, sheet_name: &str) -> Result<SheetData, String> {
+    use calamine::{open_workbook_auto, Reader};
+    let mut wb = open_workbook_auto(path).map_err(|e| format!("Failed to open spreadsheet: {e}"))?;
+    let range = wb
+        .worksheet_range(sheet_name)
+        .map_err(|e| format!("Failed to read sheet {sheet_name}: {e}"))?;
+    Ok(sheet_from_range(sheet_name.to_string(), &range))
 }
 
 /// Loads .xlsx, .xls, .xlsb, .ods, or .xlsm into a multi-sheet TableModel via calamine.
+/// Only sheet 0 is materialized upfront; additional sheets lazy-load on tab click.
 pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
     use calamine::{open_workbook_auto, Reader};
     let mut wb = open_workbook_auto(path).map_err(|e| format!("Failed to open spreadsheet: {e}"))?;
@@ -403,61 +717,19 @@ pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
     let names = wb.sheet_names();
     let mut sheets = Vec::with_capacity(names.len().max(1));
 
-    for name in names {
-        let range = match wb.worksheet_range(&name) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let (h, w) = range.get_size();
-        if h == 0 || w == 0 {
-            sheets.push(SheetData {
-                name,
-                headers: vec!["A".into()],
-                rows: Vec::new(),
-                right_align: vec![false],
-            });
-            continue;
-        }
-        let mut all_rows: Vec<Vec<String>> = Vec::with_capacity(h);
-        for row in range.rows() {
-            let mut r = Vec::with_capacity(w);
-            for cell in row {
-                r.push(format_calamine_cell(cell));
+    for (idx, name) in names.into_iter().enumerate() {
+        if idx == 0 {
+            match wb.worksheet_range(&name) {
+                Ok(range) => sheets.push(sheet_from_range(name, &range)),
+                Err(_) => sheets.push(SheetData::empty(name, vec!["A".into()])),
             }
-            all_rows.push(r);
-        }
-        let first_has_text = all_rows
-            .first()
-            .is_some_and(|r| r.iter().any(|c| !c.trim().is_empty() && !is_numeric_cell(c)));
-        let (headers, data_rows) = if first_has_text {
-            let first = all_rows.remove(0);
-            let hdrs = (0..w)
-                .map(|c| {
-                    let s = first.get(c).map(|v| v.trim()).unwrap_or("");
-                    if s.is_empty() { excel_col_name(c) } else { s.to_string() }
-                })
-                .collect();
-            (hdrs, all_rows)
         } else {
-            let hdrs = (0..w).map(excel_col_name).collect();
-            (hdrs, all_rows)
-        };
-        let right_align = detect_right_align(w, &data_rows);
-        sheets.push(SheetData {
-            name,
-            headers,
-            rows: data_rows,
-            right_align,
-        });
+            sheets.push(SheetData::unloaded(name));
+        }
     }
 
     if sheets.is_empty() {
-        sheets.push(SheetData {
-            name: "Sheet1".into(),
-            headers: vec!["A".into()],
-            rows: Vec::new(),
-            right_align: vec![false],
-        });
+        sheets.push(SheetData::empty("Sheet1".into(), vec!["A".into()]));
     }
 
     Ok(TableModel {
@@ -466,19 +738,37 @@ pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
         sheets,
         active_sheet: 0,
         footer_summary: None,
+        workbook_path: Some(path.to_string()),
     })
 }
 
 /// Lists entries of a .zip archive (name/path, uncompressed size, compressed size, ratio, modified).
 pub fn load_zip(path: &str) -> Result<TableModel, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("Failed to open ZIP: {e}"))?;
-    load_zip_from_reader(file)
+    load_zip_from_reader(BufReader::with_capacity(64 * 1024, file))
 }
 
 pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableModel, String> {
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
     let count = archive.len();
-    let mut rows = Vec::with_capacity(count);
+
+    let mut sheet = SheetData {
+        name: "Archive".into(),
+        headers: vec![
+            "Name".into(),
+            "Size".into(),
+            "Packed".into(),
+            "Ratio".into(),
+            "Modified".into(),
+        ],
+        arena: String::with_capacity(count * 64),
+        cell_ends: Vec::with_capacity(count * 5),
+        row_starts: Vec::with_capacity(count + 1),
+        right_align: vec![false, true, true, true, false],
+        loaded: true,
+    };
+    sheet.row_starts.push(0);
+
     let mut total_uncomp: u64 = 0;
     let mut total_comp: u64 = 0;
 
@@ -487,42 +777,59 @@ pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableM
             Ok(e) => e,
             Err(_) => continue,
         };
-        let name = entry.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()).into_owned());
+        let is_dir = entry.is_dir();
         let size = entry.size();
         let packed = entry.compressed_size();
         total_uncomp = total_uncomp.saturating_add(size);
         total_comp = total_comp.saturating_add(packed);
 
-        let ratio = if size > 0 {
-            let pct = 100.0 * (1.0 - (packed as f64 / size as f64));
-            format!("{:.0}%", pct.clamp(0.0, 100.0))
-        } else if entry.is_dir() {
-            "—".to_string()
+        // Col 0: Name
+        match entry.name() {
+            Ok(n) => sheet.arena.push_str(&n),
+            Err(_) => sheet.arena.push_str(&String::from_utf8_lossy(entry.name_raw())),
+        }
+        sheet.finish_cell();
+
+        // Col 1: Size
+        if is_dir {
+            sheet.arena.push_str("<DIR>");
         } else {
-            "0%".to_string()
-        };
+            sheet.arena.push_str(&gate::format_size(size));
+        }
+        sheet.finish_cell();
 
-        let modified = entry
-            .last_modified()
-            .map(|dt| {
-                format!(
-                    "{:04}-{:02}-{:02} {:02}:{:02}",
-                    dt.year(),
-                    dt.month(),
-                    dt.day(),
-                    dt.hour(),
-                    dt.minute()
-                )
-            })
-            .unwrap_or_default();
+        // Col 2: Packed
+        if !is_dir {
+            sheet.arena.push_str(&gate::format_size(packed));
+        }
+        sheet.finish_cell();
 
-        rows.push(vec![
-            name,
-            if entry.is_dir() { "<DIR>".into() } else { gate::format_size(size) },
-            if entry.is_dir() { String::new() } else { gate::format_size(packed) },
-            ratio,
-            modified,
-        ]);
+        // Col 3: Ratio
+        if size > 0 {
+            let pct = (100.0 * (1.0 - (packed as f64 / size as f64))).clamp(0.0, 100.0);
+            let _ = write!(sheet.arena, "{pct:.0}%");
+        } else if is_dir {
+            sheet.arena.push('—');
+        } else {
+            sheet.arena.push_str("0%");
+        }
+        sheet.finish_cell();
+
+        // Col 4: Modified
+        if let Some(dt) = entry.last_modified() {
+            let _ = write!(
+                sheet.arena,
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                dt.year(),
+                dt.month(),
+                dt.day(),
+                dt.hour(),
+                dt.minute()
+            );
+        }
+        sheet.finish_cell();
+
+        sheet.finish_row();
     }
 
     let entry_word = if count == 1 { "entry" } else { "entries" };
@@ -536,42 +843,149 @@ pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableM
 
     Ok(TableModel {
         kind_label: "ZIP".into(),
-        sheets: vec![SheetData {
-            name: "Archive".into(),
-            headers: vec![
-                "Name".into(),
-                "Size".into(),
-                "Packed".into(),
-                "Ratio".into(),
-                "Modified".into(),
-            ],
-            rows,
-            right_align: vec![false, true, true, true, false],
-        }],
+        sheets: vec![sheet],
         active_sheet: 0,
         show_sheet_bar: false,
         footer_summary: Some(summary),
+        workbook_path: None,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Sorting helper (non-destructive row index indirection)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortDir {
+    Asc,
+    Desc,
+}
+
+fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
+    let n = sheet.row_count();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
+    order.sort_by(|&a, &b| {
+        let sa = sheet.cell(a as usize, col).unwrap_or("");
+        let sb = sheet.cell(b as usize, col).unwrap_or("");
+        let ord = if numeric {
+            match (parse_sort_number(sa), parse_sort_number(sb)) {
+                (Some(na), Some(nb)) => na.total_cmp(&nb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => cmp_ascii_ci(sa, sb),
+            }
+        } else {
+            cmp_ascii_ci(sa, sb)
+        };
+        match dir {
+            SortDir::Asc => ord,
+            SortDir::Desc => ord.reverse(),
+        }
+    });
+    order
+}
+
+#[inline]
+fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn build_filtered_order(sheet: &SheetData, query: &str, sort: Option<(usize, SortDir)>) -> Vec<u32> {
+    let q = query.trim();
+    if q.is_empty() {
+        return match sort {
+            Some((col, dir)) => build_sorted_order(sheet, col, dir),
+            None => Vec::new(),
+        };
+    }
+    let q_lower = q.to_lowercase();
+    let n = sheet.row_count();
+    let mut order: Vec<u32> = Vec::with_capacity(n.min(1024));
+    for r in 0..n {
+        let cell_start = sheet.row_starts[r] as usize;
+        let cell_end = sheet.row_starts[r + 1] as usize;
+        let byte_start = if cell_start == 0 {
+            0
+        } else {
+            sheet.cell_ends[cell_start - 1] as usize
+        };
+        let byte_end = if cell_end == 0 {
+            0
+        } else {
+            sheet.cell_ends[cell_end - 1] as usize
+        };
+        if byte_end > byte_start && contains_ci(&sheet.arena[byte_start..byte_end], &q_lower) {
+            order.push(r as u32);
+        }
+    }
+    if let Some((col, dir)) = sort {
+        let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
+        order.sort_by(|&a, &b| {
+            let ca = sheet.cell(a as usize, col).unwrap_or("");
+            let cb = sheet.cell(b as usize, col).unwrap_or("");
+            let ord = if numeric {
+                match (parse_sort_number(ca), parse_sort_number(cb)) {
+                    (Some(na), Some(nb)) => na.total_cmp(&nb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => cmp_ascii_ci(ca, cb),
+                }
+            } else {
+                cmp_ascii_ci(ca, cb)
+            };
+            let ord = if dir == SortDir::Desc { ord.reverse() } else { ord };
+            ord.then_with(|| a.cmp(&b))
+        });
+    }
+    order
+}
+
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let la = ba.to_ascii_lowercase();
+        let lb = bb.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 // ---------------------------------------------------------------------------
 // Win32 Virtual SysListView32 Container + Custom-Painted Header + Sheet Bar
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
 struct TableColors {
     canvas: u32,
     odd_row: u32,
     selected_row: u32,
     row_divider: u32,
     text: u32,
+    muted_text: u32,
     selected_text: u32,
     header_bg: u32,
+    header_hover: u32,
     header_text: u32,
     header_sep: u32,
     header_border: u32,
+    accent: u32,
 }
 
 fn table_colors() -> TableColors {
+    let p = theme::palette();
     if theme::is_dark() {
         TableColors {
             canvas: theme::rgb(24, 24, 24),
@@ -579,11 +993,14 @@ fn table_colors() -> TableColors {
             selected_row: theme::rgb(38, 79, 120),
             row_divider: theme::rgb(44, 44, 44),
             text: theme::rgb(230, 230, 230),
+            muted_text: p.text_secondary,
             selected_text: theme::rgb(255, 255, 255),
             header_bg: theme::rgb(37, 37, 38),
+            header_hover: theme::rgb(48, 48, 52),
             header_text: theme::rgb(228, 228, 228),
             header_sep: theme::rgb(56, 56, 56),
             header_border: theme::rgb(58, 58, 58),
+            accent: p.accent,
         }
     } else {
         TableColors {
@@ -592,11 +1009,14 @@ fn table_colors() -> TableColors {
             selected_row: theme::rgb(218, 234, 250),
             row_divider: theme::rgb(232, 232, 232),
             text: theme::rgb(31, 31, 31),
+            muted_text: p.text_secondary,
             selected_text: theme::rgb(20, 20, 20),
             header_bg: theme::rgb(243, 243, 243),
+            header_hover: theme::rgb(232, 232, 236),
             header_text: theme::rgb(31, 31, 31),
             header_sep: theme::rgb(220, 220, 220),
             header_border: theme::rgb(216, 216, 216),
+            accent: p.accent,
         }
     }
 }
@@ -608,10 +1028,30 @@ struct TableState {
     header_font: HFONT,
     row_img_list: HIMAGELIST,
     dpi: u32,
+    colors: TableColors,
     scratch: Vec<u16>,
+    // Column sorting & header hover
+    sort_col: Option<usize>,
+    sort_dir: SortDir,
+    row_order: Vec<u32>,
+    hover_col: Option<i32>,
+    hdr_tracking: bool,
+    // Sheet bar layout & overflow scrolling
     tab_rects: Vec<RECT>,
     hover_tab: Option<usize>,
     tracking_mouse: bool,
+    sheet_scroll_x: i32,
+    sheet_total_w: i32,
+    btn_left_rc: RECT,
+    btn_right_rc: RECT,
+    hover_scroll_btn: i8, // -1 = left, 1 = right, 0 = none
+    // Quick filter bar (Ctrl+F)
+    filter_open: bool,
+    filter_edit: HWND,
+    filter_text: String,
+    filter_brush: HBRUSH,
+    filter_close_rc: RECT,
+    hover_filter_close: bool,
 }
 
 impl TableState {
@@ -624,6 +1064,54 @@ impl TableState {
             self.s(SHEET_BAR_H)
         } else {
             0
+        }
+    }
+
+    fn filter_bar_height(&self) -> i32 {
+        if self.filter_open {
+            self.s(FILTER_BAR_H)
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn filter_active(&self) -> bool {
+        self.filter_open && !self.filter_text.trim().is_empty()
+    }
+
+    #[inline]
+    fn data_row(&self, display_row: usize) -> usize {
+        if self.row_order.is_empty() && !self.filter_active() {
+            display_row
+        } else {
+            self.row_order.get(display_row).copied().unwrap_or(display_row as u32) as usize
+        }
+    }
+
+    fn rebuild_view_rows(&mut self, hwnd: HWND) {
+        let Some(sheet) = self.model.sheets.get(self.model.active_sheet) else {
+            return;
+        };
+        let sort = self.sort_col.map(|c| (c, self.sort_dir));
+        let query = if self.filter_open { self.filter_text.as_str() } else { "" };
+        self.row_order = build_filtered_order(sheet, query, sort);
+        let count = if self.filter_active() {
+            self.row_order.len()
+        } else {
+            sheet.row_count()
+        }
+        .min(i32::MAX as usize);
+        unsafe {
+            SendMessageW(
+                self.lv,
+                LVM_SETITEMCOUNT,
+                count,
+                (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize,
+            );
+            InvalidateRect(self.lv, std::ptr::null(), 1);
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            PostMessageW(GetParent(hwnd), WM_TABLE_STATUS, hwnd as usize, 0);
         }
     }
 
@@ -651,6 +1139,9 @@ impl TableState {
             if !self.lv.is_null() {
                 SendMessageW(self.lv, WM_SETFONT, self.font as usize, 1);
             }
+            if !self.filter_edit.is_null() {
+                SendMessageW(self.filter_edit, WM_SETFONT, self.font as usize, 1);
+            }
         }
     }
 
@@ -668,9 +1159,10 @@ impl TableState {
         }
     }
 
-    fn apply_colors(&self) {
+    fn apply_colors(&mut self) {
+        self.colors = table_colors();
+        let tc = self.colors;
         unsafe {
-            let tc = table_colors();
             theme::apply_control(self.lv, "DarkMode_Explorer");
             SendMessageW(self.lv, LVM_SETBKCOLOR, 0, tc.canvas as isize);
             SendMessageW(self.lv, LVM_SETTEXTBKCOLOR, 0, tc.canvas as isize);
@@ -679,11 +1171,27 @@ impl TableState {
             if !hdr.is_null() {
                 InvalidateRect(hdr, std::ptr::null(), 1);
             }
+            if !self.filter_brush.is_null() {
+                DeleteObject(self.filter_brush);
+            }
+            self.filter_brush = CreateSolidBrush(theme::palette().surface);
+            if !self.filter_edit.is_null() {
+                theme::apply_control(self.filter_edit, "DarkMode_CFD");
+                InvalidateRect(self.filter_edit, std::ptr::null(), 1);
+            }
             InvalidateRect(self.lv, std::ptr::null(), 1);
         }
     }
 
     fn populate_sheet(&mut self) {
+        self.model.ensure_sheet_loaded(self.model.active_sheet);
+        self.sort_col = None;
+        self.row_order.clear();
+        if self.filter_active() {
+            if let Some(sheet) = self.model.sheets.get(self.model.active_sheet) {
+                self.row_order = build_filtered_order(sheet, &self.filter_text, None);
+            }
+        }
         unsafe {
             SendMessageW(self.lv, WM_SETREDRAW, 0, 0);
             SendMessageW(self.lv, LVM_SETITEMCOUNT, 0, 0);
@@ -698,14 +1206,19 @@ impl TableState {
             let min_w = self.s(72);
             let max_w = self.s(380);
             let pad = self.s(CELL_PAD_X * 2 + 12);
+            let sample_rows = sheet.row_count().min(60);
 
             for (c, hdr) in sheet.headers.iter().enumerate() {
                 let old_hdr_font = SelectObject(hdc, self.header_font);
-                let mut w_px = measure_text_w(hdc, hdr) + pad;
+                let mut w_px = measure_text_w(hdc, hdr) + pad + self.s(12);
                 SelectObject(hdc, self.font);
-                for r in sheet.rows.iter().take(60) {
-                    if let Some(cell) = r.get(c) {
-                        let sample = if cell.len() > 80 { &cell[..cell.floor_char_boundary(80)] } else { cell.as_str() };
+                for r in 0..sample_rows {
+                    if let Some(cell) = sheet.cell(r, c) {
+                        let sample = if cell.len() > 80 {
+                            &cell[..cell.floor_char_boundary(80)]
+                        } else {
+                            cell
+                        };
                         let cw = measure_text_w(hdc, sample) + pad;
                         if cw > w_px {
                             w_px = cw;
@@ -730,8 +1243,18 @@ impl TableState {
             }
             ReleaseDC(self.lv, hdc);
 
-            let count = sheet.rows.len().min(i32::MAX as usize);
-            SendMessageW(self.lv, LVM_SETITEMCOUNT, count, (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize);
+            let count = if self.filter_active() {
+                self.row_order.len()
+            } else {
+                sheet.row_count()
+            }
+            .min(i32::MAX as usize);
+            SendMessageW(
+                self.lv,
+                LVM_SETITEMCOUNT,
+                count,
+                (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize,
+            );
             SendMessageW(self.lv, WM_SETREDRAW, 1, 0);
             let hdr = SendMessageW(self.lv, LVM_GETHEADER, 0, 0) as HWND;
             if !hdr.is_null() {
@@ -741,13 +1264,152 @@ impl TableState {
         }
     }
 
+    fn toggle_sort(&mut self, col: usize) {
+        let Some(sheet) = self.model.sheets.get(self.model.active_sheet) else {
+            return;
+        };
+        if col >= sheet.headers.len() {
+            return;
+        }
+        match self.sort_col {
+            Some(c) if c == col && self.sort_dir == SortDir::Asc => {
+                self.sort_dir = SortDir::Desc;
+            }
+            Some(c) if c == col && self.sort_dir == SortDir::Desc => {
+                self.sort_col = None;
+            }
+            _ => {
+                self.sort_col = Some(col);
+                self.sort_dir = SortDir::Asc;
+            }
+        }
+        let sort = self.sort_col.map(|c| (c, self.sort_dir));
+        let q = if self.filter_open { self.filter_text.as_str() } else { "" };
+        self.row_order = build_filtered_order(sheet, q, sort);
+        unsafe {
+            let hdr = SendMessageW(self.lv, LVM_GETHEADER, 0, 0) as HWND;
+            if !hdr.is_null() {
+                InvalidateRect(hdr, std::ptr::null(), 0);
+            }
+            InvalidateRect(self.lv, std::ptr::null(), 0);
+        }
+    }
+
     fn layout(&self, hwnd: HWND) {
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            let fh = self.filter_bar_height();
             let bh = self.bar_height();
-            let lv_h = (rc.bottom - bh).max(0);
-            SetWindowPos(self.lv, std::ptr::null_mut(), 0, 0, rc.right, lv_h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let lv_h = (rc.bottom - fh - bh).max(0);
+            if !self.filter_edit.is_null() {
+                if self.filter_open {
+                    let pad_x = self.s(10);
+                    let edit_h = self.s(22);
+                    let edit_y = (fh - edit_h) / 2;
+                    let max_w = self.s(320);
+                    let avail = (rc.right - self.s(180)).max(self.s(120));
+                    let edit_w = avail.min(max_w);
+                    SetWindowPos(
+                        self.filter_edit,
+                        std::ptr::null_mut(),
+                        pad_x,
+                        edit_y,
+                        edit_w,
+                        edit_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                } else {
+                    ShowWindow(self.filter_edit, SW_HIDE);
+                }
+            }
+            SetWindowPos(
+                self.lv,
+                std::ptr::null_mut(),
+                0,
+                fh,
+                rc.right,
+                lv_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn paint_filter_bar(&mut self, hdc: HDC, rc: &RECT) {
+        if !self.filter_open {
+            self.filter_close_rc = unsafe { std::mem::zeroed() };
+            return;
+        }
+        unsafe {
+            let fh = self.filter_bar_height();
+            let bar = RECT { left: 0, top: 0, right: rc.right, bottom: fh };
+            let p = theme::palette();
+            SetDCBrushColor(hdc, p.strip);
+            FillRect(hdc, &bar, GetStockObject(DC_BRUSH) as HBRUSH);
+            let sep = RECT { left: 0, top: (fh - 1).max(0), right: rc.right, bottom: fh };
+            SetDCBrushColor(hdc, p.separator);
+            FillRect(hdc, &sep, GetStockObject(DC_BRUSH) as HBRUSH);
+
+            let pad_x = self.s(10);
+            let edit_h = self.s(22);
+            let edit_y = (fh - edit_h) / 2;
+            let max_w = self.s(320);
+            let avail = (rc.right - self.s(180)).max(self.s(120));
+            let edit_w = avail.min(max_w);
+            let frame = RECT {
+                left: pad_x - 2,
+                top: edit_y - 2,
+                right: pad_x + edit_w + 2,
+                bottom: edit_y + edit_h + 2,
+            };
+            theme::round_rect(hdc, frame, self.s(4), true, p.surface, p.separator);
+
+            let btn_sz = self.s(24);
+            let close_rc = RECT {
+                left: rc.right - btn_sz - self.s(6),
+                top: (fh - btn_sz) / 2,
+                right: rc.right - self.s(6),
+                bottom: (fh + btn_sz) / 2,
+            };
+            self.filter_close_rc = close_rc;
+            if self.hover_filter_close {
+                theme::round_rect(hdc, close_rc, self.s(4), false, p.hover, p.strip);
+            }
+            let old_f = SelectObject(hdc, self.font);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, p.text_secondary);
+            let mut xrc = close_rc;
+            let wx = wide("×");
+            DrawTextW(hdc, wx.as_ptr(), -1, &mut xrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            let total = self.model.sheets.get(self.model.active_sheet).map_or(0, |s| s.row_count());
+            let label = if self.filter_text.trim().is_empty() {
+                format!("{total} rows")
+            } else {
+                let matched = self.row_order.len();
+                if matched == 0 {
+                    "No matching rows".to_string()
+                } else {
+                    format!("{matched} / {total} rows")
+                }
+            };
+            let mut lrc = RECT {
+                left: frame.right + self.s(10),
+                top: 0,
+                right: close_rc.left - self.s(8),
+                bottom: fh,
+            };
+            if lrc.right > lrc.left {
+                let wl = wide(&label);
+                DrawTextW(
+                    hdc,
+                    wl.as_ptr(),
+                    -1,
+                    &mut lrc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            }
+            SelectObject(hdc, old_f);
         }
     }
 
@@ -780,49 +1442,99 @@ impl TableState {
 
             let pad_x = self.s(SHEET_TAB_PAD);
             let gap = self.s(SHEET_TAB_GAP);
-            let mut x = self.s(8);
+            let left_margin = self.s(8);
             let top = bar.top + self.s(3);
             let bottom = bar.bottom - self.s(3);
 
+            // Measure total width of all sheet tabs
+            let mut widths = Vec::with_capacity(self.model.sheets.len());
+            let mut total_w = left_margin;
             for (i, sheet) in self.model.sheets.iter().enumerate() {
-                let active = i == self.model.active_sheet;
-                let hovered = self.hover_tab == Some(i);
-                let tab_font = if active { self.header_font } else { self.font };
+                let tab_font = if i == self.model.active_sheet { self.header_font } else { self.font };
                 let old_font = SelectObject(hdc, tab_font);
-                let tw = measure_text_w(hdc, &sheet.name);
-                let w = tw + pad_x * 2;
-                let tr = RECT {
-                    left: x,
-                    top,
-                    right: x + w,
-                    bottom,
-                };
-                if active {
-                    theme::round_rect(hdc, tr, self.s(4), false, p.surface, p.strip);
-                    let acc = RECT {
-                        left: tr.left + self.s(8),
-                        top: tr.bottom - self.s(2),
-                        right: tr.right - self.s(8),
-                        bottom: tr.bottom,
-                    };
-                    SetDCBrushColor(hdc, p.accent);
-                    FillRect(hdc, &acc, GetStockObject(DC_BRUSH) as HBRUSH);
-                } else if hovered {
-                    theme::round_rect(hdc, tr, self.s(4), false, p.hover, p.strip);
-                }
-                SetTextColor(hdc, if active { p.text } else { p.text_secondary });
-                let mut tr_text = tr;
-                let wname = wide(&sheet.name);
-                DrawTextW(
-                    hdc,
-                    wname.as_ptr(),
-                    -1,
-                    &mut tr_text,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
+                let w = measure_text_w(hdc, &sheet.name) + pad_x * 2;
                 SelectObject(hdc, old_font);
-                self.tab_rects.push(tr);
+                widths.push(w);
+                total_w += w + gap;
+            }
+            self.sheet_total_w = total_w;
+
+            let btn_w = self.s(24);
+            let overflow = total_w > rc.right - left_margin;
+            let clip_right = if overflow { rc.right - btn_w * 2 - self.s(10) } else { rc.right };
+            let max_scroll = (total_w - clip_right).max(0);
+            self.sheet_scroll_x = self.sheet_scroll_x.clamp(0, max_scroll);
+
+            let saved = SaveDC(hdc);
+            IntersectClipRect(hdc, bar.left, bar.top, clip_right.max(bar.left), bar.bottom);
+
+            let mut x = left_margin - self.sheet_scroll_x;
+            for (i, sheet) in self.model.sheets.iter().enumerate() {
+                let w = widths[i];
+                let tr = RECT { left: x, top, right: x + w, bottom };
+                if tr.right > bar.left && tr.left < clip_right {
+                    let active = i == self.model.active_sheet;
+                    let hovered = self.hover_tab == Some(i);
+                    let tab_font = if active { self.header_font } else { self.font };
+                    let old_font = SelectObject(hdc, tab_font);
+                    if active {
+                        theme::round_rect(hdc, tr, self.s(4), false, p.surface, p.strip);
+                        let acc = RECT {
+                            left: tr.left + self.s(8),
+                            top: tr.bottom - self.s(2),
+                            right: tr.right - self.s(8),
+                            bottom: tr.bottom,
+                        };
+                        SetDCBrushColor(hdc, p.accent);
+                        FillRect(hdc, &acc, GetStockObject(DC_BRUSH) as HBRUSH);
+                    } else if hovered {
+                        theme::round_rect(hdc, tr, self.s(4), false, p.hover, p.strip);
+                    }
+                    SetTextColor(hdc, if active { p.text } else { p.text_secondary });
+                    let mut tr_text = tr;
+                    let wname = wide(&sheet.name);
+                    DrawTextW(
+                        hdc,
+                        wname.as_ptr(),
+                        -1,
+                        &mut tr_text,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                    SelectObject(hdc, old_font);
+                }
+                let hit_rc = RECT {
+                    left: tr.left.max(bar.left),
+                    top: tr.top,
+                    right: tr.right.min(clip_right),
+                    bottom: tr.bottom,
+                };
+                self.tab_rects.push(hit_rc);
                 x += w + gap;
+            }
+            RestoreDC(hdc, saved);
+
+            if overflow {
+                let r_right = rc.right - self.s(4);
+                let l_right = r_right - btn_w - self.s(2);
+                self.btn_right_rc = RECT { left: r_right - btn_w, top, right: r_right, bottom };
+                self.btn_left_rc = RECT { left: l_right - btn_w, top, right: l_right, bottom };
+                let old_f = SelectObject(hdc, self.font);
+                for (dir, brc, glyph, enabled) in [
+                    (-1i8, self.btn_left_rc, "‹", self.sheet_scroll_x > 0),
+                    (1i8, self.btn_right_rc, "›", self.sheet_scroll_x < max_scroll),
+                ] {
+                    if self.hover_scroll_btn == dir && enabled {
+                        theme::round_rect(hdc, brc, self.s(4), false, p.hover, p.strip);
+                    }
+                    SetTextColor(hdc, if enabled { p.text } else { p.separator });
+                    let mut grc = brc;
+                    let wg = wide(glyph);
+                    DrawTextW(hdc, wg.as_ptr(), -1, &mut grc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                SelectObject(hdc, old_f);
+            } else {
+                self.btn_left_rc = std::mem::zeroed();
+                self.btn_right_rc = std::mem::zeroed();
             }
         }
     }
@@ -844,7 +1556,7 @@ unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
         return;
     }
 
-    let tc = table_colors();
+    let tc = st.colors;
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp);
@@ -854,7 +1566,6 @@ unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
 
     let old_font = SelectObject(mem, st.header_font);
     SetBkMode(mem, TRANSPARENT as i32);
-    SetTextColor(mem, tc.header_text);
 
     let pad_x = st.s(CELL_PAD_X);
     let sep_inset = st.s(6);
@@ -870,6 +1581,18 @@ unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
             continue;
         }
 
+        // Subtle hover highlight on hovered column header
+        if st.hover_col == Some(i) {
+            let hrc = RECT {
+                left: item_rc.left,
+                top: item_rc.top,
+                right: (item_rc.right - 1).max(item_rc.left),
+                bottom: (item_rc.bottom - 1).max(item_rc.top),
+            };
+            SetDCBrushColor(mem, tc.header_hover);
+            FillRect(mem, &hrc, GetStockObject(DC_BRUSH) as HBRUSH);
+        }
+
         let sep = RECT {
             left: item_rc.right - 1,
             top: (item_rc.top + sep_inset).min(item_rc.bottom - 1),
@@ -879,18 +1602,24 @@ unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
         SetDCBrushColor(mem, tc.header_sep);
         FillRect(mem, &sep, GetStockObject(DC_BRUSH) as HBRUSH);
 
+        let is_sorted = st.sort_col == Some(i as usize);
+        let sort_w = if is_sorted { st.s(14) } else { 0 };
+
         let mut hdi: HDITEMW = std::mem::zeroed();
         hdi.mask = HDI_TEXT | HDI_FORMAT;
         hdi.pszText = text_buf.as_mut_ptr();
         hdi.cchTextMax = text_buf.len() as i32;
         if SendMessageW(hdr, HDM_GETITEMW, i as usize, &mut hdi as *mut HDITEMW as isize) != 0 {
+            let right_aligned = (hdi.fmt & HDF_RIGHT) != 0;
             let mut tr = RECT {
-                left: item_rc.left + pad_x,
+                left: item_rc.left + pad_x + if right_aligned { sort_w } else { 0 },
                 top: item_rc.top,
-                right: (item_rc.right - pad_x).max(item_rc.left + pad_x),
+                right: (item_rc.right - pad_x - if right_aligned { 0 } else { sort_w })
+                    .max(item_rc.left + pad_x),
                 bottom: (item_rc.bottom - 1).max(item_rc.top),
             };
-            let align = if (hdi.fmt & HDF_RIGHT) != 0 { DT_RIGHT } else { DT_LEFT };
+            let align = if right_aligned { DT_RIGHT } else { DT_LEFT };
+            SetTextColor(mem, tc.header_text);
             DrawTextW(
                 mem,
                 text_buf.as_ptr(),
@@ -898,6 +1627,28 @@ unsafe fn paint_header_dc(hdr: HWND, hdc: HDC, st: &TableState) {
                 &mut tr,
                 align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
+
+            if is_sorted {
+                let glyph = if st.sort_dir == SortDir::Asc { "▲" } else { "▼" };
+                let wg = wide(glyph);
+                let mut grc = if right_aligned {
+                    RECT {
+                        left: item_rc.left + pad_x / 2,
+                        top: item_rc.top,
+                        right: item_rc.left + pad_x + sort_w,
+                        bottom: (item_rc.bottom - 1).max(item_rc.top),
+                    }
+                } else {
+                    RECT {
+                        left: (item_rc.right - pad_x - sort_w).max(item_rc.left),
+                        top: item_rc.top,
+                        right: item_rc.right - pad_x / 2,
+                        bottom: (item_rc.bottom - 1).max(item_rc.top),
+                    }
+                };
+                SetTextColor(mem, tc.accent);
+                DrawTextW(mem, wg.as_ptr(), -1, &mut grc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
     }
 
@@ -950,10 +1701,27 @@ pub fn create(parent: HWND, model: TableModel) -> HWND {
             header_font: std::ptr::null_mut(),
             row_img_list: 0,
             dpi,
+            colors: table_colors(),
             scratch: Vec::with_capacity(256),
+            sort_col: None,
+            sort_dir: SortDir::Asc,
+            row_order: Vec::new(),
+            hover_col: None,
+            hdr_tracking: false,
             tab_rects: Vec::new(),
             hover_tab: None,
             tracking_mouse: false,
+            sheet_scroll_x: 0,
+            sheet_total_w: 0,
+            btn_left_rc: std::mem::zeroed(),
+            btn_right_rc: std::mem::zeroed(),
+            hover_scroll_btn: 0,
+            filter_open: false,
+            filter_edit: std::ptr::null_mut(),
+            filter_text: String::new(),
+            filter_brush: std::ptr::null_mut(),
+            filter_close_rc: std::mem::zeroed(),
+            hover_filter_close: false,
         });
         let class = wide(CLASS);
         CreateWindowExW(
@@ -1006,6 +1774,65 @@ pub fn status_text(hwnd: HWND) -> String {
     }
 }
 
+pub fn has_selection(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TableState;
+        let Some(st) = ptr.as_ref() else { return false };
+        SendMessageW(st.lv, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) >= 0
+    }
+}
+
+/// Copies the currently selected table row as tab-separated text to the clipboard.
+pub fn copy_selected_row(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TableState;
+        let Some(st) = ptr.as_ref() else { return false };
+        let sel = SendMessageW(st.lv, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+        if sel < 0 {
+            return false;
+        }
+        let Some(sheet) = st.model.sheets.get(st.model.active_sheet) else {
+            return false;
+        };
+        let row = st.data_row(sel as usize);
+        let cols = sheet.headers.len().max(sheet.row_len(row));
+        let mut line = String::new();
+        for c in 0..cols {
+            if c > 0 {
+                line.push('\t');
+            }
+            if let Some(val) = sheet.cell(row, c) {
+                for ch in val.chars() {
+                    line.push(if ch == '\r' || ch == '\n' || ch == '\t' { ' ' } else { ch });
+                }
+            }
+        }
+        let w = wide(&line);
+        let bytes = w.len() * 2;
+        if OpenClipboard(hwnd) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !hmem.is_null() {
+            let dst = GlobalLock(hmem);
+            if !dst.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, dst as *mut u8, bytes);
+                GlobalUnlock(hmem);
+                SetClipboardData(CF_UNICODETEXT as u32, hmem);
+            }
+        }
+        CloseClipboard();
+        true
+    }
+}
+
 unsafe extern "system" fn header_subclass(
     hwnd: HWND,
     msg: u32,
@@ -1016,9 +1843,9 @@ unsafe extern "system" fn header_subclass(
 ) -> LRESULT {
     let parent = ref_data as HWND;
     let ptr = if !parent.is_null() {
-        GetWindowLongPtrW(parent, GWLP_USERDATA) as *const TableState
+        GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut TableState
     } else {
-        std::ptr::null()
+        std::ptr::null_mut()
     };
 
     match msg {
@@ -1037,6 +1864,44 @@ unsafe extern "system" fn header_subclass(
                     }
                 }
                 return res;
+            }
+        }
+        WM_MOUSEMOVE => {
+            if let Some(st) = ptr.as_mut() {
+                if !st.hdr_tracking {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut tme);
+                    st.hdr_tracking = true;
+                }
+                let mut hti: HDHITTESTINFO = std::mem::zeroed();
+                hti.pt = POINT {
+                    x: (lparam & 0xFFFF) as i16 as i32,
+                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let idx = SendMessageW(hwnd, HDM_HITTEST, 0, &mut hti as *mut HDHITTESTINFO as isize) as i32;
+                let next = if idx >= 0 && (hti.flags & (HHT_ONHEADER | HHT_ONDIVIDER)) != 0 {
+                    Some(idx)
+                } else {
+                    None
+                };
+                if next != st.hover_col {
+                    st.hover_col = next;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            }
+        }
+        WM_MOUSELEAVE => {
+            if let Some(st) = ptr.as_mut() {
+                st.hdr_tracking = false;
+                if st.hover_col.is_some() {
+                    st.hover_col = None;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
             }
         }
         WM_ERASEBKGND => return 1,
@@ -1062,6 +1927,108 @@ unsafe extern "system" fn header_subclass(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+#[inline]
+pub fn open_filter(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TableState;
+        let Some(st) = ptr.as_mut() else { return };
+        if st.filter_edit.is_null() {
+            let cls = wide("EDIT");
+            let edit = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                100,
+                22,
+                hwnd,
+                FILTER_EDIT_ID as HMENU,
+                dialogs::hinstance(),
+                std::ptr::null(),
+            );
+            if !edit.is_null() {
+                SendMessageW(edit, WM_SETFONT, st.font as usize, 0);
+                theme::apply_control(edit, "DarkMode_CFD");
+                let cue = wide("Filter rows… (Esc to close)");
+                SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+                SetWindowSubclass(edit, Some(filter_edit_proc), 1, hwnd as usize);
+                st.filter_edit = edit;
+            }
+        }
+        st.filter_open = true;
+        st.layout(hwnd);
+        if !st.filter_edit.is_null() {
+            SetFocus(st.filter_edit);
+            SendMessageW(st.filter_edit, EM_SETSEL, 0, -1);
+        }
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+fn close_filter(hwnd: HWND, st: &mut TableState) {
+    if !st.filter_open {
+        return;
+    }
+    st.filter_open = false;
+    let had_query = !st.filter_text.trim().is_empty();
+    st.filter_text.clear();
+    unsafe {
+        if !st.filter_edit.is_null() {
+            let empty = [0u16];
+            SetWindowTextW(st.filter_edit, empty.as_ptr());
+        }
+        st.layout(hwnd);
+        if had_query {
+            st.rebuild_view_rows(hwnd);
+        } else {
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        if !st.lv.is_null() {
+            SetFocus(st.lv);
+        }
+    }
+}
+
+unsafe extern "system" fn filter_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid: usize,
+    ref_data: usize,
+) -> LRESULT {
+    let parent = ref_data as HWND;
+    if msg == WM_KEYDOWN {
+        let vk = wparam as u16;
+        if vk == VK_ESCAPE {
+            let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut TableState;
+            if let Some(st) = ptr.as_mut() {
+                close_filter(parent, st);
+            }
+            return 0;
+        }
+        if vk == VK_RETURN {
+            let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *const TableState;
+            if let Some(st) = ptr.as_ref() {
+                if !st.lv.is_null() {
+                    SetFocus(st.lv);
+                }
+            }
+            return 0;
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1130,11 +2097,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            st.paint_filter_bar(hdc, &rc);
             st.paint_sheet_bar(hdc, &rc);
             EndPaint(hwnd, &ps);
             0
         }
         WM_MOUSEMOVE => {
+            let mx = (lparam & 0xFFFF) as i16 as i32;
+            let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if st.filter_open {
+                let hc = pt_in_rect(st.filter_close_rc, mx, my);
+                if hc != st.hover_filter_close {
+                    st.hover_filter_close = hc;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                if !st.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut tme);
+                    st.tracking_mouse = true;
+                }
+            }
             if st.model.show_sheet_bar {
                 if !st.tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT {
@@ -1148,9 +2135,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                let hit = st.tab_rects.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
-                if hit != st.hover_tab {
+                let btn_hit = if pt_in_rect(st.btn_left_rc, x, y) {
+                    -1
+                } else if pt_in_rect(st.btn_right_rc, x, y) {
+                    1
+                } else {
+                    0
+                };
+                let hit = if btn_hit == 0 {
+                    st.tab_rects.iter().position(|&r| pt_in_rect(r, x, y))
+                } else {
+                    None
+                };
+                if hit != st.hover_tab || btn_hit != st.hover_scroll_btn {
                     st.hover_tab = hit;
+                    st.hover_scroll_btn = btn_hit;
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
@@ -1158,17 +2157,59 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSELEAVE => {
             st.tracking_mouse = false;
-            if st.hover_tab.is_some() {
+            if st.hover_tab.is_some() || st.hover_scroll_btn != 0 || st.hover_filter_close {
                 st.hover_tab = None;
+                st.hover_scroll_btn = 0;
+                st.hover_filter_close = false;
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
+        WM_COMMAND => {
+            let id = wparam & 0xFFFF;
+            let code = ((wparam >> 16) & 0xFFFF) as u32;
+            if id == FILTER_EDIT_ID && code == EN_CHANGE && !st.filter_edit.is_null() {
+                let len = GetWindowTextLengthW(st.filter_edit).max(0) as usize;
+                let mut buf = vec![0u16; len + 1];
+                let got = GetWindowTextW(st.filter_edit, buf.as_mut_ptr(), (len + 1) as i32).max(0) as usize;
+                st.filter_text = String::from_utf16_lossy(&buf[..got]);
+                st.rebuild_view_rows(hwnd);
+                return 0;
+            }
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            let p = theme::palette();
+            SetTextColor(hdc, p.text);
+            SetBkColor(hdc, p.surface);
+            if st.filter_brush.is_null() {
+                st.filter_brush = CreateSolidBrush(p.surface);
+            }
+            st.filter_brush as isize
+        }
         WM_LBUTTONDOWN => {
+            let cx = (lparam & 0xFFFF) as i16 as i32;
+            let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if st.filter_open && pt_in_rect(st.filter_close_rc, cx, cy) {
+                close_filter(hwnd, st);
+                return 0;
+            }
             if st.model.show_sheet_bar {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(idx) = st.tab_rects.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                let step = st.s(120);
+                if pt_in_rect(st.btn_left_rc, x, y) {
+                    st.sheet_scroll_x = (st.sheet_scroll_x - step).max(0);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    return 0;
+                }
+                if pt_in_rect(st.btn_right_rc, x, y) {
+                    st.sheet_scroll_x += step;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    return 0;
+                }
+                if let Some(idx) = st.tab_rects.iter().position(|&r| pt_in_rect(r, x, y)) {
                     if idx != st.model.active_sheet && idx < st.model.sheets.len() {
                         st.model.active_sheet = idx;
                         st.populate_sheet();
@@ -1182,18 +2223,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_NOTIFY => {
             let hdr = &*(lparam as *const NMHDR);
             if hdr.hwndFrom == st.lv {
+                if hdr.code == LVN_COLUMNCLICK {
+                    let nmlv = &*(lparam as *const NMLISTVIEW);
+                    if nmlv.iSubItem >= 0 {
+                        st.toggle_sort(nmlv.iSubItem as usize);
+                    }
+                    return 0;
+                }
                 if hdr.code == LVN_GETDISPINFOW {
                     let di = &mut *(lparam as *mut NMLVDISPINFOW);
                     if (di.item.mask & LVIF_TEXT) != 0 {
-                        let row = di.item.iItem as usize;
+                        let row = st.data_row(di.item.iItem as usize);
                         let col = di.item.iSubItem as usize;
                         st.scratch.clear();
                         if let Some(text) = st
                             .model
                             .sheets
                             .get(st.model.active_sheet)
-                            .and_then(|s| s.rows.get(row))
-                            .and_then(|r| r.get(col))
+                            .and_then(|s| s.cell(row, col))
                         {
                             let max = (di.item.cchTextMax as usize).saturating_sub(1);
                             for ch in text.chars() {
@@ -1221,27 +2268,28 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         return (CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize;
                     }
                     if stage == (CDDS_SUBITEM | CDDS_ITEMPREPAINT) {
-                        let row = cd.nmcd.dwItemSpec;
+                        let display_row = cd.nmcd.dwItemSpec;
+                        let data_row = st.data_row(display_row);
                         let col = cd.iSubItem as usize;
                         let mut cell_rc: RECT = std::mem::zeroed();
                         cell_rc.top = cd.iSubItem;
                         cell_rc.left = if col == 0 { LVIR_LABEL as i32 } else { LVIR_BOUNDS as i32 };
-                        if SendMessageW(st.lv, LVM_GETSUBITEMRECT, row, &mut cell_rc as *mut RECT as isize) == 0 {
+                        if SendMessageW(st.lv, LVM_GETSUBITEMRECT, display_row, &mut cell_rc as *mut RECT as isize) == 0 {
                             return CDRF_DODEFAULT as isize;
                         }
                         if col == 0 {
                             let mut row_rc: RECT = std::mem::zeroed();
                             row_rc.left = LVIR_BOUNDS as i32;
-                            if SendMessageW(st.lv, LVM_GETITEMRECT, row, &mut row_rc as *mut RECT as isize) != 0 {
+                            if SendMessageW(st.lv, LVM_GETITEMRECT, display_row, &mut row_rc as *mut RECT as isize) != 0 {
                                 cell_rc.left = row_rc.left;
                             }
                         }
 
-                        let tc = table_colors();
-                        let selected = (SendMessageW(st.lv, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+                        let tc = st.colors;
+                        let selected = (SendMessageW(st.lv, LVM_GETITEMSTATE, display_row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
                         let bg = if selected {
                             tc.selected_row
-                        } else if row % 2 == 1 {
+                        } else if display_row % 2 == 1 {
                             tc.odd_row
                         } else {
                             tc.canvas
@@ -1264,7 +2312,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
 
                         if let Some(sheet) = st.model.sheets.get(st.model.active_sheet) {
-                            if let Some(text) = sheet.rows.get(row).and_then(|r| r.get(col)) {
+                            if let Some(text) = sheet.cell(data_row, col) {
                                 if !text.is_empty() {
                                     st.scratch.clear();
                                     for ch in text.chars().take(512) {
@@ -1308,7 +2356,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if SendMessageW(st.lv, LVM_GETITEMRECT, row, &mut row_rc as *mut RECT as isize) != 0
                             && row_rc.right < lv_rc.right
                         {
-                            let tc = table_colors();
+                            let tc = st.colors;
                             let selected = (SendMessageW(st.lv, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
                             let bg = if selected {
                                 tc.selected_row
@@ -1355,7 +2403,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             st.s(HEADER_H)
                         };
                         if empty_top < lv_rc.bottom {
-                            let tc = table_colors();
+                            let tc = st.colors;
                             let empty_rc = RECT {
                                 left: 0,
                                 top: empty_top.max(st.s(HEADER_H)),
@@ -1364,6 +2412,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             };
                             SetDCBrushColor(cd.nmcd.hdc, tc.canvas);
                             FillRect(cd.nmcd.hdc, &empty_rc, GetStockObject(DC_BRUSH) as HBRUSH);
+                            if count == 0 {
+                                let old_f = SelectObject(cd.nmcd.hdc, st.font);
+                                SetBkMode(cd.nmcd.hdc, TRANSPARENT as i32);
+                                SetTextColor(cd.nmcd.hdc, tc.muted_text);
+                                let mut msg_rc = empty_rc;
+                                let msg = wide("No rows to display.");
+                                DrawTextW(
+                                    cd.nmcd.hdc,
+                                    msg.as_ptr(),
+                                    -1,
+                                    &mut msg_rc,
+                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                );
+                                SelectObject(cd.nmcd.hdc, old_f);
+                            }
                         }
                         return CDRF_DODEFAULT as isize;
                     }
@@ -1379,6 +2442,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !st.header_font.is_null() {
                 DeleteObject(st.header_font);
                 st.header_font = std::ptr::null_mut();
+            }
+            if !st.filter_brush.is_null() {
+                DeleteObject(st.filter_brush);
+                st.filter_brush = std::ptr::null_mut();
             }
             if st.row_img_list != 0 {
                 ImageList_Destroy(st.row_img_list);
@@ -1405,16 +2472,44 @@ mod tests {
     }
 
     #[test]
-    fn csv_rfc4180_quotes_and_numeric_alignment() {
-        let input = "Name,Amount,Share\n\"Smith, Alice\",\"$1,250.50\",12.5%\n\"Bob \"\"B\"\"\",420,87.5%\n";
+    fn csv_rfc4180_quotes_multiline_bom_and_numeric_alignment() {
+        let input = "\u{FEFF}Name,Amount,Share\r\n\"Smith, Alice\",\"$1,250.50\",12.5%\r\n\"Bob \"\"B\"\"\nLine2\",420,87.5%\n";
         let model = parse_csv_tsv(input, "report.csv");
         assert_eq!(model.kind_label, "CSV (,)");
         let s = &model.sheets[0];
         assert_eq!(s.headers, vec!["Name", "Amount", "Share"]);
-        assert_eq!(s.rows.len(), 2);
-        assert_eq!(s.rows[0], vec!["Smith, Alice", "$1,250.50", "12.5%"]);
-        assert_eq!(s.rows[1], vec!["Bob \"B\"", "420", "87.5%"]);
+        assert_eq!(s.row_count(), 2);
+        assert_eq!(s.cell(0, 0), Some("Smith, Alice"));
+        assert_eq!(s.cell(0, 1), Some("$1,250.50"));
+        assert_eq!(s.cell(0, 2), Some("12.5%"));
+        assert_eq!(s.cell(1, 0), Some("Bob \"B\"\nLine2"));
+        assert_eq!(s.cell(1, 1), Some("420"));
+        assert_eq!(s.cell(1, 2), Some("87.5%"));
         assert_eq!(s.right_align, vec![false, true, true]);
+    }
+
+    #[test]
+    fn csv_empty_and_ragged_rows() {
+        let empty = parse_csv_tsv("", "empty.csv");
+        assert_eq!(empty.sheets[0].row_count(), 0);
+
+        let ragged = parse_csv_tsv("A,B,C\n1\n2,3,4,5\n", "ragged.csv");
+        let s = &ragged.sheets[0];
+        assert_eq!(s.headers, vec!["A", "B", "C", "Col 4"]);
+        assert_eq!(s.row_count(), 2);
+        assert_eq!(s.cell(0, 0), Some("1"));
+        assert_eq!(s.cell(0, 1), None);
+        assert_eq!(s.cell(1, 3), Some("5"));
+    }
+
+    #[test]
+    fn sort_order_numeric_and_text() {
+        let model = parse_csv_tsv("Name,Score\nCharlie,9\nalpha,100\nBravo,25\n", "scores.csv");
+        let s = &model.sheets[0];
+        assert_eq!(build_sorted_order(s, 0, SortDir::Asc), vec![1, 2, 0]);
+        assert_eq!(build_sorted_order(s, 0, SortDir::Desc), vec![0, 2, 1]);
+        assert_eq!(build_sorted_order(s, 1, SortDir::Asc), vec![0, 2, 1]);
+        assert_eq!(build_sorted_order(s, 1, SortDir::Desc), vec![1, 2, 0]);
     }
 
     #[test]
@@ -1433,9 +2528,9 @@ mod tests {
         buf.set_position(0);
         let model = load_zip_from_reader(buf).unwrap();
         assert_eq!(model.kind_label, "ZIP");
-        assert_eq!(model.sheets[0].rows.len(), 2);
-        assert_eq!(model.sheets[0].rows[0][0], "hello.txt");
-        assert_eq!(model.sheets[0].rows[1][0], "dir/notes.md");
+        assert_eq!(model.sheets[0].row_count(), 2);
+        assert_eq!(model.sheets[0].cell(0, 0), Some("hello.txt"));
+        assert_eq!(model.sheets[0].cell(1, 0), Some("dir/notes.md"));
         assert!(model.status_string().contains("2 entries"));
     }
 
@@ -1445,7 +2540,7 @@ mod tests {
     }
 
     #[test]
-    fn calamine_extracts_multi_sheet_xlsx() {
+    fn calamine_extracts_multi_sheet_xlsx_lazily() {
         use std::io::Write;
         let tmp = std::env::temp_dir().join("renotepad_test_sheets.xlsx");
         {
@@ -1505,16 +2600,47 @@ mod tests {
 
             zw.finish().unwrap();
         }
-        let model = load_spreadsheet(tmp.to_str().unwrap()).unwrap();
-        let _ = std::fs::remove_file(&tmp);
+        let mut model = load_spreadsheet(tmp.to_str().unwrap()).unwrap();
         assert_eq!(model.kind_label, "XLSX");
         assert!(model.show_sheet_bar);
         assert_eq!(model.sheets.len(), 2);
+        assert!(model.sheets[0].loaded);
+        assert!(!model.sheets[1].loaded);
         assert_eq!(model.sheets[0].name, "Summary");
         assert_eq!(model.sheets[0].headers, vec!["Item", "Qty"]);
-        assert_eq!(model.sheets[0].rows[0], vec!["Apples", "42"]);
+        assert_eq!(model.sheets[0].cell(0, 0), Some("Apples"));
+        assert_eq!(model.sheets[0].cell(0, 1), Some("42"));
         assert_eq!(model.sheets[0].right_align, vec![false, true]);
+
+        model.ensure_sheet_loaded(1);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(model.sheets[1].loaded);
         assert_eq!(model.sheets[1].name, "Detail");
-        assert_eq!(model.sheets[1].rows[0], vec!["North", "1250"]);
+        assert_eq!(model.sheets[1].cell(0, 0), Some("North"));
+        assert_eq!(model.sheets[1].cell(0, 1), Some("1250"));
+    }
+
+    #[test]
+    fn filter_and_sort_combined() {
+        let csv = "Name,Amount,City
+Charlie,300,Manila
+Alice,100,Cebu
+Bob,200,Manila
+David,50,Davao
+";
+        let model = parse_csv_tsv(csv, "test.csv");
+        let sheet = &model.sheets[0];
+
+        let f = build_filtered_order(sheet, "manila", None);
+        assert_eq!(f, vec![0, 2]);
+
+        let fs = build_filtered_order(sheet, "MANILA", Some((1, SortDir::Asc)));
+        assert_eq!(fs, vec![2, 0]);
+
+        let none = build_filtered_order(sheet, "tokyo", None);
+        assert!(none.is_empty());
+
+        let id = build_filtered_order(sheet, "   ", None);
+        assert!(id.is_empty());
     }
 }

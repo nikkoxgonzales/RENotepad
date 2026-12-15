@@ -2,6 +2,17 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.15.2:
+  - **Viewer performance & backend optimizations**:
+    - Flat-arena `SheetData` storage for CSV/TSV/ZIP/spreadsheets (2.02× faster 13.4 MB CSV open, -33.7% peak memory, 1.8× faster page stepping) and lazy per-sheet `.xlsx`/`.ods` loading on tab click.
+    - Direct-to-DIB WIC raster decoding (-43.5% peak memory on 6000×4000 JPEG), cached tiled transparency checkerboard brush (2.5–3.4× faster zoom steps), and thread-local Direct2D SVG context reuse (5.54× faster SVG open).
+    - Proportional RTF buffer pre-allocation and malformed table row/column caps in the DOCX viewer.
+  - **Viewer UX & visual polish**:
+    - Table viewer: click-to-sort column headers with hover tint and sort chevrons, `Ctrl+F` live quick-filter bar with match counts and `Esc` to close, `Ctrl+C` row copy, and bottom sheet-switcher overflow scroll buttons.
+    - PDF viewer: cursor-anchored `Ctrl+Wheel` zoom and subtle 2-layer page drop shadow in Dark and Light modes.
+    - Image/SVG viewer: wired `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom controls and live Dark/Light retheming.
+    - RichEdit previews (Markdown & DOCX): centered 920 px max reading column on wide monitors and preserved margins across theme toggles.
+  - Added **Viewer showcase** gallery and **Viewer benchmarks** section to `README.md`.
 - 2026-12-14 — 0.15.1:
   - **Table viewer UI polish (`.csv`, `.tsv`, `.xlsx`/`.xls`/`.xlsb`/`.ods`, `.zip`)**:
     - Subclassed and custom-painted `SysHeader32` (`WM_PAINT`, `WM_PRINTCLIENT`, `HDM_LAYOUT`) with a 30 px DPI-scaled header bar matching the sidebar header, readable semibold text (`#E4E4E4` dark / `#1F1F1F` light), subtle surface fill (`#252526` dark / `#F3F3F3` light), column separators, and a crisp bottom hairline — fixing unreadable dark-on-dark column headers in Dark Mode.

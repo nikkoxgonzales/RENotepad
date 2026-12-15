@@ -83,9 +83,23 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 | **Word** (`.docx`) | Read-Only Formatted Preview | — | Pure-Rust `docx-lite` → RichEdit |
 | **ZIP Archives** (`.zip`) | Read-Only Entry Listing | — | Pure-Rust `zip` → virtual `SysListView32` |
 
-- **PDF viewer:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering), Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and `Page X of Y` in the status bar.
-- **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, opens 100k+ row CSV/TSV files instantaneously, and includes a compact themed bottom sheet-switcher bar for multi-sheet spreadsheets.
+- **PDF viewer:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and `Page X of Y` in the status bar.
+- **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, supports click-to-sort headers, `Ctrl+F` live row filtering, `Ctrl+C` row copy, lazy multi-sheet loading, and a compact themed bottom sheet-switcher bar with overflow scrolling.
 - **Binary & large file gate:** Unrecognized binary files and multi-megabyte text files open with a non-blocking confirmation card offering read-only text or instant hex preview.
+
+#### Viewer showcase
+
+| Multi-sheet spreadsheet (`.xlsx`) | ZIP archive listing (`.zip`) |
+|---|---|
+| ![Spreadsheet viewer](docs/screenshots/viewer-xlsx.png) | ![ZIP archive viewer](docs/screenshots/viewer-zip.png) |
+
+| Native PDF viewer (`.pdf`) | Word document preview (`.docx`) |
+|---|---|
+| ![PDF viewer](docs/screenshots/viewer-pdf.png) | ![DOCX viewer](docs/screenshots/viewer-docx.png) |
+
+| Direct2D SVG viewer (`.svg`) | Markdown preview (`.md`) |
+|---|---|
+| ![SVG viewer](docs/screenshots/viewer-svg.png) | ![Markdown preview](docs/screenshots/markdown-preview.png) |
 
 ### Folder pane & Quick Open
 
@@ -195,6 +209,25 @@ Hot-path microbenchmarks (`cargo test --release perf_report -- --ignored --nocap
 | `detect_5mb` / `decode_5mb` (UTF-8 detect + decode) | 0.30 ms / 5.33 ms | 0 / 1 |
 
 Steady-state syntax repaints reuse scratch buffers and the viewport span cache with zero heap allocations, guarded by allocation ratchets in `src/perf.rs` and deterministic property/invariant tests in `src/invariants.rs`.
+
+### Viewer benchmarks
+
+Measured with `pwsh tests/perf/viewers.ps1 -Runs 5` on Intel Core i5-13500HX, 31.7 GB RAM, Windows 11 (10.0.26300), release build (median of 5 fresh-process runs per fixture; open-to-first-paint, 20-step scroll/zoom latency, and peak working set):
+
+| Viewer & Fixture | File Size | Open (`v0.15.1`) | Open (Current) | Step (Current) | Peak Memory (`v0.15.1` → Current) |
+|---|---:|---:|---:|---:|---:|
+| **CSV** (`csv-large.csv`, 100k+ rows) | 13.4 MB | 231.6 ms | **114.4 ms** (2.02×) | 7.39 ms | 178.8 MB → **118.6 MB** |
+| **CSV** (`csv-typical.csv`) | 669 KB | 54.9 ms | **41.1 ms** (1.34×) | 7.50 ms | 43.2 MB → **35.1 MB** |
+| **XLSX** (`xlsx-large.xlsx`, multi-sheet) | 1.7 MB | 198.0 ms | **182.1 ms** (1.09×) | 6.65 ms | 63.7 MB → **55.3 MB** |
+| **XLSX** (`xlsx-typical.xlsx`) | 176 KB | 57.1 ms | **46.1 ms** (1.24×) | 6.84 ms | 38.0 MB → **31.7 MB** |
+| **ZIP** (`zip-large.zip`) | 5.7 MB | 120.4 ms | **93.5 ms** (1.29×) | 5.88 ms | 42.2 MB → **33.4 MB** |
+| **PDF** (`pdf-large.pdf`) | 1.6 MB | 22.0 ms | **28.2 ms** | 0.66 ms | 36.7 MB → **31.5 MB** |
+| **DOCX** (`docx-large.docx`) | 83 KB | 47.2 ms | **49.3 ms** | 1.88 ms | 43.1 MB → **38.1 MB** |
+| **RTF** (`rtf-large.rtf`) | 3.1 MB | 146.2 ms | **146.4 ms** | 1.99 ms | 61.2 MB → **53.8 MB** |
+| **Markdown preview** (`markdown-large.md`) | 308 KB | 174.3 ms | **173.8 ms** | 2.87 ms | 46.4 MB → **41.7 MB** |
+| **JPEG** (`image-large.jpg`, 6000×4000) | 4.0 MB | 96.3 ms | **87.4 ms** (1.10×) | 1.72 ms | 219.7 MB → **124.1 MB** |
+| **SVG** (`svg-small.svg`) | 2.5 KB | 190.6 ms | **34.4 ms** (5.54×) | 1.01 ms | 62.0 MB → **41.2 MB** |
+| **SVG** (`svg-typical.svg`) | 278 KB | 197.1 ms | **53.5 ms** (3.68×) | 1.37 ms | 70.1 MB → **45.4 MB** |
 
 ## Known limits
 

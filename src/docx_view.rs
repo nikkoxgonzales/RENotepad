@@ -155,14 +155,17 @@ fn write_paragraph(
     }
 }
 
+const MAX_TABLE_COLS: usize = 64;
+const MAX_TABLE_ROWS: usize = 10_000;
+
 fn write_table(out: &mut String, table: &Table, width_twips: i32) {
-    let max_cols = table.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    let max_cols = table.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0).min(MAX_TABLE_COLS);
     if max_cols == 0 {
         return;
     }
-    let col_w = (width_twips.max(2400) / max_cols as i32).max(600);
+    let col_w = (width_twips.clamp(2400, 32000) / max_cols as i32).max(600);
 
-    for (ri, row) in table.rows.iter().enumerate() {
+    for (ri, row) in table.rows.iter().take(MAX_TABLE_ROWS).enumerate() {
         out.push_str("\\trowd\\trgaph108\\trleft0\n");
         for ci in 0..max_cols {
             let right = col_w * (ci as i32 + 1);
@@ -204,7 +207,9 @@ fn write_table(out: &mut String, table: &Table, width_twips: i32) {
 
 /// Converts a parsed docx_lite::Document into themed RTF for RichEdit (RICHEDIT50W).
 pub fn to_rtf(doc: &Document, colors: &Colors, width_twips: i32) -> String {
-    let mut out = String::with_capacity(4096);
+    let est_text: usize = doc.paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.len()).sum::<usize>() + 48).sum::<usize>()
+        + doc.tables.iter().map(|t| t.rows.len() * 160).sum::<usize>();
+    let mut out = String::with_capacity((2048 + est_text * 2).min(8 * 1024 * 1024));
     out.push_str("{\\rtf1\\ansi\\deff0\\uc1\n");
     out.push_str("{\\fonttbl{\\f0\\fnil\\fcharset0 Segoe UI;}{\\f1\\fmodern\\fcharset0 Consolas;}}\n");
     out.push_str("{\\colortbl;");
@@ -351,5 +356,25 @@ mod tests {
         assert!(rtf.contains("\\trowd"));
         assert!(rtf.contains("$1.2M"));
         assert_eq!(status_text(&doc), "DOCX · 3 paragraphs · 1 table");
+    }
+
+    #[test]
+    fn docx_table_caps_excessive_columns() {
+        let mut doc = Document::default();
+        let mut row = docx_lite::TableRow::default();
+        for i in 0..80 {
+            let mut cell = docx_lite::TableCell::default();
+            cell.paragraphs.push(Paragraph {
+                runs: vec![Run { text: format!("c{i}"), ..Default::default() }],
+                ..Default::default()
+            });
+            row.cells.push(cell);
+        }
+        doc.tables.push(Table { rows: vec![row] });
+        let c = Colors { text: 0, muted: 0, link: 0, code_bg: 0, pre_bg: 0, border: 0, border_muted: 0, mark: 0, alerts: [(0, 0); 5], syntax: [0; 9] };
+        let rtf = to_rtf(&doc, &c, 9000);
+        // Should cap at MAX_TABLE_COLS (64)
+        assert!(rtf.contains("c63"));
+        assert!(!rtf.contains("c64"));
     }
 }

@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PdfCreateRenderer, PDF_RENDER_PARAMS};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -421,6 +421,24 @@ impl PdfState {
         self.set_zoom_mode(hwnd, ZoomMode::Manual(next));
     }
 
+    fn zoom_at(&mut self, hwnd: HWND, factor: f64, mx: i32, my: i32) {
+        let old_scale = self.effective_scale.max(0.01);
+        let cur_logical = old_scale / self.dpi_factor();
+        let next = (cur_logical * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let new_scale = next * self.dpi_factor();
+        let ratio = new_scale / old_scale;
+        let doc_x = (self.scroll_x + mx) as f64;
+        let doc_y = (self.scroll_y + my) as f64;
+        self.zoom_mode = ZoomMode::Manual(next);
+        self.scroll_x = (doc_x * ratio - mx as f64).round() as i32;
+        self.scroll_y = (doc_y * ratio - my as f64).round() as i32;
+        self.sync_scrollbars(hwnd);
+        unsafe {
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+        }
+    }
+
     fn status_string(&self) -> String {
         if let Some(ref e) = self.error {
             return format!("PDF · {e}");
@@ -494,7 +512,28 @@ impl PdfState {
                     continue;
                 }
 
-                // Subtle drop-shadow / frame around white page.
+                // Subtle 2-layer drop shadow + crisp 1 px border around white page.
+                let (sh_outer, sh_inner) = if theme::is_dark() {
+                    (theme::rgb(22, 22, 22), theme::rgb(14, 14, 14))
+                } else {
+                    (theme::rgb(220, 220, 220), theme::rgb(206, 206, 206))
+                };
+                let sh2 = RECT {
+                    left: scr_r.left + 2,
+                    top: scr_r.top + 3,
+                    right: scr_r.right + 4,
+                    bottom: scr_r.bottom + 5,
+                };
+                SetDCBrushColor(mem, sh_outer);
+                FillRect(mem, &sh2, GetStockObject(DC_BRUSH) as HBRUSH);
+                let sh1 = RECT {
+                    left: scr_r.left + 1,
+                    top: scr_r.top + 2,
+                    right: scr_r.right + 2,
+                    bottom: scr_r.bottom + 3,
+                };
+                SetDCBrushColor(mem, sh_inner);
+                FillRect(mem, &sh1, GetStockObject(DC_BRUSH) as HBRUSH);
                 let frame = RECT {
                     left: scr_r.left - 1,
                     top: scr_r.top - 1,
@@ -840,8 +879,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let delta = ((wparam >> 16) as u16 as i16) as i32;
             let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
             if ctrl {
+                let mut pt = POINT {
+                    x: (lparam & 0xFFFF) as i16 as i32,
+                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut pt);
                 let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
-                st.zoom_by(hwnd, factor);
+                st.zoom_at(hwnd, factor, pt.x, pt.y);
             } else {
                 st.scroll_y -= muldiv(delta, st.s(96), 120);
                 st.sync_scrollbars(hwnd);

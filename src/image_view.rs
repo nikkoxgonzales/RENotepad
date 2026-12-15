@@ -4,8 +4,9 @@
 //! ID2D1DeviceContext5::CreateSvgDocument for SVG/SVGZ.
 
 use crate::{dialogs, gate, muldiv, theme, wide};
+use std::cell::RefCell;
 use windows::core::Interface;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
@@ -64,6 +65,7 @@ pub struct DecodedImage {
 }
 
 /// Decodes a raster image from raw bytes using Windows Imaging Component (WIC).
+#[cfg(test)]
 pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -72,12 +74,22 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
         return Err("Empty image file.".into());
     }
     unsafe {
-        let com_hr = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let com_hr = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
         struct ComGuard(bool);
-        impl Drop for ComGuard { fn drop(&mut self) { if self.0 { unsafe { windows::Win32::System::Com::CoUninitialize(); } } } }
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { windows::Win32::System::Com::CoUninitialize(); }
+                }
+            }
+        }
         let _com = ComGuard(com_hr.is_ok());
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("WIC factory failed: {e}"))?;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory failed: {e}"))?;
         let stream = factory.CreateStream().map_err(|e| format!("WIC stream failed: {e}"))?;
         stream.InitializeFromMemory(bytes).map_err(|e| format!("WIC memory init failed: {e}"))?;
         let decoder = factory
@@ -90,7 +102,9 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
         if w == 0 || h == 0 || w > 16384 || h > 16384 {
             return Err(format!("Unsupported image dimensions: {w}x{h}"));
         }
-        let conv = factory.CreateFormatConverter().map_err(|e| format!("WIC converter failed: {e}"))?;
+        let conv = factory
+            .CreateFormatConverter()
+            .map_err(|e| format!("WIC converter failed: {e}"))?;
         conv.Initialize(
             &frame,
             &GUID_WICPixelFormat32bppPBGRA,
@@ -109,12 +123,97 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     }
 }
 
+/// Decodes a raster image straight into a top-down 32bpp PBGRA DIB section,
+/// avoiding a duplicate full-frame Vec<u8> allocation for large images.
+fn decode_raster_to_dib(bytes: &[u8]) -> Result<(HBITMAP, i32, i32), String> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    if bytes.is_empty() {
+        return Err("Empty image file.".into());
+    }
+    unsafe {
+        let com_hr = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { windows::Win32::System::Com::CoUninitialize(); }
+                }
+            }
+        }
+        let _com = ComGuard(com_hr.is_ok());
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory failed: {e}"))?;
+        let stream = factory.CreateStream().map_err(|e| format!("WIC stream failed: {e}"))?;
+        stream.InitializeFromMemory(bytes).map_err(|e| format!("WIC memory init failed: {e}"))?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
+        let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        frame.GetSize(&mut w, &mut h).map_err(|e| format!("WIC size failed: {e}"))?;
+        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+            return Err(format!("Unsupported image dimensions: {w}x{h}"));
+        }
+        let conv = factory
+            .CreateFormatConverter()
+            .map_err(|e| format!("WIC converter failed: {e}"))?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .map_err(|e| format!("WIC convert failed: {e}"))?;
+        let stride = w.checked_mul(4).ok_or("Image stride overflow")?;
+        let total = (stride as usize).checked_mul(h as usize).ok_or("Image size overflow")?;
+
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w as i32;
+        bi.bmiHeader.biHeight = -(h as i32);
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hbmp = CreateDIBSection(
+            std::ptr::null_mut(),
+            &bi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if hbmp.is_null() || bits.is_null() {
+            return Err("CreateDIBSection failed.".into());
+        }
+        let dst = std::slice::from_raw_parts_mut(bits.cast::<u8>(), total);
+        if let Err(e) = conv.CopyPixels(std::ptr::null(), stride, dst) {
+            DeleteObject(hbmp);
+            return Err(format!("WIC copy failed: {e}"));
+        }
+        Ok((hbmp, w as i32, h as i32))
+    }
+}
+
 /// Lightweight CSS class inliner for Direct2D SVG (which ignores `<style>` blocks).
 /// Extracts simple `.cls { decls }` rules and appends them to matching `class="cls"` tags.
 pub fn inline_svg_styles(svg: &str) -> String {
     let Some(s_start) = svg.find("<style") else { return svg.to_string() };
-    let Some(s_open_end) = svg[s_start..].find('>').map(|i| s_start + i + 1) else { return svg.to_string() };
-    let Some(s_end) = svg[s_open_end..].find("</style>").map(|i| s_open_end + i) else { return svg.to_string() };
+    let Some(s_open_end) = svg[s_start..].find('>').map(|i| s_start + i + 1) else {
+        return svg.to_string();
+    };
+    let Some(s_end) = svg[s_open_end..].find("</style>").map(|i| s_open_end + i) else {
+        return svg.to_string();
+    };
     let css = &svg[s_open_end..s_end];
 
     let mut rules: Vec<(String, String)> = Vec::new();
@@ -201,16 +300,143 @@ fn parse_svg_size(svg: &str) -> (f32, f32) {
     (512.0, 512.0)
 }
 
-/// Renders an SVG (or SVGZ) using Direct2D ID2D1DeviceContext5::CreateSvgDocument.
-pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
+struct SvgD2dContext {
+    _d3d_dev: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    _factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1,
+    _d2d_dev: windows::Win32::Graphics::Direct2D::ID2D1Device,
+    dc5: windows::Win32::Graphics::Direct2D::ID2D1DeviceContext5,
+}
+
+impl SvgD2dContext {
+    fn new() -> Result<Self, String> {
+        use windows::Win32::Graphics::Direct2D::*;
+        use windows::Win32::Graphics::Direct3D::*;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::*;
+
+        unsafe {
+            let mut d3d_dev: Option<ID3D11Device> = None;
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            // WARP avoids ~170ms cold hardware GPU device init for one-shot SVG rasterization.
+            let hr = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                windows::Win32::Foundation::HMODULE::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_dev),
+                None,
+                None,
+            );
+            if hr.is_err() || d3d_dev.is_none() {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    flags,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_dev),
+                    None,
+                    None,
+                )
+                .map_err(|e| format!("D3D11 init failed: {e}"))?;
+            }
+            let d3d_dev = d3d_dev.ok_or("No D3D11 device")?;
+            let dxgi: IDXGIDevice = d3d_dev.cast().map_err(|e| format!("DXGI cast failed: {e}"))?;
+            let factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                    .map_err(|e| format!("D2D1 factory failed: {e}"))?;
+            let d2d_dev =
+                factory.CreateDevice(&dxgi).map_err(|e| format!("D2D1 device failed: {e}"))?;
+            let dc = d2d_dev
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .map_err(|e| format!("D2D1 context failed: {e}"))?;
+            let dc5: ID2D1DeviceContext5 = dc
+                .cast()
+                .map_err(|e| format!("Direct2D SVG requires Windows 10 1703+: {e}"))?;
+            Ok(Self { _d3d_dev: d3d_dev, _factory: factory, _d2d_dev: d2d_dev, dc5 })
+        }
+    }
+}
+
+thread_local! {
+    static SVG_D2D: RefCell<Option<SvgD2dContext>> = const { RefCell::new(None) };
+}
+
+fn render_svg_with_dc(
+    dc5: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext5,
+    processed: &[u8],
+    raw_w: f32,
+    raw_h: f32,
+    scale: f32,
+    w: u32,
+    h: u32,
+) -> Result<DecodedImage, String> {
     use windows::Win32::Graphics::Direct2D::Common::*;
     use windows::Win32::Graphics::Direct2D::*;
-    use windows::Win32::Graphics::Direct3D::*;
-    use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
-    use windows::Win32::Graphics::Dxgi::*;
     use windows::Win32::UI::Shell::SHCreateMemStream;
 
+    unsafe {
+        let stream = SHCreateMemStream(Some(processed)).ok_or("SHCreateMemStream failed")?;
+        let viewport = D2D_SIZE_F { width: raw_w, height: raw_h };
+        let svg_doc = dc5
+            .CreateSvgDocument(&stream, viewport)
+            .map_err(|e| format!("SVG parse failed: {e}"))?;
+
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0 * scale,
+            dpiY: 96.0 * scale,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let target = dc5
+            .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props)
+            .map_err(|e| format!("D2D1 target bitmap failed: {e}"))?;
+        dc5.SetTarget(&target);
+        dc5.BeginDraw();
+        dc5.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+        dc5.SetDpi(96.0 * scale, 96.0 * scale);
+        dc5.DrawSvgDocument(&svg_doc);
+        let end_res = dc5.EndDraw(None, None);
+        dc5.SetTarget(None);
+        end_res.map_err(|e| format!("D2D1 EndDraw failed: {e}"))?;
+
+        let staging_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: props.pixelFormat,
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let staging = dc5
+            .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &staging_props)
+            .map_err(|e| format!("D2D1 staging bitmap failed: {e}"))?;
+        staging
+            .CopyFromBitmap(None, &target, None)
+            .map_err(|e| format!("CopyFromBitmap failed: {e}"))?;
+        let mapped = staging
+            .Map(D2D1_MAP_OPTIONS_READ)
+            .map_err(|e| format!("Bitmap Map failed: {e}"))?;
+        let mut pbgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        let row_bytes = (w as usize) * 4;
+        for y in 0..h as usize {
+            let src = std::slice::from_raw_parts(mapped.bits.add(y * mapped.pitch as usize), row_bytes);
+            pbgra[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src);
+        }
+        let _ = staging.Unmap();
+        Ok(DecodedImage { width: w, height: h, pbgra })
+    }
+}
+
+/// Renders an SVG (or SVGZ) using Direct2D ID2D1DeviceContext5::CreateSvgDocument.
+pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
     if bytes.is_empty() {
         return Err("Empty SVG file.".into());
     }
@@ -241,91 +467,22 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
     let w = (raw_w * scale).round().clamp(1.0, 2048.0) as u32;
     let h = (raw_h * scale).round().clamp(1.0, 2048.0) as u32;
 
-    unsafe {
-        let mut d3d_dev: Option<ID3D11Device> = None;
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        let hr = D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            windows::Win32::Foundation::HMODULE::default(),
-            flags,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut d3d_dev),
-            None,
-            None,
-        );
-        if hr.is_err() || d3d_dev.is_none() {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                windows::Win32::Foundation::HMODULE::default(),
-                flags,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d_dev),
-                None,
-                None,
-            )
-            .map_err(|e| format!("D3D11 WARP init failed: {e}"))?;
+    SVG_D2D.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(SvgD2dContext::new()?);
         }
-        let d3d_dev = d3d_dev.ok_or("No D3D11 device")?;
-        let dxgi: IDXGIDevice = d3d_dev.cast().map_err(|e| format!("DXGI cast failed: {e}"))?;
-        let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-            .map_err(|e| format!("D2D1 factory failed: {e}"))?;
-        let d2d_dev = factory.CreateDevice(&dxgi).map_err(|e| format!("D2D1 device failed: {e}"))?;
-        let dc = d2d_dev
-            .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-            .map_err(|e| format!("D2D1 context failed: {e}"))?;
-        let dc5: ID2D1DeviceContext5 = dc.cast().map_err(|e| format!("Direct2D SVG requires Windows 10 1703+: {e}"))?;
-
-        let stream = SHCreateMemStream(Some(&processed)).ok_or("SHCreateMemStream failed")?;
-        let viewport = D2D_SIZE_F { width: raw_w, height: raw_h };
-        let svg_doc = dc5
-            .CreateSvgDocument(&stream, viewport)
-            .map_err(|e| format!("SVG parse failed: {e}"))?;
-
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0 * scale,
-            dpiY: 96.0 * scale,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            colorContext: std::mem::ManuallyDrop::new(None),
-        };
-        let target = dc5
-            .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props)
-            .map_err(|e| format!("D2D1 target bitmap failed: {e}"))?;
-        dc5.SetTarget(&target);
-        dc5.BeginDraw();
-        dc5.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-        dc5.SetDpi(96.0 * scale, 96.0 * scale);
-        dc5.DrawSvgDocument(&svg_doc);
-        dc5.EndDraw(None, None).map_err(|e| format!("D2D1 EndDraw failed: {e}"))?;
-
-        let staging_props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: props.pixelFormat,
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            colorContext: std::mem::ManuallyDrop::new(None),
-        };
-        let staging = dc5
-            .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &staging_props)
-            .map_err(|e| format!("D2D1 staging bitmap failed: {e}"))?;
-        staging.CopyFromBitmap(None, &target, None).map_err(|e| format!("CopyFromBitmap failed: {e}"))?;
-        let mapped = staging.Map(D2D1_MAP_OPTIONS_READ).map_err(|e| format!("Bitmap Map failed: {e}"))?;
-        let mut pbgra = vec![0u8; (w as usize) * (h as usize) * 4];
-        let row_bytes = (w as usize) * 4;
-        for y in 0..h as usize {
-            let src = std::slice::from_raw_parts(mapped.bits.add(y * mapped.pitch as usize), row_bytes);
-            pbgra[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src);
+        let res = render_svg_with_dc(&guard.as_ref().unwrap().dc5, &processed, raw_w, raw_h, scale, w, h);
+        if res.is_ok() {
+            return res;
         }
-        let _ = staging.Unmap();
-        Ok(DecodedImage { width: w, height: h, pbgra })
-    }
+        // Retry once with a fresh D2D context in case of device loss.
+        *guard = None;
+        let fresh = SvgD2dContext::new()?;
+        let retry = render_svg_with_dc(&fresh.dc5, &processed, raw_w, raw_h, scale, w, h);
+        *guard = Some(fresh);
+        retry
+    })
 }
 
 /// Formats a read-only hex + ASCII dump for inspecting raster/binary files.
@@ -388,6 +545,9 @@ struct State {
     drag_x: i32,
     drag_y: i32,
     error: Option<String>,
+    checker_brush: HBRUSH,
+    checker_dark: bool,
+    checker_dpi: u32,
 }
 
 unsafe fn create_pbgra_dib(img: &DecodedImage) -> HBITMAP {
@@ -399,11 +559,64 @@ unsafe fn create_pbgra_dib(img: &DecodedImage) -> HBITMAP {
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let hbmp = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    let hbmp = CreateDIBSection(
+        std::ptr::null_mut(),
+        &bi,
+        DIB_RGB_COLORS,
+        &mut bits,
+        std::ptr::null_mut(),
+        0,
+    );
     if !hbmp.is_null() && !bits.is_null() {
         std::ptr::copy_nonoverlapping(img.pbgra.as_ptr(), bits.cast(), img.pbgra.len());
     }
     hbmp
+}
+
+unsafe fn make_checker_brush(dark: bool, dpi: u32) -> HBRUSH {
+    let tile = muldiv(8, dpi as i32, 96).max(4);
+    let dim = tile * 2;
+    let c1 = if dark { theme::rgb(46, 46, 50) } else { theme::rgb(232, 232, 234) };
+    let c2 = if dark { theme::rgb(34, 34, 38) } else { theme::rgb(252, 252, 252) };
+    let to_bgra = |c: u32| -> u32 {
+        let r = c & 0xFF;
+        let g = (c >> 8) & 0xFF;
+        let b = (c >> 16) & 0xFF;
+        0xFF00_0000 | (r << 16) | (g << 8) | b
+    };
+    let p1 = to_bgra(c1);
+    let p2 = to_bgra(c2);
+
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = dim;
+    bi.bmiHeader.biHeight = -dim;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let hbmp = CreateDIBSection(
+        std::ptr::null_mut(),
+        &bi,
+        DIB_RGB_COLORS,
+        &mut bits,
+        std::ptr::null_mut(),
+        0,
+    );
+    if hbmp.is_null() || bits.is_null() {
+        return std::ptr::null_mut();
+    }
+    let slice = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (dim * dim) as usize);
+    for y in 0..dim {
+        let ry = (y >= tile) as i32;
+        for x in 0..dim {
+            let rx = (x >= tile) as i32;
+            slice[(y * dim + x) as usize] = if (rx ^ ry) == 0 { p1 } else { p2 };
+        }
+    }
+    let brush = CreatePatternBrush(hbmp);
+    DeleteObject(hbmp);
+    brush
 }
 
 fn ensure_class() {
@@ -426,13 +639,15 @@ fn ensure_class() {
 /// Creates a hidden image viewer child window populated from raw image bytes.
 pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
     ensure_class();
-    let decoded = match kind {
-        ImageKind::Raster(_) => decode_raster(bytes),
-        ImageKind::Svg => decode_svg(bytes),
-    };
-    let (bitmap, img_w, img_h, error) = match decoded {
-        Ok(img) => (unsafe { create_pbgra_dib(&img) }, img.width as i32, img.height as i32, None),
-        Err(e) => (std::ptr::null_mut(), 0, 0, Some(e)),
+    let (bitmap, img_w, img_h, error) = match kind {
+        ImageKind::Raster(_) => match decode_raster_to_dib(bytes) {
+            Ok((hbmp, w, h)) => (hbmp, w, h, None),
+            Err(e) => (std::ptr::null_mut(), 0, 0, Some(e)),
+        },
+        ImageKind::Svg => match decode_svg(bytes) {
+            Ok(img) => (unsafe { create_pbgra_dib(&img) }, img.width as i32, img.height as i32, None),
+            Err(e) => (std::ptr::null_mut(), 0, 0, Some(e)),
+        },
     };
     let st = Box::new(State {
         parent,
@@ -449,6 +664,9 @@ pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
         drag_x: 0,
         drag_y: 0,
         error,
+        checker_brush: std::ptr::null_mut(),
+        checker_dark: false,
+        checker_dpi: 0,
     });
     let cls = wide(CLASS);
     unsafe {
@@ -483,6 +701,70 @@ fn effective_zoom(st: &State, view_w: i32, view_h: i32, pad: i32) -> f64 {
     sx.min(sy).clamp(MIN_ZOOM, 1.0)
 }
 
+pub fn zoom_in(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if let Some(st) = ptr.as_mut() {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
+            set_zoom(hwnd, st, cur * 1.25, false);
+        }
+    }
+}
+
+pub fn zoom_out(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if let Some(st) = ptr.as_mut() {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
+            set_zoom(hwnd, st, cur / 1.25, false);
+        }
+    }
+}
+
+pub fn zoom_fit_toggle(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if let Some(st) = ptr.as_mut() {
+            if st.fit {
+                set_zoom(hwnd, st, 1.0, false);
+            } else {
+                set_zoom(hwnd, st, 1.0, true);
+            }
+        }
+    }
+}
+
+pub fn retheme(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if let Some(st) = ptr.as_mut() {
+            if !st.checker_brush.is_null() {
+                DeleteObject(st.checker_brush);
+                st.checker_brush = std::ptr::null_mut();
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+    }
+}
+
 pub fn status_text(hwnd: HWND) -> String {
     if hwnd.is_null() {
         return String::new();
@@ -500,14 +782,23 @@ pub fn status_text(hwnd: HWND) -> String {
         let z = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, pad);
         let pct = (z * 100.0).round() as i32;
         if st.img_w > 0 && st.img_h > 0 {
-            format!("{} x {}  |  {}  |  {}  |  {}%", st.img_w, st.img_h, st.format_label, gate::format_size(st.file_size), pct)
+            let mode = if st.fit { " (Fit)" } else { "" };
+            format!(
+                "{} x {}  |  {}  |  {}  |  {}%{}",
+                st.img_w,
+                st.img_h,
+                st.format_label,
+                gate::format_size(st.file_size),
+                pct,
+                mode
+            )
         } else {
             format!("{}  |  {}", st.format_label, gate::format_size(st.file_size))
         }
     }
 }
 
-unsafe fn paint(hwnd: HWND, st: &State) {
+unsafe fn paint(hwnd: HWND, st: &mut State) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let dc = BeginPaint(hwnd, &mut ps);
     let mut rc: RECT = std::mem::zeroed();
@@ -539,7 +830,7 @@ unsafe fn paint(hwnd: HWND, st: &State) {
         let dy = ((h - dh) as f64 / 2.0 + st.pan_y).round() as i32;
         let dst = RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh };
 
-        // Subtle transparency checkerboard inside the image frame.
+        // Fast tiled transparency checkerboard via cached pattern brush.
         let vis = RECT {
             left: dst.left.max(0),
             top: dst.top.max(0),
@@ -547,28 +838,17 @@ unsafe fn paint(hwnd: HWND, st: &State) {
             bottom: dst.bottom.min(h),
         };
         if vis.right > vis.left && vis.bottom > vis.top {
-            let tile = s(8).max(4);
-            let c1 = if dark { theme::rgb(48, 48, 48) } else { theme::rgb(230, 230, 230) };
-            let c2 = if dark { theme::rgb(36, 36, 36) } else { theme::rgb(255, 255, 255) };
-            theme::fill(mem, &vis, c1);
-            let mut y = vis.top - ((vis.top - dst.top).rem_euclid(tile));
-            while y < vis.bottom {
-                let row = ((y - dst.top) / tile) & 1;
-                let mut x = vis.left - ((vis.left - dst.left).rem_euclid(tile));
-                while x < vis.right {
-                    let col = ((x - dst.left) / tile) & 1;
-                    if (row ^ col) == 1 {
-                        let cell = RECT {
-                            left: x.max(vis.left),
-                            top: y.max(vis.top),
-                            right: (x + tile).min(vis.right),
-                            bottom: (y + tile).min(vis.bottom),
-                        };
-                        theme::fill(mem, &cell, c2);
-                    }
-                    x += tile;
+            if st.checker_brush.is_null() || st.checker_dark != dark || st.checker_dpi != dpi {
+                if !st.checker_brush.is_null() {
+                    DeleteObject(st.checker_brush);
                 }
-                y += tile;
+                st.checker_brush = make_checker_brush(dark, dpi);
+                st.checker_dark = dark;
+                st.checker_dpi = dpi;
+            }
+            if !st.checker_brush.is_null() {
+                SetBrushOrgEx(mem, dst.left, dst.top, std::ptr::null_mut());
+                FillRect(mem, &vis, st.checker_brush);
             }
         }
 
@@ -587,7 +867,12 @@ unsafe fn paint(hwnd: HWND, st: &State) {
 
         // Thin 1px frame around image.
         let frame_br = CreateSolidBrush(p.separator);
-        let frame_rc = RECT { left: dst.left - 1, top: dst.top - 1, right: dst.right + 1, bottom: dst.bottom + 1 };
+        let frame_rc = RECT {
+            left: dst.left - 1,
+            top: dst.top - 1,
+            right: dst.right + 1,
+            bottom: dst.bottom + 1,
+        };
         FrameRect(mem, &frame_rc, frame_br);
         DeleteObject(frame_br);
     } else if let Some(err) = &st.error {
@@ -595,7 +880,9 @@ unsafe fn paint(hwnd: HWND, st: &State) {
         let old_f = SelectObject(mem, font);
         SetBkMode(mem, TRANSPARENT as i32);
         SetTextColor(mem, p.text_secondary);
-        let msg = format!("Could not render image: {err}\nUse the menu bar button to view raw code or hex.");
+        let msg = format!(
+            "Could not render image: {err}\nUse the menu bar button to view raw code or hex."
+        );
         let mw = wide(&msg);
         let mut r = RECT { left: s(32), top: h / 2 - s(40), right: w - s(32), bottom: h / 2 + s(60) };
         DrawTextW(mem, mw.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
@@ -642,10 +929,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let delta = ((wparam >> 16) as u16) as i16;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            let w = (rc.right - rc.left) as f64;
+            let h = (rc.bottom - rc.top) as f64;
             let dpi = GetDpiForWindow(hwnd).max(96);
             let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
             let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
-            set_zoom(hwnd, st, cur * factor, false);
+            let next = (cur * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+            // Zoom toward the cursor position inside the viewport.
+            let mut pt = POINT {
+                x: (lparam as u32 & 0xFFFF) as i16 as i32,
+                y: ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            ScreenToClient(hwnd, &mut pt);
+            let ratio = next / cur;
+            let cx = pt.x as f64 - w / 2.0;
+            let cy = pt.y as f64 - h / 2.0;
+            st.pan_x = cx - (cx - st.pan_x) * ratio;
+            st.pan_y = cy - (cy - st.pan_y) * ratio;
+            set_zoom(hwnd, st, next, false);
             0
         }
         WM_LBUTTONDBLCLK => {
@@ -701,6 +1002,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !st.bitmap.is_null() {
                 DeleteObject(st.bitmap);
             }
+            if !st.checker_brush.is_null() {
+                DeleteObject(st.checker_brush);
+            }
             drop(Box::from_raw(ptr));
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -742,8 +1046,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_raster_valid_png() {
-        // 1x1 solid red RGBA PNG
+    fn decode_raster_valid_png_and_dib() {
         let png: &[u8] = &[
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
             0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -758,19 +1061,30 @@ mod tests {
         let dec = decode_raster(png).expect("WIC should decode 1x1 PNG");
         assert_eq!((dec.width, dec.height), (1, 1));
         assert_eq!(dec.pbgra.len(), 4);
-        // PBGRA: B=0, G=0, R=255, A=255
         assert_eq!(dec.pbgra[2], 255);
         assert_eq!(dec.pbgra[3], 255);
+
+        let (hbmp, w, h) = decode_raster_to_dib(png).expect("WIC direct DIB should decode 1x1 PNG");
+        assert!(!hbmp.is_null());
+        assert_eq!((w, h), (1, 1));
+        unsafe { DeleteObject(hbmp); }
+    }
+
+    #[test]
+    fn decode_raster_and_svg_reject_empty_or_corrupt() {
+        assert!(decode_raster(b"").is_err());
+        assert!(decode_raster(b"not an image").is_err());
+        assert!(decode_raster_to_dib(b"").is_err());
+        assert!(decode_svg(b"").is_err());
     }
 
     #[test]
     fn decode_svg_renders_pixels() {
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>.bg{fill:#0078d4}</style><rect class="bg" width="64" height="64"/></svg>"#;
-        let dec = decode_svg(svg).expect("Direct2D should render SVG");
-        assert!(dec.width >= 64 && dec.height >= 64);
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#00ff00"/></svg>"##;
+        let dec = decode_svg(svg).expect("Direct2D should render basic SVG");
+        assert!(dec.width >= 32 && dec.height >= 32);
         let mid = ((dec.height / 2) * dec.width + (dec.width / 2)) as usize * 4;
-        // PBGRA for #0078d4 => B=212, G=120, R=0, A=255
-        assert!(dec.pbgra[mid] > 180, "expected blue channel > 180, got {}", dec.pbgra[mid]);
-        assert!(dec.pbgra[mid + 3] == 255, "expected opaque pixel");
+        assert_eq!(dec.pbgra[mid + 1], 255); // G
+        assert_eq!(dec.pbgra[mid + 3], 255); // A
     }
 }

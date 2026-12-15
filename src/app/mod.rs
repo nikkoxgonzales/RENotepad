@@ -1149,13 +1149,26 @@ impl App {
     /// Inset the text like Windows 11 Notepad. The control resets this rect on
     /// every resize, font change and zoom, so it is re-applied after each.
     fn pad_edit(&self, edit: HWND) {
+        if edit.is_null() {
+            return;
+        }
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(edit, &mut rc);
-            let pad = self.s(if self.docs.iter().any(|d| d.preview == edit) { PREVIEW_PAD } else { EDIT_PAD });
-            rc.left += pad;
-            rc.top += pad;
-            rc.right = (rc.right - pad).max(rc.left + 1);
+            let is_preview = self.docs.iter().any(|d| d.preview == edit);
+            let pad = self.s(if is_preview { PREVIEW_PAD } else { EDIT_PAD });
+            if is_preview {
+                let max_w = self.s(920);
+                let avail = rc.right - rc.left;
+                let h_pad = if avail > max_w + pad * 2 { (avail - max_w) / 2 } else { pad };
+                rc.left += h_pad;
+                rc.top += pad;
+                rc.right = (rc.right - h_pad).max(rc.left + 1);
+            } else {
+                rc.left += pad;
+                rc.top += pad;
+                rc.right = (rc.right - pad).max(rc.left + 1);
+            }
             // The same rect again still wraps the whole text again (about 240 ms
             // for a 500 KB line), and layout runs after each tab switch.
             let mut now: RECT = std::mem::zeroed();
@@ -2130,6 +2143,7 @@ impl App {
             theme::apply_control(d.edit, "DarkMode_Explorer");
             if !d.preview.is_null() {
                 theme::apply_control(d.preview, "DarkMode_Explorer");
+                self.pad_edit(d.preview);
                 self.render_preview(i);
             }
             if !d.table_view.is_null() {
@@ -2138,10 +2152,16 @@ impl App {
             if !d.pdf_view.is_null() {
                 pdf_view::retheme(d.pdf_view);
             }
+            if !d.image_view.is_null() {
+                image_view::retheme(d.image_view);
+            }
         }
         // A new theme resets the control's text rect: put the inset back.
         for k in 0..self.docs.len() {
             self.pad_edit(self.docs[k].edit);
+            if !self.docs[k].preview.is_null() {
+                self.pad_edit(self.docs[k].preview);
+            }
         }
         unsafe {
             if !self.find_dlg.is_null() {
@@ -2267,11 +2287,22 @@ impl App {
         }
         unsafe {
             let e = self.edit();
-            // The preview is read-only: only Copy and Select all act on it.
-            let editing = self.preview().is_null();
+            // Non-text viewers are read-only: only Copy (and Find on tables) act on them.
+            let has_table = !self.table_view().is_null();
+            let editing = self.preview().is_null()
+                && !has_table
+                && self.pdf_view().is_null()
+                && self.image_view().is_null()
+                && self.gate().is_null();
             let (mut s, mut end) = (0u32, 0u32);
-            SendMessageW(self.view(), EM_GETSEL, &mut s as *mut u32 as usize, &mut end as *mut u32 as isize);
-            let has_sel = end > s;
+            if !has_table {
+                SendMessageW(self.view(), EM_GETSEL, &mut s as *mut u32 as usize, &mut end as *mut u32 as isize);
+            }
+            let has_sel = if has_table {
+                table_view::has_selection(self.table_view())
+            } else {
+                end > s
+            };
             let has_text = editing && GetWindowTextLengthW(e) > 0;
             let en = |id: u16, on: bool| {
                 EnableMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
@@ -2290,7 +2321,7 @@ impl App {
             en(IDM_GOTO, editing);
             en(IDM_TIME_DATE, editing);
             ck(IDM_PREVIEW, !editing);
-            en(IDM_FIND, has_text);
+            en(IDM_FIND, has_text || has_table);
             en(IDM_FIND_NEXT, has_text);
             en(IDM_FIND_PREV, has_text);
             en(IDM_REPLACE, has_text);
@@ -2385,7 +2416,11 @@ impl App {
                     SendMessageW(e, WM_CUT, 0, 0);
                 }
                 IDM_COPY => {
-                    SendMessageW(e, WM_COPY, 0, 0);
+                    if !self.table_view().is_null() {
+                        table_view::copy_selected_row(self.table_view());
+                    } else {
+                        SendMessageW(e, WM_COPY, 0, 0);
+                    }
                 }
                 IDM_PASTE => {
                     SendMessageW(e, WM_PASTE, 0, 0);
@@ -2393,7 +2428,13 @@ impl App {
                 IDM_DELETE => {
                     SendMessageW(e, WM_CLEAR, 0, 0);
                 }
-                IDM_FIND => self.open_find(false),
+                IDM_FIND => {
+                    if !self.table_view().is_null() {
+                        table_view::open_filter(self.table_view());
+                    } else {
+                        self.open_find(false);
+                    }
+                }
                 IDM_REPLACE => self.open_find(true),
                 IDM_FIND_NEXT => {
                     self.find_next(true);
@@ -2416,6 +2457,8 @@ impl App {
                 IDM_ZOOM_IN => {
                     if !self.pdf_view().is_null() {
                         pdf_view::zoom_in(self.pdf_view());
+                    } else if !self.image_view().is_null() {
+                        image_view::zoom_in(self.image_view());
                     } else {
                         self.set_zoom(self.doc().zoom + 10);
                     }
@@ -2423,6 +2466,8 @@ impl App {
                 IDM_ZOOM_OUT => {
                     if !self.pdf_view().is_null() {
                         pdf_view::zoom_out(self.pdf_view());
+                    } else if !self.image_view().is_null() {
+                        image_view::zoom_out(self.image_view());
                     } else {
                         self.set_zoom(self.doc().zoom - 10);
                     }
@@ -2430,6 +2475,8 @@ impl App {
                 IDM_ZOOM_RESET => {
                     if !self.pdf_view().is_null() {
                         pdf_view::zoom_fit_width(self.pdf_view());
+                    } else if !self.image_view().is_null() {
+                        image_view::zoom_fit_toggle(self.image_view());
                     } else {
                         self.set_zoom(100);
                     }
