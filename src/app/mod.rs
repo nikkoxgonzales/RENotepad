@@ -94,6 +94,15 @@ const IDM_SET_DEFAULT: u16 = 64;
 const IDM_REVEAL_FILE: u16 = 65;
 const IDM_OPEN_IN_EXISTING: u16 = 66;
 const IDM_AUTOSAVE: u16 = 67;
+const IDM_BACKDROP_NONE: u16 = 68;
+const IDM_BACKDROP_MICA: u16 = 69;
+const IDM_BACKDROP_ACRYLIC: u16 = 70;
+const IDM_OPACITY_100: u16 = 71;
+const IDM_OPACITY_95: u16 = 72;
+const IDM_OPACITY_90: u16 = 73;
+const IDM_OPACITY_85: u16 = 74;
+const IDM_OPACITY_80: u16 = 75;
+const IDM_OPACITY_70: u16 = 76;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -461,6 +470,12 @@ pub fn create(cmd_show: i32, args: &text::Args) -> Option<()> {
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
+        if a.settings.backdrop != settings::Backdrop::None {
+            theme::apply_backdrop(hwnd, a.settings.backdrop);
+        }
+        if a.settings.opacity < settings::OPACITY_MAX {
+            theme::apply_opacity(hwnd, a.settings.opacity);
+        }
         if let Some((x, y, dx, dy)) = a.settings.window {
             let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
             wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
@@ -657,6 +672,21 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
 
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, "&Dark mode");
+        let backdrop_menu = CreatePopupMenu();
+        add(backdrop_menu, IDM_BACKDROP_NONE, "&None (Classic)");
+        add(backdrop_menu, IDM_BACKDROP_MICA, "&Mica (Windows 11)");
+        add(backdrop_menu, IDM_BACKDROP_ACRYLIC, "&Acrylic (Windows 11)");
+        let bw = wide("&Backdrop");
+        AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
+        let opacity_menu = CreatePopupMenu();
+        add(opacity_menu, IDM_OPACITY_100, "&100% (Off)");
+        add(opacity_menu, IDM_OPACITY_95, "9&5%");
+        add(opacity_menu, IDM_OPACITY_90, "&90%");
+        add(opacity_menu, IDM_OPACITY_85, "85%");
+        add(opacity_menu, IDM_OPACITY_80, "&80%");
+        add(opacity_menu, IDM_OPACITY_70, "&70%");
+        let ow = wide("&Opacity");
+        AppendMenuW(settings, MF_POPUP, opacity_menu as usize, ow.as_ptr());
         sep(settings);
         add(settings, IDM_CHECK_UPDATES, "Check for &updates");
         add(settings, IDM_AUTO_UPDATES, "Check for updates at &startup");
@@ -2293,6 +2323,9 @@ impl App {
             self.sync_update_menu_dot();
         }
         theme::apply_window(self.hwnd);
+        if self.settings.backdrop != settings::Backdrop::None {
+            theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+        }
         self.explorer.apply_theme();
         for (i, d) in self.docs.iter().enumerate() {
             theme::apply_control(d.edit, "DarkMode_Explorer");
@@ -2528,6 +2561,15 @@ impl App {
             ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
+            ck(IDM_BACKDROP_NONE, self.settings.backdrop == settings::Backdrop::None);
+            ck(IDM_BACKDROP_MICA, self.settings.backdrop == settings::Backdrop::Mica);
+            ck(IDM_BACKDROP_ACRYLIC, self.settings.backdrop == settings::Backdrop::Acrylic);
+            ck(IDM_OPACITY_100, self.settings.opacity == 100);
+            ck(IDM_OPACITY_95, self.settings.opacity == 95);
+            ck(IDM_OPACITY_90, self.settings.opacity == 90);
+            ck(IDM_OPACITY_85, self.settings.opacity == 85);
+            ck(IDM_OPACITY_80, self.settings.opacity == 80);
+            ck(IDM_OPACITY_70, self.settings.opacity == 70);
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
@@ -2697,6 +2739,33 @@ impl App {
                     self.update_status();
                 }
                 IDM_DARK => self.toggle_dark(),
+                IDM_BACKDROP_NONE => {
+                    self.settings.backdrop = settings::Backdrop::None;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_BACKDROP_MICA => {
+                    self.settings.backdrop = settings::Backdrop::Mica;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_BACKDROP_ACRYLIC => {
+                    self.settings.backdrop = settings::Backdrop::Acrylic;
+                    theme::apply_backdrop(self.hwnd, self.settings.backdrop);
+                    self.invalidate_chrome();
+                }
+                IDM_OPACITY_100 | IDM_OPACITY_95 | IDM_OPACITY_90 | IDM_OPACITY_85 | IDM_OPACITY_80 | IDM_OPACITY_70 => {
+                    let pct = match id {
+                        IDM_OPACITY_95 => 95,
+                        IDM_OPACITY_90 => 90,
+                        IDM_OPACITY_85 => 85,
+                        IDM_OPACITY_80 => 80,
+                        IDM_OPACITY_70 => 70,
+                        _ => 100,
+                    };
+                    self.settings.opacity = settings::clamp_opacity(pct);
+                    theme::apply_opacity(self.hwnd, self.settings.opacity);
+                }
                 IDM_ABOUT => dialogs::about(self.hwnd),
                 IDM_CHECK_UPDATES | status::MESSAGE_CLICKED => {
                     self.set_message("Checking for updates…");
