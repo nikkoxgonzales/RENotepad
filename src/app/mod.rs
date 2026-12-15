@@ -1433,7 +1433,7 @@ impl App {
                 lines.join("\n\n")
             }
         };
-        dialogs::message_box(self.hwnd, "Import pinned files from Notepad", &text, &[("OK", IDOK)]);
+        let tr = crate::i18n::tr(); dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
     }
 
     fn sync_update_menu_dot(&mut self) {
@@ -1461,7 +1461,7 @@ impl App {
     /// A finished update check. The startup check stays subtle: a dot on the
     /// settings gear (dismissed when clicked, until restart) and a dot on
     /// Settings › Check for updates. A manual check always answers.
-    fn update_result(&mut self, outcome: update::Outcome, manual: bool) {
+    fn update_result(&mut self, outcome: update::Outcome, manual: bool) { let tr = crate::i18n::tr();
         use update::Outcome::*;
         let current = update::current();
         if manual {
@@ -1477,8 +1477,8 @@ impl App {
             (Available { version, url }, true) => {
                 self.update_available = true;
                 self.sync_update_menu_dot();
-                let text = format!("{APP_NAME} {version} is available. You have {current}.\n\nThe download page has the installer and the portable version.");
-                if dialogs::message_box(self.hwnd, "Update available", &text, &[("&Download", IDOK), ("Later", IDCANCEL)]) == IDOK {
+                let text = format!("{APP_NAME} {version} {} {current}.\n\n{}", tr.msg_update_avail_1, tr.msg_update_avail_2);
+                if dialogs::message_box(self.hwnd, tr.dlg_update_avail_title, &text, &[(tr.dlg_download, IDOK), (tr.dlg_later, IDCANCEL)]) == IDOK {
                     open_url(self.hwnd, &url);
                 }
             }
@@ -1487,12 +1487,12 @@ impl App {
                 self.chrome.update_dot = false;
                 self.sync_update_menu_dot();
                 self.invalidate_chrome();
-                let text = format!("You're up to date. {APP_NAME} {current} is the latest version.");
-                dialogs::message_box(self.hwnd, "Check for updates", &text, &[("OK", IDOK)]);
+                let text = format!("{} {APP_NAME} {current}", tr.msg_update_up_to_date);
+                dialogs::message_box(self.hwnd, tr.dlg_check_updates_title, &text, &[(tr.dlg_ok, IDOK)]);
             }
             (Failed(e), true) => {
-                let text = format!("Couldn't check for updates.\n\n{e}");
-                dialogs::message_box(self.hwnd, "Check for updates", &text, &[("OK", IDOK)]);
+                let text = format!("{}\n\n{e}", tr.msg_update_failed);
+                dialogs::message_box(self.hwnd, tr.dlg_check_updates_title, &text, &[(tr.dlg_ok, IDOK)]);
             }
             _ => {}
         }
@@ -1631,20 +1631,20 @@ impl App {
     fn format_json(&mut self) {
         let t = &self.doc().shadow;
         match json::format(t, json::eol_of(t)) {
-            Ok(f) if f == *t => self.set_message("The JSON is already formatted."),
+            Ok(f) if f == *t => self.set_message(crate::i18n::tr().msg_json_already_formatted),
             Ok(f) => {
                 let ed = lines::Edit { start: 0, end: t.len(), with: f, sel: (0, 0) };
                 self.apply_edit(ed);
                 self.set_message("");
             }
-            Err(json::Error::TooBig) => self.set_message("The JSON is nested too deep to format."),
+            Err(json::Error::TooBig) => self.set_message(crate::i18n::tr().msg_json_too_deep),
             Err(json::Error::At(at)) => {
                 let (ln, col) = json::line_col(t, at);
                 unsafe {
                     SendMessageW(self.edit(), EM_SETSEL, at, at as isize);
                     SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
                 }
-                self.set_message(&format!("Not valid JSON at Ln {ln}, Col {col}."));
+                let tr = crate::i18n::tr(); self.set_message(&format!("{} {} {ln}, {} {col}.", tr.msg_json_invalid_prefix, tr.status_ln, tr.status_col));
                 self.update_status();
             }
         }
@@ -2540,13 +2540,13 @@ impl App {
                 }
                 IDM_ABOUT => dialogs::about(self.hwnd),
                 IDM_CHECK_UPDATES | status::MESSAGE_CLICKED => {
-                    self.set_message("Checking for updates…");
+                    self.set_message(crate::i18n::tr().msg_checking_updates);
                     update::check_async(self.hwnd, true);
                 }
                 IDM_AUTO_UPDATES => self.settings.check_updates = !self.settings.check_updates,
                 IDM_AUTO_FORMAT_JSON => self.settings.format_json = !self.settings.format_json,
                 IDM_IMPORT_PINS => {
-                    self.set_message("Importing Notepad's pinned files…");
+                    self.set_message(crate::i18n::tr().msg_importing_pins);
                     jumplist::run_async(self.hwnd, jumplist::IMPORT, vec!["/ImportNotepadPins".into()]);
                 }
                 IDM_PIN => {
