@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-15 — 0.15.3:
+  - **About dialog & README polish**:
+    - Updated the About dialog (src/dialogs.rs) to position RE:Notepad as an improved, native Win32 Notepad rebuilt in Rust and removed tool mentions.
+    - Updated README.md to highlight the improved Notepad positioning and native viewers, updated binary footprint figures to ~1.9 MB, and kept a single REA credit at the bottom under Credits.
+    - Refreshed docs/screenshots/about.png.
 - 2026-12-15 — 0.15.2:
   - **Viewer performance & backend optimizations**:
     - Flat-arena `SheetData` storage for CSV/TSV/ZIP/spreadsheets (2.02× faster 13.4 MB CSV open, -33.7% peak memory, 1.8× faster page stepping) and lazy per-sheet `.xlsx`/`.ods` loading on tab click.

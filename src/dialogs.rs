@@ -247,11 +247,11 @@ pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option
 
 // ---------------------------------------------------------------- about
 
-const STORY: &str = "Windows 10's Notepad, reverse-engineered and rebuilt in Rust.
+const STORY: &str = "An improved, native Win32 Notepad rebuilt in Rust — combining Windows 10 Notepad's reverse-engineered core behavior with a modern Windows 11 interface.
 
-The real notepad.exe from Windows 10 22H2 was taken apart with REA and Ghidra to learn exactly how it behaves: how it detects encodings, keeps line endings, stamps .LOG files, finds and replaces. Every one of those rules was then written again from scratch. No Microsoft code is inside.
+Classic encodings, mixed line endings, .LOG timestamps, and find/replace are implemented from scratch with no Microsoft code inside — expanded with tabs, dark mode by default, syntax highlighting, a folder pane, Quick Open, Markdown preview, and built-in viewers for PDF, CSV/TSV, spreadsheets, Word, RTF, images, SVG, and ZIP archives.
 
-It wears the Windows 11 look, with tabs and dark mode by default, and leaves out the rest: no Copilot, no Bing, no sign-in, no telemetry.
+Fast, offline, and focused: no Copilot, no Bing, no sign-in, and no telemetry.
 
 MIT licensed.";
 

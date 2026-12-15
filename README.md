@@ -4,8 +4,8 @@
 
 # RE:Notepad
 
-**A fast, native Win32 text editor for Windows 10 and 11 — Windows 10 Notepad's classic behavior rebuilt in Rust with Windows 11's interface.**
-Dark mode by default. Single executable under 1 MB. No Copilot, no Bing, no sign-in, no telemetry.
+**An improved, fast, native Win32 Notepad for Windows 10 and 11 — built in Rust on Windows 10 Notepad's reverse-engineered foundation, wearing Windows 11's interface and expanded with modern developer and document tools.**
+Dark mode by default. Single standalone executable (~1.9 MB). No Copilot, no Bing, no sign-in, no telemetry.
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
@@ -29,11 +29,12 @@ Dark mode by default. Single executable under 1 MB. No Copilot, no Bing, no sign
 | Windows 11 native chrome | | ✓ | ✓ |
 | Syntax highlighting | | | ✓ (config & code) |
 | Markdown support | | Formatting toolbar | Read-only preview |
+| Native viewers (PDF, CSV/Excel, DOCX, RTF, Image/SVG, ZIP) | | | ✓ |
 | Folder pane & Quick Open | | | ✓ (optional) |
 | Copilot, Bing search, sign-in, telemetry | | ✓ | None |
-| Footprint | Built-in | Store app | Single exe (< 1 MB) |
+| Footprint | Built-in | Store app | Single exe (~1.9 MB) |
 
-RE:Notepad combines the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 visual design and focused developer utilities.
+RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface, syntax highlighting, a folder pane and Quick Open, Markdown preview, and built-in native viewers for everyday documents, tables, images, and archives.
 
 ## Features
 
@@ -144,13 +145,13 @@ An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focu
 
 RE:Notepad is a clean-room Rust implementation built directly on Win32 and GDI (`windows-sys`) with no Electron, WebView, or XAML runtime overhead.
 
-Core behavior is specified in [docs/WIN10-NOTEPAD-SPEC.md](docs/WIN10-NOTEPAD-SPEC.md), derived from analyzing Windows 10 22H2 `notepad.exe` (10.0.19041.5856) with [Ghidra](https://ghidra-sre.org/) and [REA](https://github.com/morluto/rea). No Microsoft source or binary code is included.
+Core Notepad behavior is specified in [docs/WIN10-NOTEPAD-SPEC.md](docs/WIN10-NOTEPAD-SPEC.md), reverse-engineered from Windows 10 22H2 `notepad.exe` (10.0.19041.5856) and re-implemented cleanly from scratch alongside modern editing and viewing capabilities. No Microsoft source or binary code is included.
 
 Key compatibility details:
 - **Encoding detection:** Checks BOMs first, applies `IsTextUnicode` with the classic <100-byte guard (preventing the "Bush hid the facts" false positive), validates strict UTF-8, and falls back to ANSI.
 - **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings—even when mixed—matching post-2018 Windows 10 Notepad.
 - **Classic Notepad mechanics:** Reproduces `.LOG` timestamps, Find/Replace/Go To edge cases, word wrap, zoom scaling, and printing behavior.
-- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable under 1 MB.
+- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~1.9 MB) with zero external DLLs.
 
 *(The "RE" in RE:Notepad stands for Reverse Engineered; the binary and window class use `RENotepad` because colons are disallowed in Windows filenames.)*
 
@@ -289,7 +290,8 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 - `installer/RENotepad.iss`: Inno Setup installer definition.
 - `scripts/package.ps1`, `scripts/gen-manifests.ps1`: x64/ARM64 release packaging and Scoop/Winget manifest generation.
 - `docs/WIN10-NOTEPAD-SPEC.md`: behavioral specification.
-- `re/`: REA reverse-engineering scripts.
+- `src/pdf_view.rs`, `src/table_view.rs`, `src/image_view.rs`, `src/docx_view.rs`, `src/gate.rs`: native PDF, CSV/TSV/spreadsheet/ZIP table, image/SVG, DOCX viewers, and binary/large-file gate.
+- `re/`: reverse-engineering analysis scripts.
 - `tests/ui/`, `tests/perf/`: automated UI and performance suites.
 
 ![About RE:Notepad](docs/screenshots/about.png)
@@ -305,7 +307,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Credits
 
-- [REA](https://github.com/morluto/rea) and [Ghidra](https://ghidra-sre.org/) for reverse-engineering analysis.
+- Core Windows 10 Notepad behavior was reverse-engineered using [REA](https://github.com/morluto/rea).
 - [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) for Markdown parsing.
 - [Inno Setup](https://jrsoftware.org/isinfo.php) for the Windows installer.
 - Microsoft, for classic Windows Notepad. RE:Notepad is an independent project, not affiliated with or endorsed by Microsoft. Windows and Notepad are trademarks of Microsoft Corporation.
