@@ -333,4 +333,48 @@ mod tests {
         assert!(a.pin && a.file.as_deref() == Some(r"C:\my notes.txt"));
         assert!(!parse_args("np.exe /PinToJumpListX.txt").pin);
     }
+
+    #[test]
+    fn timestamp_has_no_embedded_nuls() {
+        let ts = timestamp(false);
+        assert!(!ts.is_empty());
+        assert!(!ts.contains(&0));
+    }
+
+    #[test]
+    fn find_handles_empty_inputs_and_straddling_wrap() {
+        assert_eq!(find(&w(""), &w("a"), (0, 0), true, false, false), None);
+        assert_eq!(find(&w("abc"), &w(""), (0, 0), true, false, false), None);
+        // Match "oba" straddles sel_end = 3 in "foobar" (indices 2..5)
+        let h = find(&w("foobar"), &w("oba"), (3, 3), true, true, true).unwrap();
+        assert_eq!((h.start, h.len, h.wrapped), (2, 3, true));
+    }
+
+    #[test]
+    fn selection_matches_checks_case_length_and_empty() {
+        assert!(selection_matches(&w("Hello"), &w("Hello"), true));
+        assert!(!selection_matches(&w("Hello"), &w("hello"), true));
+        assert!(selection_matches(&w("Hello"), &w("hello"), false));
+        assert!(!selection_matches(&w("Hell"), &w("Hello"), false));
+        assert!(!selection_matches(&w("Hello"), &w(""), false));
+        assert!(!selection_matches(&w("Hello"), &w("World"), false));
+    }
+
+    #[test]
+    fn parse_args_switch_boundaries_and_unclosed_or_mixed_quotes() {
+        let w_sw = parse_args(r#"np.exe /W "f.txt""#);
+        assert!(w_sw.force_unicode && w_sw.file.as_deref() == Some("f.txt"));
+        // Paths starting with /w or /p must not be parsed as switches.
+        let w_path = parse_args("np.exe /work/file.txt");
+        assert!(!w_path.force_unicode && w_path.file.as_deref() == Some("/work/file.txt"));
+        let p_path = parse_args("np.exe /projects/a.txt");
+        assert!(!p_path.print && p_path.file.as_deref() == Some("/projects/a.txt"));
+        // Unclosed quote and mixed quoted + unquoted arguments.
+        let unclosed = parse_args(r#"np.exe "unclosed.txt"#);
+        assert_eq!(unclosed.files, vec!["unclosed.txt"]);
+        let empty_unclosed = parse_args(r#"np.exe ""#);
+        assert!(empty_unclosed.files.is_empty());
+        let mixed = parse_args(r#"np.exe "a.txt" b.txt"#);
+        assert_eq!(mixed.files, vec!["a.txt", "b.txt"]);
+    }
 }
