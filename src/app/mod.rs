@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, split, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -108,6 +108,7 @@ const IDM_LANG_EN: u16 = 78;
 const IDM_LANG_ZH_CN: u16 = 79;
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
+const IDM_SMOOTH_SCROLL: u16 = 82;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -130,6 +131,7 @@ const TAIL_TIMER: usize = 8;
 const AUTOSAVE_TIMER: usize = 9;
 const LIVE_PREVIEW_TIMER: usize = 10;
 const STARTUP_DEFER_TIMER: usize = 11;
+const SMOOTH_SCROLL_TIMER: usize = 12;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -391,6 +393,7 @@ pub struct App {
     pending_startup_follow: bool,
     pending_startup_root: Option<std::path::PathBuf>,
     pending_shell_recent: Vec<String>,
+    smooth_scroll: smooth_scroll::SmoothScroller,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -478,6 +481,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_follow: false,
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
+            smooth_scroll: smooth_scroll::SmoothScroller::default(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -723,6 +727,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_AUTO_FORMAT_JSON, tr.settings_format_json);
         add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
         add(settings, IDM_AUTOSAVE, "&Autosave and restore session");
+        add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
@@ -2093,7 +2098,100 @@ impl App {
         self.schedule_autosave();
     }
 
+    fn cancel_smooth_scroll(&mut self) {
+        if self.smooth_scroll.is_active() {
+            unsafe { KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER) };
+            self.smooth_scroll.cancel();
+        }
+    }
+
+    fn start_smooth_wheel(&mut self, hwnd: HWND, wheel_delta: i16, is_pixel_mode: bool) -> bool {
+        const EM_GETSCROLLPOS: u32 = WM_USER + 221;
+        unsafe {
+            let mut lines_per_notch: u32 = 3;
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                &mut lines_per_notch as *mut u32 as *mut _,
+                0,
+            );
+            if lines_per_notch == u32::MAX {
+                return false;
+            }
+            if lines_per_notch == 0 {
+                return true;
+            }
+            let (min_pos, max_pos, current) = if is_pixel_mode {
+                let mut si: SCROLLINFO = std::mem::zeroed();
+                si.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
+                si.fMask = SIF_RANGE | SIF_PAGE;
+                if GetScrollInfo(hwnd, SB_VERT, &mut si) == 0 {
+                    return false;
+                }
+                let max_p = (si.nMax - (si.nPage as i32) + 1).max(si.nMin) as f64;
+                let mut pt = POINT { x: 0, y: 0 };
+                SendMessageW(hwnd, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
+                (si.nMin as f64, max_p, pt.y as f64)
+            } else {
+                let total_lines = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+                let mut si: SCROLLINFO = std::mem::zeroed();
+                si.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
+                si.fMask = SIF_PAGE;
+                let page = if GetScrollInfo(hwnd, SB_VERT, &mut si) != 0 && si.nPage > 0 {
+                    si.nPage as i32
+                } else {
+                    1
+                };
+                let max_p = (total_lines - page).max(0) as f64;
+                let cur = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as f64;
+                (0.0, max_p, cur)
+            };
+            if max_pos <= min_pos {
+                return true;
+            }
+            let pixels_per_line = (20.0 * (self.dpi as f64) / 96.0).max(16.0);
+            let delta = smooth_scroll::wheel_delta_to_steps(wheel_delta, lines_per_notch, pixels_per_line, is_pixel_mode);
+            if self.smooth_scroll.start_or_accumulate(hwnd, is_pixel_mode, current, delta, min_pos, max_pos) {
+                SetTimer(self.hwnd, SMOOTH_SCROLL_TIMER, smooth_scroll::SMOOTH_SCROLL_INTERVAL_MS, None);
+            }
+            true
+        }
+    }
+
+    fn tick_smooth_scroll(&mut self) {
+        const EM_GETSCROLLPOS: u32 = WM_USER + 221;
+        const EM_SETSCROLLPOS: u32 = WM_USER + 222;
+        let Some((hwnd, is_pixel_mode, new_pos, still_active)) = self.smooth_scroll.step_now() else {
+            unsafe { KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER) };
+            return;
+        };
+        unsafe {
+            if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
+                self.cancel_smooth_scroll();
+                return;
+            }
+            if is_pixel_mode {
+                let mut pt = POINT { x: 0, y: 0 };
+                SendMessageW(hwnd, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
+                pt.y = new_pos.round().max(0.0) as i32;
+                SendMessageW(hwnd, EM_SETSCROLLPOS, 0, &pt as *const POINT as isize);
+            } else {
+                let cur = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+                let want = new_pos.round().max(0.0) as i32;
+                let diff = want - cur;
+                if diff != 0 {
+                    SendMessageW(hwnd, EM_LINESCROLL, 0, diff as isize);
+                    self.sync_gutter();
+                }
+            }
+            if !still_active {
+                KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER);
+            }
+        }
+    }
+
     fn switch_to(&mut self, i: usize) {
+        self.cancel_smooth_scroll();
         self.span_cache.invalidate();
         if i >= self.docs.len() {
             return;
@@ -2913,6 +3011,7 @@ impl App {
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
+            ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -3148,6 +3247,12 @@ impl App {
                         if let Some(dir) = session::default_session_dir() {
                             session::clear_session(&dir);
                         }
+                    }
+                }
+                IDM_SMOOTH_SCROLL => {
+                    self.settings.smooth_scroll = !self.settings.smooth_scroll;
+                    if !self.settings.smooth_scroll {
+                        self.cancel_smooth_scroll();
                     }
                 }
                 IDM_IMPORT_PINS => {
@@ -3792,6 +3897,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_TIMER if wparam == SMOOTH_SCROLL_TIMER => {
+            a.tick_smooth_scroll();
+            0
+        }
         WM_TIMER if wparam == PREVIEW_TIMER => {
             KillTimer(hwnd, PREVIEW_TIMER);
             let p = a.preview();
@@ -4044,6 +4153,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            a.cancel_smooth_scroll();
             if !a.update_dot_bmp.is_null() {
                 DeleteObject(a.update_dot_bmp);
                 a.update_dot_bmp = std::ptr::null_mut();
@@ -4413,6 +4523,19 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 _ => {}
             }
         }
+        if msg == WM_MOUSEWHEEL && (wparam & 0x0008) == 0 && a.settings.smooth_scroll {
+            let is_preview = !a.preview().is_null() && hwnd == a.preview();
+            let is_editor = hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit);
+            if is_preview || is_editor {
+                let wheel_delta = ((wparam >> 16) as u16) as i16;
+                if a.start_smooth_wheel(hwnd, wheel_delta, is_preview) {
+                    return 0;
+                }
+            }
+        }
+        if (msg == WM_VSCROLL || msg == WM_KEYDOWN) && a.smooth_scroll.is_active() {
+            a.cancel_smooth_scroll();
+        }
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
     if msg == WM_PAINT {
@@ -4435,6 +4558,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     }
     if msg == WM_VSCROLL {
         if let Some(a) = try_app() {
+            a.cancel_smooth_scroll();
             a.sync_gutter();
         }
     }

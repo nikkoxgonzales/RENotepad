@@ -37,6 +37,7 @@ mod print;
 mod quick_open;
 mod session;
 mod settings;
+mod smooth_scroll;
 mod split;
 mod status;
 mod syntax;
