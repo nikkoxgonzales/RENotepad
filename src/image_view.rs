@@ -219,23 +219,84 @@ fn strip_css_comments(css: &str) -> String {
     out
 }
 
+/// Finds the closing `>` of an XML tag starting at index 0, ignoring `>` inside quotes.
+fn find_tag_end(tag_start: &str) -> Option<usize> {
+    let bytes = tag_start.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match (quote, b) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Escapes the quote character used by an enclosing XML attribute so inlined CSS
+/// declarations (e.g. `font-family: "Arial"`) never break XML attribute quoting.
+fn sanitize_style_for_quote(css: &str, quote: u8) -> String {
+    if quote == b'"' {
+        css.replace('"', "'")
+    } else {
+        css.replace('\'', "\"")
+    }
+}
+
 /// Finds an XML attribute value by exact name (must be preceded by whitespace) inside a single open tag.
 fn find_tag_attr_span(tag: &str, name: &str) -> Option<(usize, usize)> {
     let bytes = tag.as_bytes();
     let name_b = name.as_bytes();
-    let mut i = 0;
-    while i + name_b.len() + 2 <= bytes.len() {
-        let prev_ws = i > 0 && bytes[i - 1].is_ascii_whitespace();
-        if prev_ws && &bytes[i..i + name_b.len()] == name_b && bytes[i + name_b.len()] == b'=' {
-            let q = bytes[i + name_b.len() + 1];
-            if q == b'"' || q == b'\'' {
-                let val_start = i + name_b.len() + 2;
-                if let Some(rel_end) = tag[val_start..].find(q as char) {
-                    return Some((val_start, val_start + rel_end));
+    let mut i = 1; // skip leading '<'
+    // Skip tag name.
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let attr_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let attr_name = &bytes[attr_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                let val_start = i + 1;
+                let Some(rel_end) = tag[val_start..].find(q as char) else {
+                    break;
+                };
+                let val_end = val_start + rel_end;
+                if attr_name == name_b {
+                    return Some((val_start, val_end));
                 }
+                i = val_end + 1;
+                continue;
+            }
+            // Unquoted attribute value: skip until whitespace or tag end.
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
             }
         }
-        i += 1;
     }
     None
 }
@@ -284,7 +345,7 @@ pub fn inline_svg_styles(svg: &str) -> String {
             rest = &after_lt[end..];
             continue;
         }
-        let Some(gt) = after_lt.find('>') else {
+        let Some(gt) = find_tag_end(after_lt) else {
             out.push_str(after_lt);
             return out;
         };
@@ -305,11 +366,13 @@ pub fn inline_svg_styles(svg: &str) -> String {
             if !merged.is_empty() {
                 if let Some((ss, se)) = find_tag_attr_span(tag, "style") {
                     // Merge into existing style attribute (class rules first so inline style wins).
+                    let quote = tag.as_bytes()[ss - 1];
+                    let safe_merged = sanitize_style_for_quote(&merged, quote);
                     out.push_str(&tag[..ss]);
-                    out.push_str(&merged);
+                    out.push_str(&safe_merged);
                     let existing = tag[ss..se].trim();
                     if !existing.is_empty() {
-                        if !merged.ends_with(';') {
+                        if !safe_merged.ends_with(';') {
                             out.push(';');
                         }
                         out.push_str(existing);
@@ -317,10 +380,11 @@ pub fn inline_svg_styles(svg: &str) -> String {
                     out.push_str(&tag[se..]);
                 } else {
                     // Insert right after the closing quote of class="...".
+                    let safe_merged = sanitize_style_for_quote(&merged, b'"');
                     let insert_at = ce + 1;
                     out.push_str(&tag[..insert_at]);
                     out.push_str(" style=\"");
-                    out.push_str(&merged);
+                    out.push_str(&safe_merged);
                     out.push('"');
                     out.push_str(&tag[insert_at..]);
                 }
@@ -342,7 +406,7 @@ fn parse_svg_size(svg: &str) -> (f32, f32) {
         while let Some(pos) = scan.find("<svg") {
             let after = &scan[pos + 4..];
             if after.starts_with(|c: char| c.is_ascii_whitespace() || c == '>') {
-                let end = scan[pos..].find('>')?;
+                let end = find_tag_end(&scan[pos..])?;
                 return Some(&scan[pos..=pos + end]);
             }
             scan = after;
@@ -358,7 +422,7 @@ fn parse_svg_size(svg: &str) -> (f32, f32) {
             return None;
         }
         let num: String = val.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        num.parse::<f32>().ok().filter(|v| *v > 0.0)
+        num.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
     };
     if let (Some(w), Some(h)) = (parse_attr("width"), parse_attr("height")) {
         return (w, h);
@@ -369,7 +433,12 @@ fn parse_svg_size(svg: &str) -> (f32, f32) {
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter_map(|s| s.parse::<f32>().ok())
             .collect();
-        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+        if nums.len() == 4
+            && nums[2].is_finite()
+            && nums[3].is_finite()
+            && nums[2] > 0.0
+            && nums[3] > 0.0
+        {
             return (nums[2], nums[3]);
         }
     }
@@ -1216,5 +1285,33 @@ mod tests {
     fn parse_svg_size_uses_root_svg_tag_not_child_or_stroke_width() {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" stroke-width="2"><rect width="10" height="20"/></svg>"#;
         assert_eq!(parse_svg_size(svg), (800.0, 600.0));
+    }
+
+    #[test]
+    fn parse_svg_size_rejects_non_finite_dimensions_and_viewbox() {
+        let huge = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9999999999999999999999999999999999999999" height="9999999999999999999999999999999999999999"><rect width="10" height="10"/></svg>"#;
+        assert_eq!(parse_svg_size(huge), (512.0, 512.0));
+
+        let inf_vb = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 inf inf"><rect width="10" height="10"/></svg>"#;
+        assert_eq!(parse_svg_size(std::str::from_utf8(inf_vb).unwrap()), (512.0, 512.0));
+        let dec = decode_svg(inf_vb).expect("decode_svg must fall back to valid dimensions");
+        assert!(dec.width > 0 && dec.height > 0);
+    }
+
+    #[test]
+    fn inline_svg_styles_respects_attribute_quotes_and_escapes_css_quotes() {
+        // Must not match class='a' inside another attribute's quoted value.
+        let quoted_attr = r#"<svg><style>.a { fill: red; }</style><rect data-x=" class='a' "/></svg>"#;
+        assert_eq!(inline_svg_styles(quoted_attr), quoted_attr);
+
+        // Must not split open tag at '>' inside a quoted attribute.
+        let gt_in_attr = r#"<svg><style>.a { fill: red; }</style><rect data-x=">" class="a"/></svg>"#;
+        let out_gt = inline_svg_styles(gt_in_attr);
+        assert!(out_gt.contains(r#"class="a" style="fill: red;""#), "{out_gt}");
+
+        // Must not emit unescaped double quotes inside style="...".
+        let css_quotes = r#"<svg><style>.a { font-family: "Arial"; fill: red; }</style><rect class="a"/></svg>"#;
+        let out_q = inline_svg_styles(css_quotes);
+        assert!(out_q.contains(r#"style="font-family: 'Arial'; fill: red;""#), "{out_q}");
     }
 }
