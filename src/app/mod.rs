@@ -118,8 +118,11 @@ const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
 const IDM_VIM_MODE: u16 = 91;
+const IDM_OPACITY_DIALOG: u16 = 92;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
+/// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
+const IDM_RECENT_PIN: u16 = 300;
 
 const EDIT_ID: usize = 15;
 const PREVIEW_ID: usize = 14;
@@ -406,6 +409,10 @@ pub struct App {
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
     vim: vim::VimState,
+    /// Paths confirmed pinned to the taskbar Jump List during this session (lowercased).
+    pinned_paths: std::collections::HashSet<String>,
+    /// Path currently being pinned asynchronously via /PinToJumpList.
+    pending_pin_path: Option<String>,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -496,6 +503,8 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
             vim: vim::VimState::default(),
+            pinned_paths: std::collections::HashSet::new(),
+            pending_pin_path: None,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -732,15 +741,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(backdrop_menu, IDM_BACKDROP_ACRYLIC, tr.settings_backdrop_acrylic);
         let bw = wide(tr.settings_backdrop);
         AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
-        let opacity_menu = CreatePopupMenu();
-        add(opacity_menu, IDM_OPACITY_100, tr.settings_opacity_off);
-        add(opacity_menu, IDM_OPACITY_95, "9&5%");
-        add(opacity_menu, IDM_OPACITY_90, "&90%");
-        add(opacity_menu, IDM_OPACITY_85, "85%");
-        add(opacity_menu, IDM_OPACITY_80, "&80%");
-        add(opacity_menu, IDM_OPACITY_70, "&70%");
-        let ow = wide(tr.settings_opacity);
-        AppendMenuW(settings, MF_POPUP, opacity_menu as usize, ow.as_ptr());
+        add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
         add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
         add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
@@ -1447,6 +1448,133 @@ impl App {
         unsafe { SetFocus(self.view()) };
     }
 
+    /// Close a specific split pane (e.g. from its right-click context menu)
+    /// without closing the underlying tab or losing unsaved changes.
+    fn close_specific_split_pane(&mut self, pane: usize) {
+        if self.view_split.is_markdown_live() || self.view_split.is_same_doc() {
+            self.turn_off_split();
+            return;
+        }
+        if let Some(keep_tab) = self.view_split.close_pane(pane) {
+            if keep_tab < self.docs.len() {
+                self.cur = keep_tab;
+            }
+        }
+        self.apply_split_visibility();
+        self.invalidate_chrome();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    /// Return the split pane index that owns `hwnd` when split view is active.
+    fn pane_for_hwnd(&self, hwnd: HWND) -> Option<usize> {
+        if !self.view_split.is_open() || hwnd.is_null() {
+            return None;
+        }
+        if self.view_split.is_markdown_live() {
+            if hwnd == self.edit() {
+                return Some(0);
+            }
+            if hwnd == self.preview() {
+                return Some(1);
+            }
+            return None;
+        }
+        if self.view_split.is_same_doc() {
+            if hwnd == self.edit() {
+                return Some(0);
+            }
+            if hwnd == self.split_clone_edit {
+                return Some(1);
+            }
+            return None;
+        }
+        for (pane_idx, &tab_idx) in self.view_split.panes().iter().enumerate() {
+            if let Some(doc) = self.docs.get(tab_idx) {
+                if doc.edit == hwnd || doc.preview == hwnd {
+                    return Some(pane_idx);
+                }
+            }
+        }
+        None
+    }
+
+    /// Show the editor/preview context menu in split view with standard edit
+    /// actions plus "Close this pane".
+    unsafe fn show_split_pane_context_menu(&mut self, target: HWND, pane: usize, lparam: LPARAM) {
+        use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+        const CF_UNICODETEXT_: u32 = 13;
+        const CMD_UNDO: u32 = 1;
+        const CMD_CUT: u32 = 2;
+        const CMD_COPY: u32 = 3;
+        const CMD_PASTE: u32 = 4;
+        const CMD_DELETE: u32 = 5;
+        const CMD_SELECT_ALL: u32 = 6;
+        const CMD_CLOSE_PANE: u32 = 1000;
+
+        let tr = crate::i18n::tr();
+        fn strip_tab(s: &str) -> &str {
+            s.split('\t').next().unwrap_or(s)
+        }
+        let style = GetWindowLongW(target, GWL_STYLE) as u32;
+        let readonly = (style & ES_READONLY as u32) != 0 || target == self.preview();
+        let can_undo = !readonly && SendMessageW(target, EM_CANUNDO, 0, 0) != 0;
+        let (mut sel_s, mut sel_e) = (0u32, 0u32);
+        SendMessageW(target, EM_GETSEL, &mut sel_s as *mut u32 as usize, &mut sel_e as *mut u32 as isize);
+        let has_sel = sel_e > sel_s;
+        let can_paste = !readonly && IsClipboardFormatAvailable(CF_UNICODETEXT_) != 0;
+        let has_text = GetWindowTextLengthW(target) > 0;
+
+        let menu = CreatePopupMenu();
+        let add_item = |id: u32, label: &str, enabled: bool| {
+            let w = wide(label);
+            let flags = MF_STRING | if enabled { 0 } else { MF_GRAYED };
+            AppendMenuW(menu, flags, id as usize, w.as_ptr());
+        };
+        add_item(CMD_UNDO, strip_tab(tr.edit_undo), can_undo);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_CUT, strip_tab(tr.edit_cut), !readonly && has_sel);
+        add_item(CMD_COPY, strip_tab(tr.edit_copy), has_sel);
+        add_item(CMD_PASTE, strip_tab(tr.edit_paste), can_paste);
+        add_item(CMD_DELETE, strip_tab(tr.edit_delete), !readonly && has_sel);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_SELECT_ALL, strip_tab(tr.edit_select_all), has_text);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_CLOSE_PANE, tr.ctx_close_this_pane, true);
+
+        let (x, y) = if lparam == -1 {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(target, &mut r);
+            ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        } else {
+            ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32)
+        };
+
+        let chosen = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, x, y, self.hwnd, std::ptr::null()) as u32;
+        DestroyMenu(menu);
+        match chosen {
+            CMD_UNDO => {
+                SendMessageW(target, EM_UNDO, 0, 0);
+            }
+            CMD_CUT => {
+                SendMessageW(target, WM_CUT, 0, 0);
+            }
+            CMD_COPY => {
+                SendMessageW(target, WM_COPY, 0, 0);
+            }
+            CMD_PASTE => {
+                SendMessageW(target, WM_PASTE, 0, 0);
+            }
+            CMD_DELETE => {
+                SendMessageW(target, WM_CLEAR, 0, 0);
+            }
+            CMD_SELECT_ALL => {
+                SendMessageW(target, EM_SETSEL, 0, -1);
+            }
+            CMD_CLOSE_PANE => self.close_specific_split_pane(pane),
+            _ => {}
+        }
+    }
+
     pub(super) fn open_path_in_split_pane(&mut self, path: &str, slot: Option<usize>) {
         let prev_cur = self.cur;
         let prev_layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
@@ -1819,6 +1947,11 @@ impl App {
         };
         self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.split_active = self.view_split.is_open();
+        self.chrome.pin = self
+            .docs
+            .get(self.cur)
+            .and_then(|d| d.path.as_ref())
+            .map(|p| self.pinned_paths.contains(&p.to_ascii_lowercase()));
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         self.chrome.pane = Some(self.pane_on());
@@ -1832,7 +1965,15 @@ impl App {
 
     fn set_hover(&mut self, h: Hit) {
         if self.chrome.hover != h {
+            let prev = self.chrome.hover;
             self.chrome.hover = h;
+            if h == Hit::Pin {
+                let tr = crate::i18n::tr();
+                let pinned = self.chrome.pin == Some(true);
+                self.set_message(if pinned { tr.tip_pinned_jumplist } else { tr.tip_pin_jumplist });
+            } else if prev == Hit::Pin {
+                self.set_message("");
+            }
             self.invalidate_chrome();
         }
     }
@@ -2028,11 +2169,19 @@ impl App {
             return; // silent: File › Recent files reads the registry when it opens
         }
         if what == jumplist::PIN {
+            let tr = crate::i18n::tr();
+            let pin_target = self.pending_pin_path.take();
+            if result.as_ref().is_some_and(|t| t.pinned > 0 || t.already > 0) {
+                if let Some(p) = pin_target.or_else(|| self.doc().path.clone()) {
+                    self.pinned_paths.insert(p.to_ascii_lowercase());
+                    self.invalidate_chrome();
+                }
+            }
             self.set_message(match result {
-                None => "Couldn't pin it to the jump list",
-                Some(t) if t.missing > 0 => "Save the file first, then pin it",
-                Some(t) if t.already > 0 => "Already pinned to the jump list",
-                Some(_) => "Pinned to the taskbar jump list",
+                None => tr.msg_pin_failed,
+                Some(t) if t.missing > 0 => tr.msg_pin_save_first,
+                Some(t) if t.already > 0 => tr.msg_pin_already,
+                Some(_) => tr.msg_pin_done,
             });
             return;
         }
@@ -2791,6 +2940,12 @@ impl App {
             settings::set_recent_imported();
             jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
         }
+        // Seed existing recent files into the Windows taskbar Jump List Recent
+        // category on the background worker so historical files appear immediately.
+        let existing_recent = settings::recent();
+        if !existing_recent.is_empty() {
+            seed_shell_recent(existing_recent);
+        }
     }
 
     fn cycle_tab(&mut self, forward: bool) {
@@ -3332,14 +3487,16 @@ impl App {
     /// Fill File › Recent files from the registry; another window may have changed it.
     fn fill_recent_menu(&self) {
         unsafe {
+            let tr = crate::i18n::tr();
             let m = self.recent_menu;
             while DeleteMenu(m, 0, MF_BYPOSITION) != 0 {}
             let list = settings::recent();
             if list.is_empty() {
-                let w = wide("No recent files");
+                let w = wide(tr.file_no_recent);
                 AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 return;
             }
+            let pin_sub = CreatePopupMenu();
             for (i, path) in list.iter().enumerate() {
                 // "&1" .. "&9", then "1&0"; a long path keeps its drive and file name.
                 let mut short = [0u16; 64];
@@ -3353,11 +3510,20 @@ impl App {
                 let key = if n < 10 { format!("&{n}") } else { format!("{}&{}", n / 10, n % 10) };
                 let w = wide(&format!("{key}  {}", shown.replace('&', "&&")));
                 AppendMenuW(m, MF_STRING, (IDM_RECENT as usize) + i, w.as_ptr());
+                AppendMenuW(pin_sub, MF_STRING, (IDM_RECENT_PIN as usize) + i, w.as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            let w = wide("&Clear recent files");
+            let pw = wide(tr.file_pin_recent_submenu);
+            AppendMenuW(m, MF_POPUP, pin_sub as usize, pw.as_ptr());
+            let w = wide(tr.file_clear_recent);
             AppendMenuW(m, MF_STRING, IDM_CLEAR_RECENT as usize, w.as_ptr());
         }
+    }
+
+    fn pin_recent(&mut self, i: usize) {
+        let Some(path) = settings::recent().get(i).cloned() else { return };
+        self.pending_pin_path = Some(path.clone());
+        jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
     }
 
     fn open_recent(&mut self, i: usize) {
@@ -3656,6 +3822,16 @@ impl App {
                     self.settings.opacity = settings::clamp_opacity(pct);
                     theme::apply_opacity(self.hwnd, self.settings.opacity);
                 }
+                IDM_OPACITY_DIALOG => {
+                    let prev = self.settings.opacity;
+                    let hwnd = self.hwnd;
+                    if let Some(pct) = dialogs::opacity_slider(hwnd, prev, &|v| theme::apply_opacity(hwnd, v)) {
+                        self.settings.opacity = settings::clamp_opacity(pct);
+                        theme::apply_opacity(hwnd, self.settings.opacity);
+                    } else {
+                        theme::apply_opacity(hwnd, prev);
+                    }
+                }
                 IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
                     let pref = match id {
                         IDM_LANG_EN => i18n::LangPref::En,
@@ -3717,6 +3893,7 @@ impl App {
                 }
                 IDM_PIN => {
                     if let Some(path) = self.doc().path.clone() {
+                        self.pending_pin_path = Some(path.clone());
                         jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
                     }
                 }
@@ -3761,6 +3938,9 @@ impl App {
                 IDM_FOLDER_PANE_KEY => self.folder_pane_key(),
                 IDM_REVEAL_FILE => self.reveal_active_file(),
                 _ if (IDM_RECENT..IDM_RECENT + settings::RECENT_MAX as u16).contains(&id) => self.open_recent((id - IDM_RECENT) as usize),
+                _ if (IDM_RECENT_PIN..IDM_RECENT_PIN + settings::RECENT_MAX as u16).contains(&id) => {
+                    self.pin_recent((id - IDM_RECENT_PIN) as usize)
+                }
                 _ => {}
             }
         }
@@ -3829,6 +4009,15 @@ fn add_to_shell_recent(path: &str) {
     if tx.send(path.to_string()).is_err() {
         SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
     }
+}
+
+fn seed_shell_recent(paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        jumplist::seed_recent(&paths);
+    });
 }
 
 /// Before the process ends: let the worker finish its shell calls, so a file
@@ -4132,7 +4321,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -4203,7 +4392,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             match a.hit(x, y) {
                 Hit::Tab(i) => a.switch_to(i),
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -4286,6 +4475,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
+                    Hit::Pin => a.command(IDM_PIN),
                         Hit::DefaultApp => a.command(IDM_SET_DEFAULT),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
@@ -5038,6 +5228,12 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     const EM_CANUNDO_: u32 = 0x00C6;
     const EM_UNDO_: u32 = 0x00C7;
     if let Some(a) = try_app() {
+        if msg == WM_CONTEXTMENU {
+            if let Some(pane) = a.pane_for_hwnd(hwnd) {
+                a.show_split_pane_context_menu(hwnd, pane, lparam);
+                return 0;
+            }
+        }
         if hwnd == a.edit() && a.preview().is_null() {
             if a.settings.vim_mode && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {

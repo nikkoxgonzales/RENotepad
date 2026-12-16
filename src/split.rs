@@ -346,6 +346,13 @@ impl SplitState {
 
     /// Remove the active split pane; turns split off if fewer than 2 panes remain.
     pub fn close_active_pane(&mut self) -> Option<usize> {
+        let active = self.active_pane();
+        self.close_pane(active)
+    }
+
+    /// Remove a specific split pane by index; turns split off if fewer than 2 panes remain.
+    /// Never closes the underlying tab; returns the tab index that should remain active.
+    pub fn close_pane(&mut self, pane: usize) -> Option<usize> {
         match &mut self.mode {
             SplitMode::Off => None,
             SplitMode::MarkdownLive | SplitMode::SameDoc => {
@@ -353,13 +360,18 @@ impl SplitState {
                 None
             }
             SplitMode::Multi { panes, active_pane, .. } => {
+                if pane >= panes.len() {
+                    return None;
+                }
                 if panes.len() <= 2 {
-                    let keep = if *active_pane == 0 { panes[1] } else { panes[0] };
+                    let keep = if pane == 0 { panes[1] } else { panes[0] };
                     self.mode = SplitMode::Off;
                     Some(keep)
                 } else {
-                    panes.remove(*active_pane);
-                    if *active_pane >= panes.len() {
+                    panes.remove(pane);
+                    if pane < *active_pane {
+                        *active_pane -= 1;
+                    } else if *active_pane >= panes.len() {
                         *active_pane = panes.len() - 1;
                     }
                     Some(panes[*active_pane])
@@ -736,5 +748,30 @@ mod tests {
         assert_eq!(SplitState::clamp_ratio(-1.0), MIN_RATIO);
         assert_eq!(SplitState::clamp_ratio(2.5), MAX_RATIO);
         assert_eq!(SplitState::clamp_ratio(f32::NAN), DEFAULT_RATIO);
+    }
+
+    #[test]
+    fn close_specific_pane_preserves_other_panes_and_exits_at_two() {
+        let mut s = SplitState::default();
+        // 3 panes: [0, 1, 2], active = 2. Close pane 0 -> [1, 2], active shifts to 1 (tab 2).
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 1, 2], 2);
+        assert_eq!(s.close_pane(0), Some(2));
+        assert_eq!(s.panes(), &[1, 2]);
+        assert_eq!(s.active_pane(), 1);
+        // Close pane 1 (tab 2) -> exits split, keeps tab 1.
+        assert_eq!(s.close_pane(1), Some(1));
+        assert!(!s.is_open());
+        // Out-of-bounds pane returns None.
+        s.set_multi_layout(SplitLayout::Rows, vec![0, 1], 0);
+        assert_eq!(s.close_pane(5), None);
+        assert!(s.is_open());
+        // Closing pane 0 in 2-pane mode keeps pane 1.
+        assert_eq!(s.close_pane(0), Some(1));
+        assert!(!s.is_open());
+        // MarkdownLive closes cleanly.
+        s.toggle_markdown_live();
+        assert!(s.is_markdown_live());
+        assert_eq!(s.close_pane(1), None);
+        assert!(!s.is_open());
     }
 }
