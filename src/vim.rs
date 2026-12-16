@@ -1,6 +1,15 @@
-//! Optional Vim-style modal editing state machine (Normal / Insert / Visual).
+//! Optional modal editing state machine supporting Vim (Normal / Insert / Visual)
+//! and Helix (selection-first Normal / Insert / Select) presets.
 //! Pure UTF-16 buffer logic with zero Win32 dependencies so all motions,
 //! operators, and edge cases are directly unit-testable.
+
+/// Active modal editing keybinding preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Preset {
+    #[default]
+    Vim,
+    Helix,
+}
 
 /// Active modal editing mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -9,6 +18,7 @@ pub enum Mode {
     Normal,
     Insert,
     Visual,
+    Select,
 }
 
 impl Mode {
@@ -17,6 +27,7 @@ impl Mode {
             Mode::Normal => "NORMAL",
             Mode::Insert => "INSERT",
             Mode::Visual => "VISUAL",
+            Mode::Select => "SELECT",
         }
     }
 }
@@ -60,25 +71,55 @@ pub enum VimAction {
     OpenFind,
 }
 
-/// Self-contained Vim modal state machine.
+/// Self-contained modal editing state machine (Vim and Helix presets).
 #[derive(Clone, Debug, Default)]
 pub struct VimState {
+    preset: Preset,
     mode: Mode,
     pending: Option<PendingKey>,
     visual_anchor: Option<usize>,
+    helix_anchor: Option<usize>,
+    helix_head: Option<usize>,
     yank_buffer: Vec<u16>,
     yank_linewise: bool,
 }
 
 impl VimState {
+    pub fn with_preset(preset: Preset) -> Self {
+        Self { preset, ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub fn preset(&self) -> Preset {
+        self.preset
+    }
+
+    pub fn set_preset(&mut self, preset: Preset) {
+        self.preset = preset;
+        self.reset_to_normal();
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        match self.preset {
+            Preset::Vim => self.mode.label(),
+            Preset::Helix => match self.mode {
+                Mode::Normal => "HELIX NOR",
+                Mode::Insert => "HELIX INS",
+                Mode::Select | Mode::Visual => "HELIX SEL",
+            },
+        }
     }
 
     pub fn reset_to_normal(&mut self) {
         self.mode = Mode::Normal;
         self.pending = None;
         self.visual_anchor = None;
+        self.helix_anchor = None;
+        self.helix_head = None;
     }
 
     #[cfg(test)]
@@ -87,6 +128,9 @@ impl VimState {
     }
 
     pub fn handle_key(&mut self, key: VimKey, text: &[u16], sel: (usize, usize)) -> VimAction {
+        if self.preset == Preset::Helix {
+            return self.handle_helix_key(key, text, sel);
+        }
         let len = text.len();
         let s = sel.0.min(len);
         let e = sel.1.min(len);
@@ -105,7 +149,309 @@ impl VimState {
                 _ => VimAction::PassThrough,
             },
             Mode::Normal => self.handle_normal(key, text, s),
-            Mode::Visual => self.handle_visual(key, text, (s, e)),
+            Mode::Visual | Mode::Select => self.handle_visual(key, text, (s, e)),
+        }
+    }
+
+    fn sync_helix_sel(&mut self, sel: (usize, usize), len: usize) -> (usize, usize) {
+        let lo = sel.0.min(sel.1).min(len);
+        let hi = sel.0.max(sel.1).min(len);
+        if let (Some(a), Some(h)) = (self.helix_anchor, self.helix_head) {
+            if a.min(h) == lo && a.max(h) == hi {
+                return (a, h);
+            }
+        }
+        self.helix_anchor = Some(lo);
+        self.helix_head = Some(hi);
+        (lo, hi)
+    }
+
+    fn set_helix_sel(&mut self, anchor: usize, head: usize) -> VimAction {
+        self.helix_anchor = Some(anchor);
+        self.helix_head = Some(head);
+        let (lo, hi) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+        VimAction::SetSel(lo, hi)
+    }
+
+    fn handle_helix_key(&mut self, key: VimKey, text: &[u16], sel: (usize, usize)) -> VimAction {
+        let len = text.len();
+        let s = sel.0.min(len);
+        let e = sel.1.min(len);
+        let caret = if s <= e { e } else { s };
+
+        if self.mode == Mode::Insert {
+            return match key {
+                VimKey::Esc => {
+                    self.mode = Mode::Normal;
+                    self.pending = None;
+                    self.set_helix_sel(caret, caret)
+                }
+                _ => VimAction::PassThrough,
+            };
+        }
+
+        let (anchor, head) = self.sync_helix_sel((s, e), len);
+        let (lo, hi) = (anchor.min(head), anchor.max(head));
+        let extending = self.mode == Mode::Select;
+
+        if key == VimKey::Esc {
+            self.mode = Mode::Normal;
+            self.pending = None;
+            return self.set_helix_sel(head, head);
+        }
+        if key == VimKey::CtrlR {
+            self.mode = Mode::Normal;
+            self.pending = None;
+            self.helix_anchor = None;
+            self.helix_head = None;
+            return VimAction::Redo;
+        }
+        let VimKey::Char(ch) = key else {
+            return VimAction::Consumed;
+        };
+
+        if let Some(PendingKey::G) = self.pending.take() {
+            let target = match ch {
+                'h' => line_bounds(text, head).0,
+                'l' => line_bounds(text, head).1,
+                'g' => 0,
+                'e' => len,
+                _ => return VimAction::Consumed,
+            };
+            return if extending {
+                self.set_helix_sel(anchor, target)
+            } else {
+                self.set_helix_sel(target, target)
+            };
+        }
+
+        match ch {
+            'g' => {
+                self.pending = Some(PendingKey::G);
+                VimAction::Consumed
+            }
+            'v' => {
+                if self.mode == Mode::Select {
+                    self.mode = Mode::Normal;
+                    VimAction::Consumed
+                } else {
+                    self.mode = Mode::Select;
+                    self.set_helix_sel(anchor, head)
+                }
+            }
+            'h' | 'j' | 'k' | 'l' => {
+                let next = apply_motion(ch, text, head);
+                if extending {
+                    self.set_helix_sel(anchor, next)
+                } else {
+                    self.set_helix_sel(next, next)
+                }
+            }
+            'w' => {
+                let next = next_word_start(text, head);
+                if extending {
+                    self.set_helix_sel(anchor, next)
+                } else {
+                    self.set_helix_sel(head, next)
+                }
+            }
+            'e' => {
+                let next = helix_word_end(text, head);
+                if extending {
+                    self.set_helix_sel(anchor, next)
+                } else {
+                    self.set_helix_sel(head, next)
+                }
+            }
+            'b' => {
+                let prev = prev_word_start(text, head);
+                if extending {
+                    self.set_helix_sel(anchor, prev)
+                } else {
+                    self.set_helix_sel(head, prev)
+                }
+            }
+            'x' => {
+                if text.is_empty() {
+                    return self.set_helix_sel(0, 0);
+                }
+                let (ls, le) = line_bounds(text, lo);
+                let first_line_end = le + eol_len_at(text, le);
+                if lo == ls && hi >= first_line_end && hi > lo {
+                    if hi < len {
+                        let (_, next_le) = line_bounds(text, hi);
+                        let next_end = next_le + eol_len_at(text, next_le);
+                        self.set_helix_sel(lo, next_end)
+                    } else {
+                        self.set_helix_sel(lo, hi)
+                    }
+                } else {
+                    let start = if extending { anchor.min(ls) } else { ls };
+                    let end_probe = if hi > lo && hi > 0 && is_newline(text[hi - 1]) { hi - 1 } else { hi.max(ls) };
+                    let (_, end_le) = line_bounds(text, end_probe);
+                    let end = end_le + eol_len_at(text, end_le);
+                    self.set_helix_sel(start, end)
+                }
+            }
+            'd' => {
+                let (del_lo, del_hi) = if lo < hi {
+                    (lo, hi)
+                } else if lo < len {
+                    (lo, lo + 1)
+                } else {
+                    (lo, lo)
+                };
+                self.mode = Mode::Normal;
+                self.helix_anchor = Some(del_lo);
+                self.helix_head = Some(del_lo);
+                if del_lo < del_hi {
+                    self.yank_buffer = text[del_lo..del_hi].to_vec();
+                    self.yank_linewise = false;
+                    VimAction::Replace { start: del_lo, end: del_hi, text: Vec::new(), caret: del_lo }
+                } else {
+                    VimAction::Consumed
+                }
+            }
+            'c' => {
+                let (del_lo, del_hi) = if lo < hi {
+                    (lo, hi)
+                } else if lo < len {
+                    (lo, lo + 1)
+                } else {
+                    (lo, lo)
+                };
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                if del_lo < del_hi {
+                    self.yank_buffer = text[del_lo..del_hi].to_vec();
+                    self.yank_linewise = false;
+                    VimAction::Replace { start: del_lo, end: del_hi, text: Vec::new(), caret: del_lo }
+                } else {
+                    VimAction::SetSel(del_lo, del_lo)
+                }
+            }
+            'y' => {
+                let (y_lo, y_hi) = if lo < hi {
+                    (lo, hi)
+                } else if lo < len {
+                    (lo, lo + 1)
+                } else {
+                    (lo, lo)
+                };
+                if y_lo < y_hi {
+                    self.yank_buffer = text[y_lo..y_hi].to_vec();
+                    self.yank_linewise = false;
+                }
+                self.mode = Mode::Normal;
+                VimAction::Consumed
+            }
+            'p' => {
+                if self.yank_buffer.is_empty() {
+                    return VimAction::Consumed;
+                }
+                let pos = if lo < hi {
+                    hi
+                } else {
+                    let (_, le) = line_bounds(text, lo);
+                    if lo < le { lo + 1 } else { lo }
+                };
+                let new_caret = pos + self.yank_buffer.len();
+                self.mode = Mode::Normal;
+                self.helix_anchor = Some(new_caret);
+                self.helix_head = Some(new_caret);
+                VimAction::Replace {
+                    start: pos,
+                    end: pos,
+                    text: self.yank_buffer.clone(),
+                    caret: new_caret,
+                }
+            }
+            'P' => {
+                if self.yank_buffer.is_empty() {
+                    return VimAction::Consumed;
+                }
+                let pos = lo;
+                let new_caret = pos + self.yank_buffer.len();
+                self.mode = Mode::Normal;
+                self.helix_anchor = Some(new_caret);
+                self.helix_head = Some(new_caret);
+                VimAction::Replace {
+                    start: pos,
+                    end: pos,
+                    text: self.yank_buffer.clone(),
+                    caret: new_caret,
+                }
+            }
+            'u' => {
+                self.mode = Mode::Normal;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                VimAction::Undo
+            }
+            'U' => {
+                self.mode = Mode::Normal;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                VimAction::Redo
+            }
+            'i' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                VimAction::SetSel(lo, lo)
+            }
+            'a' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                let pos = if lo < hi {
+                    hi
+                } else {
+                    let (_, le) = line_bounds(text, lo);
+                    if lo < le { lo + 1 } else { lo }
+                };
+                VimAction::SetSel(pos, pos)
+            }
+            'I' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                let (ls, le) = line_bounds(text, lo);
+                let mut pos = ls;
+                while pos < le && is_space(text[pos]) {
+                    pos += 1;
+                }
+                VimAction::SetSel(pos, pos)
+            }
+            'A' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                let probe = if lo < hi && hi > 0 && is_newline(text[hi - 1]) { hi - 1 } else { hi };
+                let (_, le) = line_bounds(text, probe);
+                VimAction::SetSel(le, le)
+            }
+            'o' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                let probe = if lo < hi && hi > 0 && is_newline(text[hi - 1]) { hi - 1 } else { hi };
+                let (_, le) = line_bounds(text, probe);
+                let eol = detect_eol(text);
+                let new_caret = le + eol.len();
+                VimAction::Replace { start: le, end: le, text: eol, caret: new_caret }
+            }
+            'O' => {
+                self.mode = Mode::Insert;
+                self.helix_anchor = None;
+                self.helix_head = None;
+                let (ls, _) = line_bounds(text, lo);
+                let eol = detect_eol(text);
+                VimAction::Replace { start: ls, end: ls, text: eol, caret: ls }
+            }
+            '/' => VimAction::OpenFind,
+            _ => VimAction::Consumed,
         }
     }
 
@@ -507,6 +853,30 @@ fn next_word_end(text: &[u16], pos: usize) -> usize {
     i
 }
 
+fn helix_word_end(text: &[u16], pos: usize) -> usize {
+    let len = text.len();
+    if pos >= len {
+        return len;
+    }
+    let mut i = pos;
+    while i < len && (is_space(text[i]) || is_newline(text[i])) {
+        i += 1;
+    }
+    if i >= len {
+        return len;
+    }
+    if is_word_char(text[i]) {
+        while i < len && is_word_char(text[i]) {
+            i += 1;
+        }
+    } else {
+        while i < len && !is_word_char(text[i]) && !is_space(text[i]) && !is_newline(text[i]) {
+            i += 1;
+        }
+    }
+    i
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +1028,174 @@ mod tests {
         let act = vim.handle_key(VimKey::Char('d'), &single, sel);
         apply_action(&mut single, &mut sel, act);
         assert_eq!(s(&single), "");
+        assert_eq!(sel, (0, 0));
+    }
+
+    #[test]
+    fn helix_mode_labels_and_select_escape() {
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let buf = u("hello world");
+        assert_eq!(hx.preset(), Preset::Helix);
+        assert_eq!(hx.mode(), Mode::Normal);
+        assert_eq!(hx.mode_label(), "HELIX NOR");
+
+        // Enter Insert via i and exit via Esc
+        assert_eq!(hx.handle_key(VimKey::Char('i'), &buf, (2, 2)), VimAction::SetSel(2, 2));
+        assert_eq!(hx.mode(), Mode::Insert);
+        assert_eq!(hx.mode_label(), "HELIX INS");
+        assert_eq!(hx.handle_key(VimKey::Char('z'), &buf, (2, 2)), VimAction::PassThrough);
+        assert_eq!(hx.handle_key(VimKey::Esc, &buf, (5, 5)), VimAction::SetSel(5, 5));
+        assert_eq!(hx.mode(), Mode::Normal);
+
+        // Toggle Select mode via v, extend with l, collapse via Esc
+        let mut sel = (0, 0);
+        let mut tmp = buf.clone();
+        let act = hx.handle_key(VimKey::Char('v'), &tmp, sel);
+        apply_action(&mut tmp, &mut sel, act);
+        assert_eq!(hx.mode(), Mode::Select);
+        assert_eq!(hx.mode_label(), "HELIX SEL");
+
+        for _ in 0..3 {
+            let act = hx.handle_key(VimKey::Char('l'), &tmp, sel);
+            apply_action(&mut tmp, &mut sel, act);
+        }
+        assert_eq!(sel, (0, 3));
+
+        // Toggling v off returns to Normal while keeping selection
+        assert_eq!(hx.handle_key(VimKey::Char('v'), &tmp, sel), VimAction::Consumed);
+        assert_eq!(hx.mode(), Mode::Normal);
+        assert_eq!(sel, (0, 3));
+
+        // Esc collapses selection
+        let act = hx.handle_key(VimKey::Esc, &tmp, sel);
+        apply_action(&mut tmp, &mut sel, act);
+        assert_eq!(sel, (3, 3));
+    }
+
+    #[test]
+    fn helix_selection_first_word_motions_and_actions() {
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("alpha beta gamma");
+        let mut sel = (0, 0);
+
+        // w selects "alpha " then d deletes it directly
+        let act = hx.handle_key(VimKey::Char('w'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 6));
+        let act = hx.handle_key(VimKey::Char('d'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "beta gamma");
+        assert_eq!(s(hx.yank_text().0), "alpha ");
+
+        // e selects "beta" then c deletes it and enters INSERT
+        let act = hx.handle_key(VimKey::Char('e'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 4));
+        let act = hx.handle_key(VimKey::Char('c'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(hx.mode(), Mode::Insert);
+        assert_eq!(s(&buf), " gamma");
+
+        // Return to Normal, go to doc end (ge), b selects "gamma" backward
+        let act = hx.handle_key(VimKey::Esc, &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        let act = hx.handle_key(VimKey::Char('e'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (6, 6));
+
+        let act = hx.handle_key(VimKey::Char('b'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (1, 6));
+
+        // y yanks "gamma", P pastes before selection, p pastes after selection
+        assert_eq!(hx.handle_key(VimKey::Char('y'), &buf, sel), VimAction::Consumed);
+        assert_eq!(s(hx.yank_text().0), "gamma");
+        let act = hx.handle_key(VimKey::Char('P'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), " gammagamma");
+    }
+
+    #[test]
+    fn helix_line_select_extend_goto_and_paste_after() {
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("first\r\nsecond\r\nthird");
+        let mut sel = (2, 2);
+
+        // x selects first line including CRLF; second x extends to include second line
+        let act = hx.handle_key(VimKey::Char('x'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 7));
+        assert_eq!(s(&buf[sel.0..sel.1]), "first\r\n");
+
+        let act = hx.handle_key(VimKey::Char('x'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 15));
+        assert_eq!(s(&buf[sel.0..sel.1]), "first\r\nsecond\r\n");
+
+        // y then p pastes immediately after the selection
+        assert_eq!(hx.handle_key(VimKey::Char('y'), &buf, sel), VimAction::Consumed);
+        let act = hx.handle_key(VimKey::Char('p'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "first\r\nsecond\r\nfirst\r\nsecond\r\nthird");
+
+        // gg -> doc start, gl -> line end, gh -> line start, ge -> doc end
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        let act = hx.handle_key(VimKey::Char('g'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 0));
+
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        let act = hx.handle_key(VimKey::Char('l'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (5, 5));
+
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        let act = hx.handle_key(VimKey::Char('h'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 0));
+
+        // u / U / /
+        assert_eq!(hx.handle_key(VimKey::Char('u'), &buf, sel), VimAction::Undo);
+        assert_eq!(hx.handle_key(VimKey::Char('U'), &buf, sel), VimAction::Redo);
+        assert_eq!(hx.handle_key(VimKey::Char('/'), &buf, sel), VimAction::OpenFind);
+    }
+
+    #[test]
+    fn helix_select_mode_extends_word_and_goto_and_open_lines() {
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("one two three\r\nfour");
+        let mut sel = (0, 0);
+
+        // v -> w -> w extends selection across two words
+        let act = hx.handle_key(VimKey::Char('v'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        let act = hx.handle_key(VimKey::Char('w'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 4));
+        let act = hx.handle_key(VimKey::Char('w'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (0, 8));
+
+        // d deletes "one two " and returns to Normal
+        let act = hx.handle_key(VimKey::Char('d'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(hx.mode(), Mode::Normal);
+        assert_eq!(s(&buf), "three\r\nfour");
+
+        // o opens line below current line in Insert mode; O opens above
+        let act = hx.handle_key(VimKey::Char('o'), &buf, (0, 0));
+        assert_eq!(hx.mode(), Mode::Insert);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "three\r\n\r\nfour");
+        assert_eq!(sel, (7, 7));
+
+        let act = hx.handle_key(VimKey::Esc, &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        let act = hx.handle_key(VimKey::Char('O'), &buf, (0, 0));
+        assert_eq!(hx.mode(), Mode::Insert);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "\r\nthree\r\n\r\nfour");
         assert_eq!(sel, (0, 0));
     }
 }

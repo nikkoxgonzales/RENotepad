@@ -69,18 +69,20 @@ try {
   $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value)
   $hMenu = [Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
   $sb = New-Object System.Text.StringBuilder 256
-  [Z.VimWin]::GetMenuStringW($hMenu, 91, $sb, 256, 0) | Out-Null
-  $zhLabel = $sb.ToString()
+  [Z.VimWin]::GetMenuStringW($hMenu, 92, $sb, 256, 0) | Out-Null
+  $zhVimLabel = $sb.ToString()
   $stateOff = [Z.VimWin]::GetMenuState($hMenu, 91, 0)
+  $stateVim = [Z.VimWin]::GetMenuState($hMenu, 92, 0)
   [Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 150
 
-  Check 'zh-CN settings label contains 模式编辑 (Vim)' ($zhLabel.Contains('模式编辑 (Vim)')) $true
-  Check 'Modal editing defaults unchecked' (($stateOff -band 0x8) -eq 0) $true
+  Check 'zh-CN modal submenu contains Vim item' ($zhVimLabel.Contains('Vim')) $true
+  Check 'Modal editing Off defaults checked' (($stateOff -band 0x8) -ne 0) $true
+  Check 'Modal editing Vim defaults unchecked' (($stateVim -band 0x8) -eq 0) $true
   Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('NORMAL')) $true
 
-  # Enable Modal editing (IDM_VIM_MODE = 91)
-  Cmd $main 91
+  # Enable Modal editing › Vim (IDM_MODAL_VIM = 92)
+  Cmd $main 92
   Start-Sleep -Milliseconds 150
   Check 'Status bar displays NORMAL when enabled' (Status-Text $main).StartsWith('NORMAL') $true
 
