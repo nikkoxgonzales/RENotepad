@@ -86,6 +86,20 @@ impl Status {
         }
     }
 
+    fn joined_text(&self) -> Vec<u16> {
+        let mut out = Vec::new();
+        for t in &self.texts {
+            if t.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.extend_from_slice(&[b' ' as u16, b'|' as u16, b' ' as u16]);
+            }
+            out.extend_from_slice(t);
+        }
+        out
+    }
+
     /// Is client x inside the message text (not just its slot)?
     fn over_message(&self, x: i32) -> bool {
         let t = &self.texts[MESSAGE];
@@ -199,6 +213,26 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_ERASEBKGND => 1,
+        WM_GETTEXTLENGTH => {
+            if let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) {
+                return app.status.joined_text().len() as isize;
+            }
+            0
+        }
+        WM_GETTEXT => {
+            if let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) {
+                if wparam == 0 || lparam == 0 {
+                    return 0;
+                }
+                let text = app.status.joined_text();
+                let n = text.len().min(wparam - 1);
+                let dst = lparam as *mut u16;
+                std::ptr::copy_nonoverlapping(text.as_ptr(), dst, n);
+                *dst.add(n) = 0;
+                return n as isize;
+            }
+            0
+        }
         WM_SETCURSOR | WM_LBUTTONUP => {
             let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd && a.status.link) else {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);

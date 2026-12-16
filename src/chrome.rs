@@ -88,6 +88,14 @@ const PREVIEW_GAP: i32 = 8;
 const DEFAULT_BTN_LABEL: &str = "Set as default";
 const DEFAULT_BTN_PAD: i32 = 10;
 
+fn preview_label(mode: ModeButton) -> &'static str {
+    match mode {
+        ModeButton::MarkdownPreview => crate::i18n::tr().btn_preview,
+        ModeButton::MarkdownEdit => crate::i18n::tr().btn_edit,
+        _ => PREVIEW_LABELS[mode as usize],
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
     Nothing,
@@ -238,7 +246,17 @@ impl Chrome {
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
                 *w = r.right;
             }
-            for (w, label) in self.preview_w.iter_mut().zip(PREVIEW_LABELS) {
+            let mode_buttons = [
+                ModeButton::MarkdownPreview,
+                ModeButton::MarkdownEdit,
+                ModeButton::ViewCode,
+                ModeButton::ViewHex,
+                ModeButton::ViewImage,
+                ModeButton::ViewTable,
+                ModeButton::ViewRaw,
+            ];
+            for (w, mode) in self.preview_w.iter_mut().zip(mode_buttons) {
+                let label = preview_label(mode);
                 let t = wide(label);
                 let mut r = rect(0, 0, 0, 0);
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
@@ -470,7 +488,7 @@ impl Chrome {
                 };
                 glyph(mem, self.glyph_12, g, &icon, p.text);
                 let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
-                text(mem, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                text(mem, self.menu_font, preview_label(mode), &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             if let Some(r) = l.default_btn {
                 let fg = if self.pressed == Hit::DefaultApp {
@@ -637,7 +655,7 @@ impl Chrome {
             };
             glass_glyph(glass, self.glyph_12, g, &icon, p.text);
             let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
-            glass_text(glass, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            glass_text(glass, self.menu_font, preview_label(mode), &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
         if let Some(r) = l.default_btn {
             let fg = if self.pressed == Hit::DefaultApp {

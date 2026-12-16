@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, split, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, split, syntax, table_view, text, theme, undo, update, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
-    GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
+    GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -1450,6 +1450,7 @@ impl App {
     fn chrome_layout(&mut self) -> Layout {
         let w = self.client_width();
         let md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
+        let org_doc = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(org::is_org);
         let doc_kind = self.docs.get(self.cur).map_or(DocKind::Text, |d| d.kind);
         self.chrome.preview = if !self.gate().is_null() {
             None
@@ -1463,7 +1464,7 @@ impl App {
             Some(if !self.table_view().is_null() { ModeButton::ViewRaw } else { ModeButton::ViewTable })
         } else if doc_kind == DocKind::Rtf {
             Some(if !self.preview().is_null() { ModeButton::ViewRaw } else { ModeButton::MarkdownPreview })
-        } else if md {
+        } else if md || org_doc {
             Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
         } else {
             None
@@ -1636,6 +1637,7 @@ impl App {
                 match self.doc().kind {
                     DocKind::Rtf => "RTF preview".into(),
                     DocKind::Docx => self.doc().docx_doc.as_ref().map_or_else(|| "DOCX preview".into(), docx_view::status_text),
+                    _ if self.doc().path.as_deref().is_some_and(org::is_org) => tr.status_org_preview.into(),
                     _ => "Markdown preview".into(),
                 }
             } else if self.doc().image_hex_readonly {
@@ -2356,10 +2358,57 @@ impl App {
                 }
                 _ => {
                     let dir = d.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
-                    preview::render(d.preview, &String::from_utf16_lossy(&get_edit_text(d.edit)), dir, &d.details);
+                    let raw = String::from_utf16_lossy(&get_edit_text(d.edit));
+                    let text = if d.path.as_deref().is_some_and(org::is_org) {
+                        org::to_markdown(&raw)
+                    } else {
+                        raw
+                    };
+                    preview::render(d.preview, &text, dir, &d.details);
                 }
             }
         }
+    }
+
+    fn is_org_doc(&self) -> bool {
+        self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(org::is_org)
+    }
+
+    fn org_apply_edit(&mut self, edit: Option<(usize, usize, Vec<u16>, usize)>) -> bool {
+        let Some((s, e, rep, new_caret)) = edit else { return false };
+        self.put_text(Some((s, e)), &rep, Route::Record);
+        unsafe {
+            SendMessageW(self.edit(), EM_SETSEL, new_caret, new_caret as isize);
+        }
+        self.update_status();
+        true
+    }
+
+    fn org_cycle_todo(&mut self) -> bool {
+        if !self.is_org_doc() {
+            return false;
+        }
+        let text = get_edit_text(self.edit());
+        let (caret, _) = self.sel();
+        self.org_apply_edit(org::cycle_todo(&text, caret))
+    }
+
+    fn org_promote_demote(&mut self, demote: bool) -> bool {
+        if !self.is_org_doc() {
+            return false;
+        }
+        let text = get_edit_text(self.edit());
+        let (caret, _) = self.sel();
+        self.org_apply_edit(org::promote_demote_heading(&text, caret, demote))
+    }
+
+    fn org_move_line(&mut self, down: bool) -> bool {
+        if !self.is_org_doc() {
+            return false;
+        }
+        let text = get_edit_text(self.edit());
+        let (caret, _) = self.sel();
+        self.org_apply_edit(org::move_line(&text, caret, down))
     }
 
     pub(super) fn clear_image_and_gate(&mut self) {
@@ -4402,6 +4451,24 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // Plain Delete as a step right and a Backspace: with word wrap on,
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
                 WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && a.fast_delete() => return 0,
+                WM_KEYDOWN if wparam == VK_RETURN as usize && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && a.org_cycle_todo() => return 0,
+                WM_KEYDOWN if wparam == VK_RIGHT as usize && GetKeyState(VK_SHIFT as i32) < 0 && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && {
+                    let (s, e) = a.sel();
+                    s == e && a.org_cycle_todo()
+                } => return 0,
+                WM_SYSKEYDOWN if (GetKeyState(VK_MENU as i32) < 0 || (lparam & (1 << 29)) != 0) && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_SHIFT as i32) >= 0 && match wparam as u16 {
+                    VK_LEFT => a.org_promote_demote(false),
+                    VK_RIGHT => a.org_promote_demote(true),
+                    VK_UP => a.org_move_line(false),
+                    VK_DOWN => a.org_move_line(true),
+                    _ => false,
+                } => return 0,
+                WM_CHAR if wparam == 10 && a.is_org_doc() => {
+                    if GetKeyState(VK_CONTROL as i32) >= 0 {
+                        a.org_cycle_todo();
+                    }
+                    return 0;
+                }
                 WM_CHAR if wparam == 9 && !SUPPRESS.with(|f| f.get()) && a.tab_key(GetKeyState(VK_SHIFT as i32) < 0) => return 0,
                 WM_CHAR if wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
                     let (s, e) = a.sel();
