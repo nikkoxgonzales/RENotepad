@@ -425,7 +425,7 @@ function Assert-TrustedUrl([string]$Url) {{
 
 function Get-ExpectedHash([string]$SumsPath, [string]$Name) {{
   foreach ($line in (Get-Content -LiteralPath $SumsPath)) {{
-    if ($line -match '^s*([0-9a-fA-F]{{64}})s+*?(.+?)s*$') {{
+    if ($line -match '^\s*([0-9a-fA-F]{{64}})\s+\*?(.+?)\s*$') {{
       if ($Matches[2].Trim() -ieq $Name) {{
         return $Matches[1].ToUpperInvariant()
       }}
@@ -580,7 +580,7 @@ pub fn build_cmd_script(plan: &UpdaterPlan) -> String {
 
     format!(
         r#"@echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
 title RE:Notepad Updater v{ver}
 
 set "TARGET_PID={pid}"
@@ -650,9 +650,8 @@ curl.exe -fSL --retry 2 -o "%SUMS_PATH%" "%SUMS_URL%" || (
 
 set "EXPECTED_HASH="
 for /f "usebackq tokens=1,2" %%A in ("%SUMS_PATH%") do (
-  set "CAND_FILE=%%B"
-  if "!CAND_FILE:~0,1!"=="*" set "CAND_FILE=!CAND_FILE:~1!"
-  if /i "!CAND_FILE!"=="%ASSET_NAME%" set "EXPECTED_HASH=%%A"
+  if /i "%%B"=="%ASSET_NAME%" set "EXPECTED_HASH=%%A"
+  if /i "%%B"=="*%ASSET_NAME%" set "EXPECTED_HASH=%%A"
 )
 if not defined EXPECTED_HASH (
   set "ERR_MSG=Checksum entry for %ASSET_NAME% not found in SHA256SUMS.txt."
@@ -703,7 +702,7 @@ tar.exe -xf "%ASSET_PATH%" -C "%TMP_DIR%\extract" || (
 
 set "NEW_EXE="
 for /r "%TMP_DIR%\extract" %%F in (RENotepad.exe) do (
-  if not defined NEW_EXE set "NEW_EXE=%%F"
+  if exist "%%F" if not defined NEW_EXE set "NEW_EXE=%%F"
 )
 if not defined NEW_EXE (
   set "ERR_MSG=RENotepad.exe not found inside %ASSET_NAME%."
@@ -1158,6 +1157,7 @@ mod tests {
         assert!(ps1.contains("$TargetPid      = 4242"));
         assert!(ps1.contains("$Mode           = 'portable'"));
         assert!(ps1.contains("SHA256SUMS.txt"));
+        assert!(ps1.contains(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$"));
         assert!(ps1.contains("https://github.com/nikkoxgonzales/RENotepad/"));
         assert!(ps1.contains("Start-Process -FilePath $ReleasePageUrl"));
         assert!(ps1.contains("$bakPath"));
@@ -1165,6 +1165,8 @@ mod tests {
         // CMD escaping doubles % and keeps fallback browser launch
         assert_eq!(cmd_escape_value("100% \"ok\""), "100%% ok");
         let cmd = build_cmd_script(&plan);
+        assert!(!cmd.contains("EnableDelayedExpansion"));
+        assert!(cmd.contains(r#"if exist "%%F" if not defined NEW_EXE set "NEW_EXE=%%F""#));
         assert!(cmd.contains(r#"set "EXE_PATH=D:\My Tools (v2)\Bob's $App & 100%%\RENotepad.exe""#));
         assert!(cmd.contains(r#"set "RELEASE_PAGE_URL=https://github.com/nikkoxgonzales/RENotepad/releases/tag/v0.20.0""#));
         assert!(cmd.contains(r#"start "" "%RELEASE_PAGE_URL%""#));
