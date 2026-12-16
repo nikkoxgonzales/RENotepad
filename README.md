@@ -4,6 +4,8 @@
 
 # RE:Notepad
 
+**English** · [简体中文](README.zh-CN.md)
+
 **An improved, fast, native Win32 Notepad for Windows 10 and 11, built in Rust on Windows 10 Notepad's reverse-engineered foundation, wearing Windows 11's interface and expanded with modern developer and document tools.**
 Dark mode by default. Single standalone executable (~2.5 MB). No Copilot, no Bing, no sign-in, no telemetry.
 
@@ -42,22 +44,30 @@ curl -fsSL https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/insta
 | Capability | Windows 10 Notepad | Windows 11 Notepad | RE:Notepad |
 |---|:---:|:---:|:---:|
 | Classic Notepad behavior (encodings, `.LOG`, line endings) | ✓ | Partial | ✓ |
-| Tabs | | ✓ | ✓ |
-| Dark mode | | ✓ | ✓ (default) |
+| Tabs & tab list dropdown (`⌄`) | | ✓ | ✓ |
+| Dark mode, Mica/Acrylic backdrop & window opacity | | ✓ | ✓ (Dark default) |
 | Windows 11 native chrome | | ✓ | ✓ |
+| Split-screen editing & live Markdown preview | | | ✓ |
 | Syntax highlighting | | | ✓ (config & code) |
-| Markdown support | | Formatting toolbar | Read-only preview |
+| Markdown support | | Formatting toolbar | Live split & preview |
 | Native viewers (PDF, CSV/Excel, DOCX, RTF, Image/SVG, ZIP) | | | ✓ |
 | Folder pane & Quick Open | | | ✓ (optional) |
+| Optional autosave & session restore | | ✓ | ✓ (opt-in) |
+| One-click in-app updater (SHA-256 verified) | | Store | ✓ |
+| UI localization (English, Simplified Chinese) | ✓ | ✓ | ✓ (`en`, `zh-CN`) |
 | Copilot, Bing search, sign-in, telemetry | | ✓ | None |
 | Footprint | Built-in | Store app | Single exe (~2.5 MB) |
 
-RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface, syntax highlighting, a folder pane and Quick Open, Markdown preview, and built-in native viewers for everyday documents, tables, images, and archives.
+RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface (including optional Mica/Acrylic backdrops and window opacity), split-screen editing, side-by-side Markdown live preview, syntax highlighting, a folder pane and Quick Open, optional autosave and session restore, single-instance Explorer tab opening, Simplified Chinese (`zh-CN`) localization, a durable one-click in-app updater, and built-in native viewers for everyday documents, tables, images, and archives.
 
 ## Features
 
-- **Native Windows 11 UI:** Custom-drawn Win32/GDI title bar with tabs, flat File / Edit / View menu bar, settings gear, status bar, 16 px editor margins, auto-hiding scrollbars, and Windows 11-style dialogs with system accent buttons. Dark mode is enabled by default with one-click switching to light mode.
-- **Tabs:** Unsaved tabs display a modified indicator dot; opening an already-open file switches directly to its tab.
+- **Native Windows 11 UI, Backdrop & Opacity:** Custom-drawn Win32/GDI title bar with tabs, flat File / Edit / View menu bar, settings gear, status bar, 16 px editor margins, auto-hiding scrollbars, and Windows 11-style dialogs with system accent buttons. Dark mode is enabled by default with one-click switching to light mode. Optional Windows 11 **Mica** and **Acrylic** backdrops (*Settings › Backdrop*, default *None (Classic)*) and window opacity from 100% down to 70% (*Settings › Opacity*, default *100% (Off)*) let DWM materials show cleanly through chrome surfaces while keeping text crisp.
+- **Tabs, Tab List & Single-Instance Explorer Opening:** Unsaved tabs display a modified indicator dot; opening an already-open file switches directly to its tab. A tab list dropdown (`⌄`) next to the `+` new-tab button lets you jump quickly between open tabs. Opening files from Windows Explorer or the command line opens them as tabs in an existing RE:Notepad window by default (toggleable under *Settings › Open files in existing window*).
+- **Split-Screen Editing & Side-by-Side Markdown Live Preview:** Edit two open tabs (or synchronized viewports of the active tab) side by side with a draggable vertical splitter (*View › Split view (side by side)*, `Ctrl+Alt+S`), or edit Markdown on the left with a live-updating formatted preview on the right (*View › Markdown live preview split*, `Ctrl+Alt+M`).
+- **Optional Autosave & Session Restore:** Off by default for classic stateless behavior; enable *Settings › Autosave and restore session* to periodically persist unsaved drafts and restore open tabs on the next launch.
+- **Durable One-Click In-App Updater:** Checks for new releases without hitting GitHub's 60 req/hr REST API rate limit by resolving the `releases/latest` redirect first (with automatic `api.github.com` fallback). Clicking **Update now** prompts to save any modified tabs first, auto-detects portable, per-user installer, or all-users installer mode, downloads the matching x64/ARM64 package from the official repository, verifies `SHA256SUMS.txt`, applies the update cleanly (with `.bak` rollback on portable installs), and falls back to opening the GitHub Releases page in your browser if anything fails.
+- **Localization (`en` & `zh-CN`):** Full English and Simplified Chinese (`zh-CN`) UI across menus, dialogs, status bar, and prompts. Follows your Windows display language automatically by default (*Settings › Language › Auto (System)*), or switch manually between *English* and *简体中文 (Chinese)*.
 - **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print (built-in printer dialog for text, images/SVG, and PDFs with page ranges), Close tab, and Close window.
 - **Editing:** Multi-step Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Find, Find next/previous, Replace, Go to line, Time/Date (`F5`), Duplicate line (`Ctrl+D`), Format JSON (`Shift+Alt+F`), bracket pair highlighting (`()`, `[]`, `{}`), and indentation-aware `Tab` / `Shift+Tab`.
 - **Automatic JSON formatting:** Minified `.json` files open pretty-printed with two-space indentation without marking the tab modified (toggleable under *Settings › Format minified JSON files on open*). `.jsonl` files remain line-delimited.
@@ -74,13 +84,13 @@ RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file
 
 ### Markdown preview
 
-A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), rendering the current buffer (including unsaved edits) as read-only formatted output. Press *Edit* or `Esc` to return to the editor.
+A *Preview* button appears in the menu bar for `.md` files (`Ctrl+Shift+M`), rendering the current buffer (including unsaved edits) as read-only formatted output. Press *Edit* or `Esc` to return to the editor, or open *View › Markdown live preview split* (`Ctrl+Alt+M`) to edit and preview side by side in real time.
 
 | Source | Preview |
 |---|---|
 | ![Markdown source](docs/screenshots/markdown-source.png) | ![Markdown preview](docs/screenshots/markdown-preview.png) |
 
-- GitHub-style rendering in dark and light themes: headings, lists, task lists, blockquotes, tables, syntax-colored fenced code blocks, alerts (`> [!NOTE]`), footnotes, `:emoji:` shortcodes, and autolinks.
+- GitHub-style rendering in dark and light themes: headings, lists, task lists, blockquotes, tables, syntax-colored fenced code blocks (with accurate CJK and wide-character width handling), alerts (`> [!NOTE]`), footnotes, `:emoji:` shortcodes, and autolinks.
 - YAML front matter renders as a structured table.
 - Supports safe GitHub HTML elements including `<p align="center">`, `<img>`, collapsible `<details>`, `<kbd>`, `<sub>`, and `<sup>`.
 - External links open in the default browser; relative `.md` links open in a new tab.
@@ -92,8 +102,8 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 
 | Format | Mode | Raw Toggle | Native Engine |
 |---|---|---|---|
-| **Markdown** (`.md`) | Editable + Read-Only Preview | Preview ↔ Edit (`Ctrl+Shift+M`) | `pulldown-cmark` → RichEdit |
-| **PDF** (`.pdf`) | View, Annotate & Print | Text, Draw, Highlight, Image/Signature, Erase, Save | `Windows.Data.Pdf` + Direct2D COM + pure-Rust `lopdf` |
+| **Markdown** (`.md`) | Editable + Read-Only / Live Split Preview | Preview ↔ Edit (`Ctrl+Shift+M`) / Live Split (`Ctrl+Alt+M`) | `pulldown-cmark` → RichEdit |
+| **PDF** (`.pdf`) | View, Annotate & Print | Text, Draw, Highlight, Image/Signature, Erase, Save | Dynamic `windows.data.pdf.dll` + Direct2D COM + pure-Rust `lopdf` |
 | **CSV / TSV** (`.csv`, `.tsv`) | Read-Only Table + Editable Raw | Table ↔ Raw text | Virtual `SysListView32` (`LVS_OWNERDATA`) |
 | **RTF** (`.rtf`) | Read-Only Preview + Editable Raw | Preview ↔ Raw text | Native RichEdit (`EM_STREAMIN` / `SF_RTF`) |
 | **Images** (`.png`, `.jpg`, `.bmp`, `.gif`, `.webp`, `.ico`, `.tif`) | Read-Only Viewer | View image ↔ View hex | Windows Imaging Component (WIC) |
@@ -102,7 +112,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 | **Word** (`.docx`) | Read-Only Formatted Preview | - | Pure-Rust `docx-lite` → RichEdit |
 | **ZIP Archives** (`.zip`) | Read-Only Entry Listing | - | Pure-Rust `zip` → virtual `SysListView32` |
 
-- **PDF viewer & editor:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and native annotations (Text, Draw, Highlight, Erase, and transparent PNG/image signature upload with drag/corner-resize and `/SMask` alpha persistence).
+- **PDF viewer & editor:** Smooth vertical page scrolling, crisp Direct2D vector zoom (>400% via viewport-clipped rendering) with cursor-anchored `Ctrl+Wheel` zoom, subtle page drop shadow, Fit width (`Ctrl+0` / `W`) and Fit page (`F` / `P`), password prompt for encrypted PDFs, and native annotations (Text, Draw, Highlight, Erase, and transparent PNG/image signature upload with drag/corner-resize and `/SMask` alpha persistence). `windows.data.pdf.dll` is loaded dynamically at runtime with zero static PE import so RE:Notepad launches cleanly on Windows 10 22H2 and LTSC editions.
 - **Virtual table viewer:** Auto-detects delimiters (`,`, `;`, tab), right-aligns numeric columns, supports click-to-sort headers, `Ctrl+F` live row filtering, `Ctrl+C` row copy, lazy multi-sheet loading, and a compact themed bottom sheet-switcher bar with overflow scrolling.
 - **Binary & large file gate:** Unrecognized binary files and multi-megabyte text files open with a non-blocking confirmation card offering read-only text or instant hex preview.
 
@@ -152,7 +162,9 @@ An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focu
 | `Shift+Alt+F` | Format JSON |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+Wheel` | Zoom in / out / reset |
 | `Ctrl+Shift+M` | Toggle Markdown preview |
-| `Ctrl+Shift+E` | Toggle / focus folder pane |
+| `Ctrl+Alt+M` | Toggle Markdown live preview split |
+| `Ctrl+Alt+S` | Toggle split view (side by side) |
+| `Ctrl+B`, `Ctrl+Shift+E` | Toggle / focus folder pane |
 | `F2`, `Del`, `F5` (folder pane) | Rename, Delete, Refresh |
 
 | Light mode | Windows 11 dialogs |
@@ -169,7 +181,7 @@ Key compatibility details:
 - **Encoding detection:** Checks BOMs first, applies `IsTextUnicode` with the classic <100-byte guard (preventing the "Bush hid the facts" false positive), validates strict UTF-8, and falls back to ANSI.
 - **Exact line-ending fidelity:** Preserves CRLF, LF, and CR line endings (even when mixed), matching post-2018 Windows 10 Notepad.
 - **Classic Notepad mechanics:** Reproduces `.LOG` timestamps, Find/Replace/Go To edge cases, word wrap, zoom scaling, and printing behavior.
-- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~2.5 MB) with zero external DLLs.
+- **Native UI layer:** Custom-rendered title bar tabs, menu bar, status bar, and dialogs on top of standard Win32 `EDIT` controls (and `Msftedit.dll` RichEdit for Markdown preview), compiling to a single standalone executable (~2.5 MB) with zero external DLLs and dynamic `windows.data.pdf.dll` loading for Windows 10 22H2 / LTSC compatibility.
 
 *(The "RE" in RE:Notepad stands for Reverse Engineered; the binary and window class use `RENotepad` because colons are disallowed in Windows filenames.)*
 
@@ -199,9 +211,9 @@ The installer also offers an optional **Edit with RENotepad** context menu entry
 
 ## Updates and privacy
 
-RE:Notepad collects no telemetry and never transmits user data or file contents. Its only network capability is an optional update check:
-- **Request:** A single HTTPS `GET` to GitHub's public Releases API (`api.github.com`) carrying only the app name and version.
-- **Behavior:** Runs in the background on startup and displays a passive status-bar notice only when a newer release is available. Nothing is ever downloaded or installed automatically.
+RE:Notepad collects no telemetry and never transmits user data or file contents. Its only network capability is an optional update check and user-initiated in-app updater:
+- **Zero-rate-limit check:** Resolves the latest release tag via an HTTPS `HEAD` (falling back to `GET`) redirect check on `https://github.com/nikkoxgonzales/RENotepad/releases/latest` carrying only the app name and version, avoiding GitHub's 60 req/hr REST API limit on shared IPs, with automatic fallback to `api.github.com`.
+- **User-initiated updates:** Runs in the background on startup and displays a passive indicator only when a newer release is available. Nothing is downloaded or installed unless you explicitly click **Update now**, which prompts to save modified tabs, downloads only from `https://github.com/nikkoxgonzales/RENotepad/`, verifies `SHA256SUMS.txt`, and opens the Releases page in your browser if anything fails.
 - **Opt-out:** Disable anytime via *Settings › Check for updates at startup*.
 
 ## Performance
@@ -275,7 +287,7 @@ Measured with `pwsh tests/perf/viewers.ps1 -Runs 5` on Intel Core i5-13500HX, 31
 - **Markdown preview:** Remote images show alt text, blockquotes omit side bars, code-block shading wraps text only, very wide tables can overflow horizontally, and Find operates on editor text rather than the preview.
 - **Syntax colors:** Selected text, lines over 65,535 characters, tabbed lines over 4,096 characters, and characters above `U+0300` render in the plain text color. High contrast mode and printing remain plain.
 - **Folder pane:** Lists up to 2,000 items per directory. Folder junctions/symlinks do not expand inline (use *Set as root*), and folders are excluded from jump lists.
-- **Intentionally omitted:** Formatting toolbar, Copilot, spell check, and session restore.
+- **Intentionally omitted:** Formatting toolbar, Copilot, and spell check.
 
 ## Build from source
 
@@ -311,13 +323,14 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 
 - `src/main.rs`, `src/app/`: entry point, message loop, tabs, menus, painting, file I/O, find/replace, and folder pane integration.
 - `src/chrome.rs`, `src/status.rs`, `src/content_dialog.rs`: Windows 11-style title bar, menu bar, status bar, and dialogs.
+- `src/split.rs`, `src/i18n.rs`: side-by-side split view layout and English / Simplified Chinese localization.
 - `src/markdown.rs`, `src/preview.rs`, `src/frontmatter.rs`, `src/mdhtml.rs`, `src/highlight.rs`: Markdown-to-RTF renderer and read-only RichEdit preview.
 - `src/explorer.rs`: directory tree, background listing, and `ReadDirectoryChangesW` file watcher.
 - `src/syntax.rs`: viewport lexers and `SpanCache` for config and programming languages.
 - `src/quick_open.rs`: zero-allocation fuzzy file switcher (`Ctrl+Shift+P`).
 - `src/invariants.rs`, `src/perf.rs`: deterministic property tests, bug-hunt regressions, and allocation ratchets.
 - `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs`: core text, encoding, and formatting logic.
-- `src/theme.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/jumplist.rs`, `src/update.rs`: Win32 integration modules.
+- `src/theme.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/jumplist.rs`, `src/update.rs`: Win32 integration modules and durable one-click updater.
 - `assets/`: application icon and `make_icon.py` generator.
 - `installer/RENotepad.iss`: Inno Setup installer definition.
 - `scripts/package.ps1`, `scripts/gen-manifests.ps1`: x64/ARM64 release packaging and Scoop/Winget manifest generation.
@@ -335,7 +348,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - **Committers and reviewers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
 - **Approvers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
 
-**Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network request RE:Notepad makes is an optional check against GitHub's public Releases API (`api.github.com`) for newer versions, which sends no personal data and can be disabled under *Settings › Check for updates at startup*.
+**Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network capability RE:Notepad includes is an optional update check against GitHub Releases (using the `releases/latest` redirect with `api.github.com` fallback) and a user-initiated in-app update download from `https://github.com/nikkoxgonzales/RENotepad/`, which sends no personal data and can be disabled under *Settings › Check for updates at startup*.
 
 ## Roadmap
 
