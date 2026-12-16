@@ -3,7 +3,7 @@
 #   RENotepad-<version>[-arm64]-portable.zip  the exe + license, no install
 #   SHA256SUMS.txt
 # Inno Setup is fetched on first run (pinned version, hash-checked) and kept
-# in .tools\innosetup in portable mode: nothing is installed system-wide.
+# in .tools\innosetup-<version> in portable mode: nothing is installed system-wide.
 # The release workflow (.github/workflows/release.yml) runs this same script.
 # Usage: pwsh scripts/package.ps1 [-Arch x64|arm64] [-SkipBuild] [-KeepDist]
 param(
@@ -21,15 +21,15 @@ if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
 }
 
 # ---- Inno Setup
-$innoVersion = '7.1.0'
-$innoSha256 = '0362A383ED217D4C4239B5933866DD96D3EB2102737DA92F80F6057A4B40DF2F'
-$iscc = if ($env:ISCC) { $env:ISCC } else { Join-Path $root '.tools\innosetup\ISCC.exe' }
+$innoVersion = '7.2.0-preview-1'
+$innoTag = 'is-7_2_0_0'
+$innoSha256 = '41B5B3D89C5E03A35EDCF5A576E5E7813AC63A584BF6CE4C34B0263972B6BDAA'
+$iscc = if ($env:ISCC) { $env:ISCC } else { Join-Path $root ".tools\innosetup-$innoVersion\ISCC.exe" }
 if (-not (Test-Path $iscc)) {
   $dl = Join-Path $root '.tools\inno-dl'
   New-Item -ItemType Directory -Force $dl | Out-Null
   $setup = Join-Path $dl "innosetup-$innoVersion-x64.exe"
-  $tag = 'is-' + $innoVersion.Replace('.', '_')
-  Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$innoVersion-x64.exe" -OutFile $setup
+  Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$innoTag/innosetup-$innoVersion-x64.exe" -OutFile $setup
   if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $innoSha256) { Remove-Item $setup; throw 'Inno Setup download hash mismatch' }
   $p = Start-Process $setup -ArgumentList '/PORTABLE=1', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=$(Split-Path $iscc)" -PassThru -Wait
   if ($p.ExitCode -ne 0 -or -not (Test-Path $iscc)) { throw "Inno Setup install failed ($($p.ExitCode))" }
