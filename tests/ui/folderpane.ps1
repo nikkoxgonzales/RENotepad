@@ -1,6 +1,7 @@
 # Folder pane, focus-free. It proves:
-# - A folder on the command line opens in the pane. Folders come first, then
-#   files in Explorer number order. Hidden files do not show.
+# - A folder on the command line opens in the pane with child entries at root
+#   level (folder name is rendered in the sidebar header). Folders come first,
+#   then files in Explorer number order. Hidden files do not show.
 # - Enter on a file opens it in a tab, and the pane shows that file in bold.
 # - Right arrow on a folder lists it (lazy load).
 # - A file made or deleted on disk shows or goes without a refresh (watcher).
@@ -10,8 +11,6 @@
 # - View > Folder pane hides and shows the pane. A narrow window hides it.
 # - A splitter drag changes the pane width.
 # - The pane, its root and its width come back at the next start. Close folder hides it.
-# The rename needs an active window (the label editor ends when it has no
-# focus), so this script shows a normal window. Run it on the test PC.
 # Usage: pwsh tests/ui/folderpane.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -60,6 +59,7 @@ public static class T {
 $TVGN_ROOT, $TVGN_NEXT, $TVGN_CHILD, $TVGN_CARET = 0, 1, 4, 9
 $TVIS_BOLD, $TVIS_EXPANDED = 0x10, 0x20
 $WM_KEYDOWN = 0x100
+$ROOT_LEVEL = [IntPtr]::Zero
 
 $Dir = Join-Path $env:TEMP "renotepad-folderpane-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $Root = Join-Path $Dir 'root'
@@ -69,19 +69,23 @@ $hidden = Join-Path $Root 'hidden.txt'; Set-Content $hidden 'x'; attrib +h $hidd
 $script:failed = $false
 $p = $null
 
+function First-Child($under) {
+  if ($under -eq [IntPtr]::Zero) { [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT) }
+  else { [T]::Next($tree, $under, $TVGN_CHILD) }
+}
 function Item($name, $under) {
-  $c = [T]::Next($tree, $under, $TVGN_CHILD)
+  $c = First-Child $under
   while ($c -ne [IntPtr]::Zero) { if ([T]::Text($tree, $p.Id, $c) -eq $name) { return $c }; $c = [T]::Next($tree, $c, $TVGN_NEXT) }
   [IntPtr]::Zero
 }
 function Names($under) {
-  $out = @(); $c = [T]::Next($tree, $under, $TVGN_CHILD)
+  $out = @(); $c = First-Child $under
   while ($c -ne [IntPtr]::Zero) { $out += [T]::Text($tree, $p.Id, $c); $c = [T]::Next($tree, $c, $TVGN_NEXT) }
   $out -join ','
 }
 function Wait-For([scriptblock]$cond) { for ($i = 0; $i -lt 40 -and -not (& $cond); $i++) { Start-Sleep -Milliseconds 100 } }
 function Count-Bold($under) {
-  $n = 0; $c = [T]::Next($tree, $under, $TVGN_CHILD)
+  $n = 0; $c = First-Child $under
   while ($c -ne [IntPtr]::Zero) {
     if (([T]::State($tree, $c) -band $TVIS_BOLD) -ne 0) { $n++ }
     $n += Count-Bold $c
@@ -92,43 +96,41 @@ function Count-Bold($under) {
 function Key($h, $vk) { [Q]::PostMessageW($h, $WM_KEYDOWN, [IntPtr]$vk, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 400 }
 function Select-Item($item) { [Q]::SendMessageW($tree, 0x110B, [IntPtr]$TVGN_CARET, $item) | Out-Null } # TVM_SELECTITEM
 function Start-App([string]$arg) {
-  $script:p = if ($arg) { Start-Process $Exe -ArgumentList "`"$arg`"" -PassThru } else { Start-Process $Exe -PassThru }
+  $script:p = if ($arg) { Start-Process $Exe -ArgumentList "`"$arg`"" -WindowStyle Hidden -PassThru } else { Start-Process $Exe -WindowStyle Hidden -PassThru }
   $script:main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
-  [Q]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1000, 700, 0x0010 -bor 0x0004) | Out-Null # NOACTIVATE | NOZORDER
+  Show-Ghost $main 1000 700
   $script:tree = [T]::Tree($main)
 }
 
 try {
 Start-App $Root
-$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
-Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
+Wait-For { (Names $ROOT_LEVEL) -notmatch 'Loading' -and (Names $ROOT_LEVEL) -ne '' }
 Check 'a folder argument shows the pane' ([T]::Visible($tree)) $true
-Check 'the root item is the folder' ([T]::Text($tree, $p.Id, $rootItem)) 'root'
-Check 'folders first, Explorer number order, no hidden file' (Names $rootItem) 'sub,file2.txt,file10.txt,z.txt'
+Check 'child entries render at root level (folders first, Explorer order, no hidden file)' (Names $ROOT_LEVEL) 'sub,file2.txt,file10.txt,z.txt'
 Check 'no file opens' (Title $main) 'Untitled - RENotepad'
 
-$f2 = Item 'file2.txt' $rootItem
+$f2 = Item 'file2.txt' $ROOT_LEVEL
 Select-Item $f2; Key $tree 0x0D # Enter
 Check 'Enter opens the file in a tab' (Title $main) 'file2.txt - RENotepad'
 Check 'the open file shows in bold' (([T]::State($tree, $f2) -band $TVIS_BOLD) -ne 0) $true
 
-$sub = Item 'sub' $rootItem
+$sub = Item 'sub' $ROOT_LEVEL
 Select-Item $sub; Key $tree 0x27 # Right
 Wait-For { (Names $sub) -eq 'a.txt,b.md' }
 Check 'Right lists and expands a folder' ("$(Names $sub) $(([T]::State($tree, $sub) -band $TVIS_EXPANDED) -ne 0)") 'a.txt,b.md True'
 
 Set-Content (Join-Path $Root 'file3.txt') 'x'
-Wait-For { (Names $rootItem) -match 'file3' }
-Check 'a new file on disk shows in place' (Names $rootItem) 'sub,file2.txt,file3.txt,file10.txt,z.txt'
+Wait-For { (Names $ROOT_LEVEL) -match 'file3' }
+Check 'a new file on disk shows in place' (Names $ROOT_LEVEL) 'sub,file2.txt,file3.txt,file10.txt,z.txt'
 Remove-Item (Join-Path $Root 'z.txt')
-Wait-For { (Names $rootItem) -notmatch 'z.txt' }
-Check 'a file deleted on disk goes' (Names $rootItem) 'sub,file2.txt,file3.txt,file10.txt'
+Wait-For { (Names $ROOT_LEVEL) -notmatch 'z.txt' }
+Check 'a file deleted on disk goes' (Names $ROOT_LEVEL) 'sub,file2.txt,file3.txt,file10.txt'
 
 # A tool that replaces the open file (delete, then write) must not lose its bold.
 Remove-Item (Join-Path $Root 'file2.txt'); Start-Sleep -Milliseconds 700
 Set-Content (Join-Path $Root 'file2.txt') 'y'
 $f2 = [IntPtr]::Zero
-for ($i = 0; $i -lt 40 -and ($f2 -eq [IntPtr]::Zero -or ([T]::State($tree, $f2) -band $TVIS_BOLD) -eq 0); $i++) { Start-Sleep -Milliseconds 100; $f2 = Item 'file2.txt' $rootItem }
+for ($i = 0; $i -lt 40 -and ($f2 -eq [IntPtr]::Zero -or ([T]::State($tree, $f2) -band $TVIS_BOLD) -eq 0); $i++) { Start-Sleep -Milliseconds 100; $f2 = Item 'file2.txt' $ROOT_LEVEL }
 Check 'a replaced open file is bold again' (($f2 -ne [IntPtr]::Zero) -and (([T]::State($tree, $f2) -band $TVIS_BOLD) -ne 0)) $true
 
 # Rename the open file in place: F2, new text in the label editor, then end the edit.
@@ -140,10 +142,10 @@ Check 'F2 starts the rename' ($ed -ne [IntPtr]::Zero) $true
 [Q]::SendMessageW($tree, 0x1116, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 600 # TVM_ENDEDITLABELNOW, save
 Check 'the file is renamed on disk' ("$(Test-Path (Join-Path $Root 'renamed.txt')) $(Test-Path (Join-Path $Root 'file2.txt'))") 'True False'
 Check 'its open tab takes the new name' (Title $main) 'renamed.txt - RENotepad'
-Check 'the tree shows it in sorted place' (Names $rootItem) 'sub,file3.txt,file10.txt,renamed.txt'
+Check 'the tree shows it in sorted place' (Names $ROOT_LEVEL) 'sub,file3.txt,file10.txt,renamed.txt'
 
 # A name Windows refuses: the file keeps its name and a message box says why.
-$f3 = Item 'file3.txt' $rootItem
+$f3 = Item 'file3.txt' $ROOT_LEVEL
 Select-Item $f3; Key $tree 0x71
 Wait-For { [Q]::SendMessageW($tree, 0x110F, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero }
 $ed = [Q]::SendMessageW($tree, 0x110F, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -153,14 +155,20 @@ $box = Wait-Top $p.Id 'RENotepadDialog' 'RENotepad'
 Check 'a bad name is refused with a message' ("$($box -ne [IntPtr]::Zero) $(Test-Path (Join-Path $Root 'file3.txt'))") 'True True'
 if ($box -ne [IntPtr]::Zero) { [Q]::PostMessageW($box, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 400 }
 
-Select-Item $rootItem; Cmd $main 204 # New file
-Wait-For { [Q]::SendMessageW($tree, 0x110F, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero }
-Check 'New file makes the file' (Test-Path (Join-Path $Root 'New Text Document.txt')) $true
-Check 'and starts its rename' ([Q]::SendMessageW($tree, 0x110F, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero) $true
-[Q]::SendMessageW($tree, 0x1116, [IntPtr]1, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 300 # cancel the edit
+Select-Item $f3; Cmd $main 204 # New file (parent of root-level file = root folder)
+$nf = Wait-Top $p.Id 'RENotepadDialog' 'New file'
+Check 'New file opens the name prompt' ($nf -ne [IntPtr]::Zero) $true
+if ($nf -ne [IntPtr]::Zero) {
+  $nfed = [Q]::VisibleEdit($nf)
+  [Q]::SendMessageW($nfed, 0x0C, [IntPtr]::Zero, 'created.txt') | Out-Null
+  [Q]::PostMessageW($nf, $WM_COMMAND, [IntPtr]1, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 500 # IDOK
+}
+Check 'New file makes the file' (Test-Path (Join-Path $Root 'created.txt')) $true
+Check 'and opens it in a tab' (Title $main) 'created.txt - RENotepad'
+Cmd $main 10 # Close created.txt tab to return to renamed.txt
 
 # Delete the open file: the shell asks, we answer Yes; the tab stays, now modified.
-$rn = Item 'renamed.txt' $rootItem
+$rn = Item 'renamed.txt' $ROOT_LEVEL
 Select-Item $rn; Key $tree 0x2E # Del
 $ask = [IntPtr]::Zero
 for ($i = 0; $i -lt 50 -and $ask -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $ask = [Q]::Top($p.Id, '#32770', [NullString]::Value) }
@@ -169,7 +177,7 @@ Wait-For { -not (Test-Path (Join-Path $Root 'renamed.txt')) }
 Check 'Delete moves the file away' (Test-Path (Join-Path $Root 'renamed.txt')) $false
 Start-Sleep -Milliseconds 400
 Check 'its tab stays open, modified' (Title $main) '*renamed.txt - RENotepad'
-Check 'the item goes from the tree' ((Names $rootItem) -notmatch 'renamed') $true
+Check 'the item goes from the tree' ((Names $ROOT_LEVEL) -notmatch 'renamed') $true
 
 Cmd $main 56 # View > Folder pane: hide
 Check 'View > Folder pane hides it' ([T]::Visible($tree)) $false
@@ -203,9 +211,8 @@ Check 'the pane state is saved' ("$($k.fFolderPane) $($k.FolderRoot)") "1 $Root"
 Check 'a chosen root is saved as chosen' ($k.fFolderRootChosen) 1
 
 Start-App ''
-$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
-Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
-Check 'the pane comes back at the next start' ("$([T]::Visible($tree)) $([T]::Text($tree, $p.Id, $rootItem))") 'True root'
+Wait-For { (Names $ROOT_LEVEL) -notmatch 'Loading' -and (Names $ROOT_LEVEL) -ne '' }
+Check 'the pane comes back at the next start' ("$([T]::Visible($tree)) $((Names $ROOT_LEVEL) -match 'sub,created.txt,file3.txt')") 'True True'
 Check 'with its width' ([T]::Width($tree)) $w1
 Cmd $main 212 # Close folder
 Check 'Close folder hides the pane' ([T]::Visible($tree)) $false
@@ -225,26 +232,25 @@ Set-ItemProperty $TestKey -Name fFolderPane -Value 1 -Type DWord
 Set-ItemProperty $TestKey -Name FolderRoot -Value $Root -Type String
 Remove-ItemProperty $TestKey -Name fFolderRootChosen -ErrorAction SilentlyContinue
 Start-App (Join-Path $Other 'b.txt')
-$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
-Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
-Check 'an automatic root moves to the opened file folder' ([T]::Text($tree, $p.Id, $rootItem)) 'other'
-$b = Item 'b.txt' $rootItem
+Wait-For { (Names $ROOT_LEVEL) -notmatch 'Loading' -and (Names $ROOT_LEVEL) -ne '' }
+Check 'an automatic root moves to the opened file folder' (Names $ROOT_LEVEL) 'b.txt'
+$b = Item 'b.txt' $ROOT_LEVEL
 Check 'and the opened file shows in bold' (($b -ne [IntPtr]::Zero) -and (([T]::State($tree, $b) -band $TVIS_BOLD) -ne 0)) $true
 Check 'and is selected' ([T]::Next($tree, [IntPtr]::Zero, $TVGN_CARET) -eq $b) $true
 Check 'the opened file has its tab' (Title $main) 'b.txt - RENotepad'
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes' ($p.WaitForExit(4000)) $true
 Check 'the root kind is saved as automatic' ((Get-ItemProperty $TestKey).fFolderRootChosen) 0
+Check 'the automatic root path is saved' ((Get-ItemProperty $TestKey).FolderRoot) $Other
 
 Set-ItemProperty $TestKey -Name fFolderPane -Value 1 -Type DWord
 Set-ItemProperty $TestKey -Name FolderRoot -Value $Root -Type String
 Set-ItemProperty $TestKey -Name fFolderRootChosen -Value 1 -Type DWord
 Start-App (Join-Path $Other 'b.txt')
-$rootItem = [T]::Next($tree, [IntPtr]::Zero, $TVGN_ROOT)
-Wait-For { (Names $rootItem) -notmatch 'Loading' -and (Names $rootItem) -ne '' }
-Check 'a chosen root stays at its folder' ([T]::Text($tree, $p.Id, $rootItem)) 'root'
-Check 'the outside file is not in the tree' (Item 'b.txt' $rootItem) ([IntPtr]::Zero)
-Check 'nothing in the chosen tree is bold' (Count-Bold $rootItem) 0
+Wait-For { (Names $ROOT_LEVEL) -notmatch 'Loading' -and (Names $ROOT_LEVEL) -ne '' }
+Check 'a chosen root stays at its folder' ((Names $ROOT_LEVEL) -match 'sub,created.txt,file3.txt') $true
+Check 'the outside file is not in the tree' (Item 'b.txt' $ROOT_LEVEL) ([IntPtr]::Zero)
+Check 'nothing in the chosen tree is bold' (Count-Bold $ROOT_LEVEL) 0
 Check 'the opened file still has its tab' (Title $main) 'b.txt - RENotepad'
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes again' ($p.WaitForExit(4000)) $true
