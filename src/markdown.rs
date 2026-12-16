@@ -1436,11 +1436,19 @@ fn fm_table(v: &Value, top: bool) -> TableModel {
 }
 
 fn cell_natural(c: &Cell) -> i32 {
-    2 * CELL_X
-        + match &c.body {
-            Body::Inline { chars, .. } => (*chars as i32 * CHAR_W * if c.header { 11 } else { 10 } / 10).max(CHAR_W),
-            Body::Table(t) => col_naturals(t).iter().sum(),
+    let body = match &c.body {
+        Body::Inline { chars, .. } => {
+            let scale = if c.header { 11 } else { 10 };
+            let width = i64::try_from(*chars)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(i64::from(CHAR_W))
+                .saturating_mul(scale)
+                / 10;
+            width.clamp(i64::from(CHAR_W), i64::from(i32::MAX)) as i32
         }
+        Body::Table(t) => col_naturals(t).iter().copied().fold(0i32, i32::saturating_add),
+    };
+    body.saturating_add(2 * CELL_X)
 }
 
 fn col_naturals(t: &TableModel) -> Vec<i32> {
@@ -1459,27 +1467,41 @@ fn col_naturals(t: &TableModel) -> Vec<i32> {
 /// of the free width keeps its width, and the others share the rest by their widths.
 fn fit_columns(t: &TableModel, avail: i32) -> Vec<i32> {
     let nat = col_naturals(t);
-    if nat.iter().sum::<i32>() <= avail {
+    let total: i64 = nat.iter().map(|&w| i64::from(w)).sum();
+    if total <= i64::from(avail) {
         return nat;
     }
     let mut fixed = vec![false; nat.len()];
     loop {
-        let free = (avail - nat.iter().zip(&fixed).filter(|(_, f)| **f).map(|(w, _)| w).sum::<i32>()).max(0);
-        let flex: i32 = nat.iter().zip(&fixed).filter(|(_, f)| !**f).map(|(w, _)| w).sum();
-        let count = fixed.iter().filter(|f| !**f).count() as i32;
+        let fixed_sum: i64 = nat.iter().zip(&fixed).filter(|(_, f)| **f).map(|(&w, _)| i64::from(w)).sum();
+        let free = (i64::from(avail) - fixed_sum).max(0);
+        let flex: i64 = nat.iter().zip(&fixed).filter(|(_, f)| !**f).map(|(&w, _)| i64::from(w)).sum();
+        let count = fixed.iter().filter(|f| !**f).count() as i64;
         if count == 0 {
             return nat;
         }
         let mut changed = false;
-        for (k, w) in nat.iter().enumerate() {
-            if !fixed[k] && w * count <= free {
+        for (k, &w) in nat.iter().enumerate() {
+            if !fixed[k] && i64::from(w).saturating_mul(count) <= free {
                 fixed[k] = true;
                 changed = true;
             }
         }
         if !changed {
             let min = 2 * CELL_X + 3 * CHAR_W;
-            return nat.iter().zip(&fixed).map(|(w, f)| if *f { *w } else { (i64::from(free) * i64::from(*w) / i64::from(flex.max(1))) as i32 }.max(min.min(*w))).collect();
+            return nat
+                .iter()
+                .zip(&fixed)
+                .map(|(&w, &f)| {
+                    if f {
+                        w
+                    } else {
+                        let scaled = ((i128::from(free) * i128::from(w)) / i128::from(flex.max(1)))
+                            .clamp(0, i128::from(i32::MAX)) as i32;
+                        scaled.max(min.min(w))
+                    }
+                })
+                .collect();
         }
     }
 }
@@ -2325,6 +2347,31 @@ winget install --id Typst.Typst
         assert_eq!(body_lines.len(), 4, "expected 2 wrapped code lines plus top/bottom blanks: {r}");
         assert!(body_lines[1].ends_with("  \\u160?"), "line 1 should have 2 trailing spaces: {}", body_lines[1]);
         assert!(body_lines[2].ends_with("          \\u160?"), "line 2 should have 10 trailing spaces: {}", body_lines[2]);
+    }
+
+    #[test]
+    fn table_width_does_not_overflow_on_huge_cells_or_many_columns() {
+        let huge_cell = Cell {
+            body: Body::Inline { rtf: String::new(), chars: 1_500_000 },
+            header: true,
+            align: Alignment::None,
+        };
+        assert!(cell_natural(&huge_cell) > 0);
+
+        let wide_cells: Vec<Cell> = (0..200)
+            .map(|_| Cell {
+                body: Body::Inline { rtf: String::new(), chars: 100_000 },
+                header: true,
+                align: Alignment::None,
+            })
+            .collect();
+        let model = TableModel {
+            align: vec![Alignment::None; 200],
+            rows: vec![Row { head: true, cells: wide_cells }],
+        };
+        let widths = fit_columns(&model, 9000);
+        assert_eq!(widths.len(), 200);
+        assert!(widths.iter().all(|&w| w > 0));
     }
 }
 
