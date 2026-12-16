@@ -12,6 +12,7 @@ pub const MESSAGE: usize = 2;
 pub const ZOOM: usize = 3;
 pub const EOL: usize = 4;
 pub const ENCODING: usize = 5;
+pub const MODE: usize = 6;
 /// Posted to the parent as WM_COMMAND when a clickable message is clicked.
 pub const MESSAGE_CLICKED: u16 = 0x7F01;
 
@@ -29,7 +30,7 @@ pub struct Status {
     pub hwnd: HWND,
     font: HFONT,
     dpi: u32,
-    texts: [Vec<u16>; 6],
+    texts: [Vec<u16>; 7],
     /// The message part is clickable (hand cursor, WM_COMMAND MESSAGE_CLICKED).
     pub link: bool,
 }
@@ -86,20 +87,6 @@ impl Status {
         }
     }
 
-    fn joined_text(&self) -> Vec<u16> {
-        let mut out = Vec::new();
-        for t in &self.texts {
-            if t.is_empty() {
-                continue;
-            }
-            if !out.is_empty() {
-                out.extend_from_slice(&[b' ' as u16, b'|' as u16, b' ' as u16]);
-            }
-            out.extend_from_slice(t);
-        }
-        out
-    }
-
     /// Is client x inside the message text (not just its slot)?
     fn over_message(&self, x: i32) -> bool {
         let t = &self.texts[MESSAGE];
@@ -121,10 +108,35 @@ impl Status {
         }
     }
 
+    /// Combined status text for accessibility and UI automation (WM_GETTEXT).
+    fn combined_wide(&self) -> Vec<u16> {
+        let order = [MODE, POS, CHARS, MESSAGE, ZOOM, EOL, ENCODING];
+        let mut out: Vec<u16> = Vec::new();
+        for &idx in &order {
+            if !self.texts[idx].is_empty() {
+                if !out.is_empty() {
+                    out.extend_from_slice(&[b' ' as u16, b'|' as u16, b' ' as u16]);
+                }
+                out.extend_from_slice(&self.texts[idx]);
+            }
+        }
+        out
+    }
+
     /// Left/right x of every part for a bar `width` wide.
-    fn parts(&self, hdc: HDC, width: i32) -> [(i32, i32); 6] {
-        let mut out = [(0, 0); 6];
+    fn parts(&self, hdc: HDC, width: i32) -> [(i32, i32); 7] {
+        let mut out = [(0, 0); 7];
         let mut x = self.s(INSET);
+        if !self.texts[MODE].is_empty() {
+            let t = &self.texts[MODE];
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe { DrawTextW(hdc, t.as_ptr(), t.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX) };
+            let w = self.s(64).max(r.right + 2 * self.s(PAD));
+            out[MODE] = (x, x + w);
+            x += w;
+        } else {
+            out[MODE] = (x, x);
+        }
         for (part, min) in [POS, CHARS].into_iter().zip(LEFT_MIN) {
             let t = &self.texts[part];
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -161,7 +173,8 @@ impl Status {
                     SelectObject(hdc, old);
                     let mid = (rc.top + 1 + rc.bottom) / 2;
                     for (i, (l, r)) in parts.iter().enumerate() {
-                        if i != POS && r > l {
+                        let first_visible = if self.texts[MODE].is_empty() { POS } else { MODE };
+                        if i != first_visible && r > l {
                             let sep = RECT { left: *l, top: mid - self.s(9), right: *l + 1, bottom: mid + self.s(9) };
                             glass.fill_alpha(&sep, p.separator, 90);
                         }
@@ -170,7 +183,8 @@ impl Status {
                             continue;
                         }
                         let tr = RECT { left: l + self.s(PAD), top: rc.top + 1, right: r - self.s(4), bottom: rc.bottom };
-                        glass.draw_text(self.font, t, &tr, p.text_secondary, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                        let col = if i == MODE { p.text } else { p.text_secondary };
+                        glass.draw_text(self.font, t, &tr, col, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
                     }
                     glass.blit_to(hdc, 0, 0);
                     EndPaint(self.hwnd, &ps);
@@ -184,7 +198,8 @@ impl Status {
             SetTextColor(hdc, p.text_secondary);
             let mid = (rc.top + 1 + rc.bottom) / 2;
             for (i, (l, r)) in self.parts(hdc, rc.right).iter().enumerate() {
-                if i != POS && r > l {
+                let first_visible = if self.texts[MODE].is_empty() { POS } else { MODE };
+                if i != first_visible && r > l {
                     let sep = RECT { left: *l, top: mid - self.s(9), right: *l + 1, bottom: mid + self.s(9) };
                     theme::fill(hdc, &sep, p.separator);
                 }
@@ -192,6 +207,7 @@ impl Status {
                 if t.is_empty() || r <= l {
                     continue; // an empty Vec's pointer is dangling; DrawText may still touch it
                 }
+                SetTextColor(hdc, if i == MODE { p.text } else { p.text_secondary });
                 let mut tr = RECT { left: l + self.s(PAD), top: rc.top + 1, right: r - self.s(4), bottom: rc.bottom };
                 DrawTextW(hdc, t.as_ptr(), t.len() as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             }
@@ -215,19 +231,20 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_ERASEBKGND => 1,
         WM_GETTEXTLENGTH => {
             if let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) {
-                return app.status.joined_text().len() as isize;
+                return app.status.combined_wide().len() as isize;
             }
             0
         }
         WM_GETTEXT => {
             if let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) {
-                if wparam == 0 || lparam == 0 {
+                let max = wparam;
+                let dst = lparam as *mut u16;
+                if max == 0 || dst.is_null() {
                     return 0;
                 }
-                let text = app.status.joined_text();
-                let n = text.len().min(wparam - 1);
-                let dst = lparam as *mut u16;
-                std::ptr::copy_nonoverlapping(text.as_ptr(), dst, n);
+                let src = app.status.combined_wide();
+                let n = src.len().min(max - 1);
+                std::ptr::copy_nonoverlapping(src.as_ptr(), dst, n);
                 *dst.add(n) = 0;
                 return n as isize;
             }
