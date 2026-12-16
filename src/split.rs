@@ -264,4 +264,101 @@ mod tests {
         assert!(!s.toggle_markdown_live());
         assert!(!s.is_open());
     }
+
+    #[test]
+    fn ratio_and_layout_clamping_boundaries() {
+        // Non-zero area_left and even splitter_w verify exact center calculation.
+        let r = SplitState::ratio_from_x(100, 1010, 10, 160, 355);
+        assert!((r - 0.25).abs() < 1e-5, "got {r}");
+
+        // Narrow area where min_pane > usable / 2 clamps to 0.50 on both sides.
+        let r_narrow_lo = SplitState::ratio_from_x(50, 210, 10, 150, 50);
+        let r_narrow_hi = SplitState::ratio_from_x(50, 210, 10, 150, 300);
+        assert!((r_narrow_lo - 0.50).abs() < 1e-5, "got {r_narrow_lo}");
+        assert!((r_narrow_hi - 0.50).abs() < 1e-5, "got {r_narrow_hi}");
+
+        // Large min_pane caps right side below MAX_RATIO (usable=1000, usable-min_p=700 => 0.70).
+        let r_right = SplitState::ratio_from_x(100, 1010, 10, 300, 1200);
+        assert!((r_right - 0.70).abs() < 1e-5, "got {r_right}");
+
+        // Exact minimum width (2*160 + 5 = 325) fits cleanly.
+        let mut s = SplitState::default();
+        assert!(!s.is_markdown_live());
+        assert!(!s.is_same_doc());
+        s.toggle_markdown_live();
+        assert!(!s.is_same_doc());
+        let exact = s.compute_layout(0, 325, 5, 160).expect("exact min width fits");
+        assert_eq!(exact.left, (0, 160));
+        assert_eq!(exact.splitter, (160, 5));
+        assert_eq!(exact.right, (165, 160));
+
+        // High ratio is clamped by usable - min_p (usable=400, min_p=150 => left_w=250).
+        s.set_ratio(0.80);
+        let clamped = s.compute_layout(0, 410, 10, 150).expect("fits");
+        assert_eq!(clamped.left, (0, 250));
+        assert_eq!(clamped.right, (260, 150));
+
+        s.close();
+        assert!(!s.is_open());
+        assert!(!s.is_markdown_live());
+    }
+
+    #[test]
+    fn tab_split_selection_close_and_active_change_edges() {
+        let mut s = SplitState::default();
+        // toggle_tab_split picks cur + 1 when available, else cur - 1.
+        assert!(s.toggle_tab_split(0, 2));
+        assert!(!s.is_same_doc());
+        assert!(!s.is_markdown_live());
+        assert_eq!(s.secondary_tab(), Some(1));
+        s.close();
+
+        assert!(s.toggle_tab_split(1, 2));
+        assert_eq!(s.secondary_tab(), Some(0));
+        s.close();
+
+        assert!(s.toggle_tab_split(1, 3));
+        assert_eq!(s.secondary_tab(), Some(2));
+        s.close();
+
+        assert!(s.toggle_tab_split(2, 3));
+        assert_eq!(s.secondary_tab(), Some(1));
+
+        // on_tab_closed: closing a tab before secondary shifts secondary down by 1.
+        s.close();
+        assert!(s.toggle_tab_split(1, 3)); // secondary = 2
+        s.on_tab_closed(0, 3, 0);
+        assert_eq!(s.secondary_tab(), Some(1));
+
+        // on_tab_closed: closing when shifted secondary collides with new_cur turns split off.
+        s.close();
+        assert!(s.toggle_tab_split(1, 3)); // secondary = 2
+        s.on_tab_closed(0, 2, 1); // adjusted=1 == new_cur=1
+        assert!(!s.is_open());
+
+        // on_tab_closed: remaining < 2 closes split even when closed != secondary.
+        s.toggle_tab_split(0, 2); // secondary = 1
+        s.on_tab_closed(0, 1, 0);
+        assert!(!s.is_open());
+
+        // on_active_tab_changed: tab_count < 2 closes split.
+        s.toggle_tab_split(0, 2);
+        s.on_active_tab_changed(0, 0, 1);
+        assert!(!s.is_open());
+
+        // on_active_tab_changed: prev_cur == tab_count falls back to neighbor (new_cur - 1).
+        s.toggle_tab_split(0, 2); // secondary = 1
+        s.on_active_tab_changed(2, 1, 2);
+        assert_eq!(s.secondary_tab(), Some(0));
+
+        // on_active_tab_changed: prev_cur == new_cur with room ahead picks new_cur + 1.
+        s.close();
+        s.toggle_tab_split(0, 3); // secondary = 1
+        s.on_active_tab_changed(1, 1, 3);
+        assert_eq!(s.secondary_tab(), Some(2));
+
+        // on_active_tab_changed: prev_cur == new_cur at last tab picks new_cur - 1.
+        s.on_active_tab_changed(2, 2, 3);
+        assert_eq!(s.secondary_tab(), Some(1));
+    }
 }

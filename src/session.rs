@@ -373,4 +373,58 @@ mod tests {
         assert_eq!(read_buffer(&dir, "not_a_tab.txt"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn default_dir_encoding_escaping_and_clear_session_boundaries() {
+        let def = default_session_dir().expect("LOCALAPPDATA or USERPROFILE set");
+        assert_eq!(def.file_name().and_then(|s| s.to_str()), Some("session"));
+        assert_eq!(
+            def.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()),
+            Some("RENotepad")
+        );
+
+        let dir = temp_dir("escape_and_clear");
+        let special_path = "C:\\work\\tab\tline\r\nname.txt".to_string();
+        let snap = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![
+                SessionTab {
+                    id: 1,
+                    path: Some(special_path.clone()),
+                    modified: true,
+                    encoding: Encoding::Utf16Be,
+                    caret: 7,
+                    buffer_file: Some(buffer_filename(1)),
+                },
+                SessionTab {
+                    id: 2,
+                    path: Some(r"C:workle.txt".into()),
+                    modified: false,
+                    encoding: Encoding::Utf16Le,
+                    caret: 0,
+                    buffer_file: None,
+                },
+                SessionTab {
+                    id: 3,
+                    path: Some(r"C:workom.txt".into()),
+                    modified: false,
+                    encoding: Encoding::Utf8Bom,
+                    caret: 2,
+                    buffer_file: None,
+                },
+            ],
+        };
+        save_snapshot_to(&dir, &snap, &[(buffer_filename(1), "be text".into())]).unwrap();
+        let loaded = load_snapshot_from(&dir).expect("snapshot exists");
+        assert_eq!(loaded, snap);
+
+        // clear_session removes safe buffer files and .tmp files, while preserving unrelated files.
+        std::fs::write(dir.join("session.dat.tmp"), b"stale").unwrap();
+        std::fs::write(dir.join("keep.txt"), b"keep").unwrap();
+        clear_session(&dir);
+        assert!(!dir.join(buffer_filename(1)).exists());
+        assert!(!dir.join("session.dat.tmp").exists());
+        assert!(dir.join("keep.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
