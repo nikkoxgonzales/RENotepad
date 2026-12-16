@@ -374,7 +374,7 @@ try {
       if ($joined -match '\u5206\u5c4f') { $viewFound = $true; $viewText = $joined }
     }
   }
-  Check 'zh-CN View menu contains localized split items' ($viewFound -and ($viewText -match '\u5e76\u6392\u5206\u5c4f\u89c6\u56fe') -and ($viewText -match '\u5b9e\u65f6\u9884\u89c8\u5206\u5c4f')) $true
+  Check 'zh-CN View menu contains localized split items' ($viewFound -and ($viewText -match '\u5206\u5c4f\u89c6\u56fe') -and ($viewText -match '\u5206\u5c4f\u5b9e\u65f6\u9884\u89c8')) $true
   Check 'zh-CN View menu has no stray English split labels' (($viewText -notmatch 'Split view') -and ($viewText -notmatch 'Markdown live preview')) $true
   [Q]::PostMessageW($main5, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Check 'section 5 window closes cleanly' ($p5.WaitForExit(4000)) $true
