@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
     GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
 };
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, PathCompactPathExW, SetWindowSubclass, HDROP};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -108,6 +108,14 @@ const IDM_LANG_EN: u16 = 78;
 const IDM_LANG_ZH_CN: u16 = 79;
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
+const IDM_SPLIT_OFF: u16 = 82;
+const IDM_SPLIT_COLUMNS: u16 = 83;
+const IDM_SPLIT_ROWS: u16 = 84;
+const IDM_SPLIT_GRID: u16 = 85;
+const IDM_SPLIT_BSP: u16 = 86;
+const IDM_SPLIT_MAIN_STACK: u16 = 87;
+const IDM_SPLIT_ADD_PANE: u16 = 88;
+const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -344,8 +352,8 @@ pub struct App {
     split_hover: bool,
     /// Vertical side-by-side split view state (Off by default).
     view_split: split::SplitState,
-    view_split_drag: bool,
-    view_split_hover: bool,
+    view_split_drag: Option<usize>,
+    view_split_hover: Option<usize>,
     split_clone_edit: HWND,
     split_syncing: bool,
     /// Sidebar header button hover & press states.
@@ -353,6 +361,8 @@ pub struct App {
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
+    /// Split pane currently targeted during internal folder-pane drag-and-drop.
+    drag_target_pane: Option<usize>,
     /// The tab path the pane last showed in bold (None = show it again).
     revealed: Option<Option<String>>,
     /// The focus was in the folder pane when the window was deactivated.
@@ -450,13 +460,14 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             split_drag: None,
             split_hover: false,
             view_split: split::SplitState::default(),
-            view_split_drag: false,
-            view_split_hover: false,
+            view_split_drag: None,
+            view_split_hover: None,
             split_clone_edit: std::ptr::null_mut(),
             split_syncing: false,
             pane_hdr_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
+            drag_target_pane: None,
             revealed: None,
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
@@ -692,6 +703,19 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_PREVIEW, tr.view_markdown_preview);
         add(view, IDM_SPLIT_MARKDOWN, tr.view_split_markdown);
         add(view, IDM_SPLIT_TABS, tr.view_split_tabs);
+        let split_menu = CreatePopupMenu();
+        add(split_menu, IDM_SPLIT_OFF, tr.split_single);
+        sep(split_menu);
+        add(split_menu, IDM_SPLIT_COLUMNS, tr.split_columns);
+        add(split_menu, IDM_SPLIT_ROWS, tr.split_rows);
+        add(split_menu, IDM_SPLIT_GRID, tr.split_grid);
+        add(split_menu, IDM_SPLIT_BSP, tr.split_bsp);
+        add(split_menu, IDM_SPLIT_MAIN_STACK, tr.split_main_stack);
+        sep(split_menu);
+        add(split_menu, IDM_SPLIT_ADD_PANE, tr.split_add_pane);
+        add(split_menu, IDM_SPLIT_CLOSE_PANE, tr.split_close_pane);
+        let sw = wide(tr.btn_split_view);
+        AppendMenuW(view, MF_POPUP, split_menu as usize, sw.as_ptr());
 
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, tr.settings_dark_mode);
@@ -772,7 +796,7 @@ impl App {
     }
 
     fn overlay_active(&self) -> bool {
-        !self.preview().is_null()
+        (!self.preview().is_null() && !self.view_split.is_markdown_live())
             || !self.image_view().is_null()
             || !self.table_view().is_null()
             || !self.pdf_view().is_null()
@@ -797,7 +821,7 @@ impl App {
             return iv;
         }
         let p = self.preview();
-        if p.is_null() { self.edit() } else { p }
+        if p.is_null() || self.view_split.is_markdown_live() { self.edit() } else { p }
     }
 
     fn make_font(&mut self) {
@@ -1013,7 +1037,8 @@ impl App {
             let height = (rc.bottom - sh - top).max(0);
             let pane = self.pane_width();
             let left = self.editor_left();
-            let dragging = self.split_drag.is_some() || self.view_split_drag;
+            let dragging = self.split_drag.is_some() || self.view_split_drag.is_some();
+            let multi_geo = self.multi_split_geo();
             let split_geo = self.view_split.compute_layout(left, (rc.right - left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
             let tree = self.explorer.hwnd;
             let edit = self.edit();
@@ -1024,7 +1049,7 @@ impl App {
             let g = self.gate();
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let mut hdwp = BeginDeferWindowPos(8);
+            let mut hdwp = BeginDeferWindowPos(12);
             let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
                 if !hdwp.is_null() {
                     hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
@@ -1048,12 +1073,36 @@ impl App {
 
             let gut_vis = !self.gutter.hwnd.is_null() && (GetWindowLongW(self.gutter.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if gw > 0 {
-                defer(self.gutter.hwnd, left, top, gw, height, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
+                let (gx, gy, gh) = if let (true, Some(ref mg)) = (self.view_split.is_multi(), &multi_geo) {
+                    let ap = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
+                    let pr = mg.panes[ap];
+                    (pr.left, pr.top, pr.height())
+                } else {
+                    (left, top, height)
+                };
+                defer(self.gutter.hwnd, gx, gy, gw, gh, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
             } else if gut_vis {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
             }
 
-            if !edit.is_null() {
+            if let (true, Some(ref mg)) = (self.view_split.is_multi(), &multi_geo) {
+                let panes = self.view_split.panes().to_vec();
+                let active_pane = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
+                for (pane_idx, &tab_idx) in panes.iter().enumerate() {
+                    if pane_idx < mg.panes.len() && tab_idx < self.docs.len() {
+                        let pr = mg.panes[pane_idx];
+                        let h = self.docs[tab_idx].edit;
+                        if !h.is_null() {
+                            let (ex, ew) = if pane_idx == active_pane && gw > 0 {
+                                (pr.left + gw, (pr.width() - gw).max(0))
+                            } else {
+                                (pr.left, pr.width())
+                            };
+                            defer(h, ex, pr.top, ew, pr.height(), flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+                        }
+                    }
+                }
+            } else if !edit.is_null() {
                 let (x, y, w, h) = self.edit_rect();
                 let ef = if dragging { flags | SWP_NOCOPYBITS } else { flags };
                 defer(edit, x, y, w, h, ef);
@@ -1066,14 +1115,6 @@ impl App {
                     _ => (left, (rc.right - left).max(0)),
                 };
                 defer(p, px, top, pw, height, flags | SWP_NOCOPYBITS);
-            }
-            if let (Some(sec), Some(g)) = (self.view_split.secondary_tab(), split_geo) {
-                if sec < self.docs.len() && sec != self.cur {
-                    let sec_edit = self.docs[sec].edit;
-                    if !sec_edit.is_null() {
-                        defer(sec_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
-                    }
-                }
             }
             if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
             if !iv.is_null() {
@@ -1107,14 +1148,24 @@ impl App {
                 InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
                 InvalidateRect(self.hwnd, &self.pane_header_rect(), 0);
             }
-            if split_geo.is_some() {
-                InvalidateRect(self.hwnd, &self.view_splitter_rect(), 0);
+            if let Some(ref mg) = multi_geo {
+                for h in &mg.handles {
+                    let hr = pane_rect_to_win(h.rect);
+                    InvalidateRect(self.hwnd, &hr, 0);
+                }
             }
             if gw > 0 {
                 self.gutter.invalidate();
             }
             if !edit.is_null() {
                 self.pad_edit(edit);
+            }
+            if self.view_split.is_multi() {
+                for &tab_idx in self.view_split.panes() {
+                    if tab_idx != self.cur && tab_idx < self.docs.len() && !self.docs[tab_idx].edit.is_null() {
+                        self.pad_edit(self.docs[tab_idx].edit);
+                    }
+                }
             }
             if !p.is_null() {
                 self.pad_edit(p);
@@ -1134,6 +1185,18 @@ impl App {
             let sh = if self.settings.status_bar { self.status.height() } else { 0 };
             let height = (rc.bottom - sh - top).max(0);
             let area_left = self.editor_left();
+            if let Some(mg) = self.multi_split_geo() {
+                let ap = if self.view_split.is_multi() {
+                    self.view_split.active_pane().min(mg.panes.len().saturating_sub(1))
+                } else {
+                    0
+                };
+                let pr = mg.panes[ap];
+                let left = pr.left + self.gutter.width;
+                let (_, h) = self.bars;
+                let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
+                return (left, pr.top, (pr.right - left).max(0), pr.height() + extra_h);
+            }
             let split_geo = self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
             let left = area_left + self.gutter.width;
             let pane_right = split_geo.map_or(rc.right, |g| g.left.0 + g.left.1);
@@ -1183,36 +1246,312 @@ impl App {
         }
     }
 
-    fn view_splitter_rect(&self) -> RECT {
+    fn split_area(&self) -> split::PaneRect {
         let mut rc: RECT = unsafe { std::mem::zeroed() };
         unsafe { GetClientRect(self.hwnd, &mut rc) };
+        let top = self.chrome.top_height();
         let sh = if self.settings.status_bar { self.status.height() } else { 0 };
         let area_left = self.editor_left();
-        match self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX)) {
-            Some(g) => RECT { left: g.splitter.0, top: self.chrome.top_height(), right: g.splitter.0 + g.splitter.1, bottom: rc.bottom - sh },
-            None => RECT { left: 0, top: 0, right: 0, bottom: 0 },
-        }
+        split::PaneRect::new(area_left, top, rc.right.max(area_left), (rc.bottom - sh).max(top))
     }
 
-    fn on_view_splitter(&self, x: i32, y: i32) -> bool {
-        let r = self.view_splitter_rect();
-        r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    fn multi_split_geo(&self) -> Option<split::MultiSplitGeometry> {
+        self.view_split.compute_multi_layout(self.split_area(), self.s(SPLIT_W), self.s(split::MIN_PANE_PX))
+    }
+
+    fn hit_split_handle(&self, x: i32, y: i32) -> Option<usize> {
+        let mg = self.multi_split_geo()?;
+        mg.handles.iter().position(|h| h.rect.contains(x, y))
+    }
+
+    pub(super) fn hit_split_pane(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.view_split.is_multi() {
+            return None;
+        }
+        let mg = self.multi_split_geo()?;
+        mg.panes.iter().position(|r| r.contains(x, y))
+    }
+
+    fn view_splitter_rect(&self) -> RECT {
+        let Some(mg) = self.multi_split_geo() else {
+            return RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        };
+        let mut iter = mg.handles.iter();
+        let Some(first) = iter.next() else {
+            return RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        };
+        let mut u = pane_rect_to_win(first.rect);
+        for h in iter {
+            let r = pane_rect_to_win(h.rect);
+            u.left = u.left.min(r.left);
+            u.top = u.top.min(r.top);
+            u.right = u.right.max(r.right);
+            u.bottom = u.bottom.max(r.bottom);
+        }
+        u
     }
 
     fn paint_view_splitter(&self, hdc: HDC) {
-        let r = self.view_splitter_rect();
-        if r.right <= r.left {
+        let Some(mg) = self.multi_split_geo() else {
+            return;
+        };
+        let p = theme::palette();
+        for (idx, h) in mg.handles.iter().enumerate() {
+            let r = pane_rect_to_win(h.rect);
+            if r.right <= r.left || r.bottom <= r.top {
+                continue;
+            }
+            theme::fill_opaque(hdc, &r, p.surface);
+            let active = self.view_split_drag == Some(idx) || self.view_split_hover == Some(idx);
+            let col = if active { p.accent } else { p.line };
+            let bar = if active { self.s(2).max(2) } else { self.s(1).max(1) };
+            let line_r = match h.axis {
+                split::SplitAxis::Vertical => {
+                    let x = r.left + (r.right - r.left - bar) / 2;
+                    RECT { left: x, top: r.top, right: x + bar, bottom: r.bottom }
+                }
+                split::SplitAxis::Horizontal => {
+                    let y = r.top + (r.bottom - r.top - bar) / 2;
+                    RECT { left: r.left, top: y, right: r.right, bottom: y + bar }
+                }
+            };
+            theme::fill_opaque(hdc, &line_r, col);
+        }
+    }
+
+    fn apply_split_visibility(&mut self) {
+        let md_live = self.view_split.is_markdown_live();
+        let multi_panes: Vec<usize> = self.view_split.panes().to_vec();
+        unsafe {
+            for (k, d) in self.docs.iter().enumerate() {
+                let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
+                let has_overlay = (!d.preview.is_null() && !(k == self.cur && md_live))
+                    || !d.image_view.is_null()
+                    || !d.table_view.is_null()
+                    || !d.pdf_view.is_null()
+                    || !d.gate.is_null();
+                let show_edit = (k == self.cur || in_multi) && !has_overlay;
+                ShowWindow(d.edit, if show_edit { SW_SHOW } else { SW_HIDE });
+                if k != self.cur && !d.preview.is_null() {
+                    ShowWindow(d.preview, SW_HIDE);
+                }
+            }
+        }
+        if !self.view_split.is_same_doc() {
+            self.destroy_split_clone_edit();
+        }
+        self.layout();
+        self.fit_scrollbars();
+        self.invalidate_chrome();
+        self.update_status();
+    }
+
+    fn turn_off_split(&mut self) {
+        if self.view_split.is_markdown_live() {
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+            if !p.is_null() {
+                unsafe { DestroyWindow(p) };
+            }
+        }
+        self.view_split.close();
+        self.apply_split_visibility();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    fn set_split_layout(&mut self, layout: split::SplitLayout) {
+        if self.view_split.is_markdown_live() {
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+            if !p.is_null() {
+                unsafe { DestroyWindow(p) };
+            }
+        }
+        self.destroy_split_clone_edit();
+        let mut panes = if self.view_split.is_multi() {
+            self.view_split.panes().to_vec()
+        } else {
+            vec![self.cur]
+        };
+        let desired_min = match layout {
+            split::SplitLayout::Columns | split::SplitLayout::Rows => 2,
+            split::SplitLayout::Grid | split::SplitLayout::Bsp | split::SplitLayout::MainStack => {
+                self.docs.len().clamp(2, split::MAX_PANES)
+            }
+        };
+        for idx in 0..self.docs.len() {
+            if panes.len() >= desired_min {
+                break;
+            }
+            if !panes.contains(&idx) {
+                panes.push(idx);
+            }
+        }
+        let saved_cur = self.cur;
+        while panes.len() < 2 {
+            self.new_tab();
+            let new_idx = self.cur;
+            if !panes.contains(&new_idx) {
+                panes.push(new_idx);
+            }
+        }
+        self.cur = saved_cur.min(self.docs.len() - 1);
+        let active_pane = panes.iter().position(|&t| t == self.cur).unwrap_or(0);
+        self.view_split.set_multi_layout(layout, panes, active_pane);
+        self.apply_split_visibility();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    fn add_split_pane(&mut self) {
+        if self.view_split.pane_count() >= split::MAX_PANES {
             return;
         }
-        let p = theme::palette();
-        let col = if self.view_split_drag {
-            p.accent
-        } else if self.view_split_hover {
-            p.separator
+        if !self.view_split.is_multi() {
+            self.set_split_layout(split::SplitLayout::Columns);
+            return;
+        }
+        let layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
+        let mut panes = self.view_split.panes().to_vec();
+        let next_tab = (0..self.docs.len()).find(|i| !panes.contains(i)).unwrap_or_else(|| {
+            self.new_tab();
+            self.cur
+        });
+        panes.push(next_tab);
+        let new_active = panes.len() - 1;
+        self.cur = next_tab;
+        self.view_split.set_multi_layout(layout, panes, new_active);
+        self.apply_split_visibility();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    fn close_split_pane(&mut self) {
+        if self.view_split.is_markdown_live() {
+            self.turn_off_split();
+            return;
+        }
+        if let Some(keep_tab) = self.view_split.close_active_pane() {
+            if keep_tab < self.docs.len() {
+                self.cur = keep_tab;
+            }
+        }
+        self.apply_split_visibility();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    pub(super) fn open_path_in_split_pane(&mut self, path: &str, slot: Option<usize>) {
+        let prev_cur = self.cur;
+        let prev_layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
+        let was_multi = self.view_split.is_multi();
+        let prev_panes = self.view_split.panes().to_vec();
+        self.open_path(path, None);
+        let opened_tab = self.cur;
+        if self.view_split.is_markdown_live() {
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+            if !p.is_null() {
+                unsafe { DestroyWindow(p) };
+            }
+        }
+        self.destroy_split_clone_edit();
+        let mut panes = if was_multi {
+            prev_panes
+        } else if prev_cur != opened_tab && prev_cur < self.docs.len() {
+            vec![prev_cur, opened_tab]
         } else {
-            p.line
+            vec![opened_tab]
         };
-        theme::fill_opaque(hdc, &r, col);
+        let target_pane = match slot {
+            Some(s) => {
+                let s = s.min(split::MAX_PANES - 1);
+                while panes.len() <= s {
+                    if let Some(other) = (0..self.docs.len()).find(|i| !panes.contains(i) && *i != opened_tab) {
+                        panes.push(other);
+                    } else {
+                        panes.push(opened_tab);
+                    }
+                }
+                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
+                    if existing != s {
+                        panes.swap(existing, s);
+                    }
+                } else {
+                    panes[s] = opened_tab;
+                }
+                s
+            }
+            None => {
+                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
+                    if panes.len() == 1 {
+                        if let Some(other) = (0..self.docs.len()).find(|&i| i != opened_tab) {
+                            panes.insert(0, other);
+                            1
+                        } else {
+                            existing
+                        }
+                    } else {
+                        existing
+                    }
+                } else if panes.len() < split::MAX_PANES {
+                    panes.push(opened_tab);
+                    panes.len() - 1
+                } else {
+                    let last = panes.len() - 1;
+                    panes[last] = opened_tab;
+                    last
+                }
+            }
+        };
+        if panes.len() >= 2 {
+            self.view_split.set_multi_layout(prev_layout, panes, target_pane);
+        }
+        self.cur = opened_tab;
+        self.apply_split_visibility();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    fn show_split_menu(&mut self) {
+        let l = self.chrome_layout();
+        let Some(r) = l.split_view else { return };
+        unsafe {
+            let m = CreatePopupMenu();
+            let tr = i18n::tr();
+            let add = |id: u16, s: &str, checked: bool, enabled: bool| {
+                let w = wide(s);
+                let mut flags = MF_STRING;
+                if checked {
+                    flags |= MF_CHECKED;
+                }
+                if !enabled {
+                    flags |= MF_GRAYED;
+                }
+                AppendMenuW(m, flags, id as usize, w.as_ptr());
+            };
+            let sep = || {
+                AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            };
+            let lk = self.view_split.layout_kind();
+            add(IDM_SPLIT_OFF, tr.split_single, !self.view_split.is_open(), true);
+            sep();
+            add(IDM_SPLIT_COLUMNS, tr.split_columns, lk == Some(split::SplitLayout::Columns), true);
+            add(IDM_SPLIT_ROWS, tr.split_rows, lk == Some(split::SplitLayout::Rows), true);
+            add(IDM_SPLIT_GRID, tr.split_grid, lk == Some(split::SplitLayout::Grid), true);
+            add(IDM_SPLIT_BSP, tr.split_bsp, lk == Some(split::SplitLayout::Bsp), true);
+            add(IDM_SPLIT_MAIN_STACK, tr.split_main_stack, lk == Some(split::SplitLayout::MainStack), true);
+            sep();
+            let is_md = self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(markdown::is_markdown);
+            add(IDM_SPLIT_MARKDOWN, tr.view_split_markdown, self.view_split.is_markdown_live(), is_md);
+            sep();
+            add(IDM_SPLIT_ADD_PANE, tr.split_add_pane, false, self.view_split.pane_count() < split::MAX_PANES);
+            add(IDM_SPLIT_CLOSE_PANE, tr.split_close_pane, false, self.view_split.is_open());
+
+            let mut pt = POINT { x: r.left, y: r.bottom };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            if cmd != 0 {
+                self.command(cmd as u16);
+            }
+        }
     }
 
     fn destroy_split_clone_edit(&mut self) {
@@ -1469,6 +1808,7 @@ impl App {
             None
         };
         self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
+        self.chrome.split_active = self.view_split.is_open();
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         self.chrome.pane = Some(self.pane_on());
@@ -2115,16 +2455,17 @@ impl App {
             }
         }
         let md_live = self.view_split.is_markdown_live();
-        let sec_tab = self.view_split.secondary_tab();
+        let multi_panes: Vec<usize> = self.view_split.panes().to_vec();
         self.bracket_rects = [None, None];
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
+                let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
                 let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
                     || !d.image_view.is_null()
                     || !d.table_view.is_null()
                     || !d.pdf_view.is_null()
                     || !d.gate.is_null();
-                if (k != i && Some(k) != sec_tab) || has_overlay {
+                if (k != i && !in_multi) || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
                 if k != i && !d.preview.is_null() {
@@ -2154,9 +2495,9 @@ impl App {
                 SetFocus(self.edit());
             } else {
                 ShowWindow(self.view(), SW_SHOW);
-                if let Some(s) = self.view_split.secondary_tab() {
-                    if s < self.docs.len() {
-                        ShowWindow(self.docs[s].edit, SW_SHOW);
+                for &tab_idx in self.view_split.panes() {
+                    if tab_idx < self.docs.len() {
+                        ShowWindow(self.docs[tab_idx].edit, SW_SHOW);
                     }
                 }
                 SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
@@ -2885,6 +3226,15 @@ impl App {
             ck(IDM_SPLIT_MARKDOWN, self.view_split.is_markdown_live());
             en(IDM_SPLIT_TABS, !self.docs.is_empty());
             ck(IDM_SPLIT_TABS, self.view_split.is_split_editor());
+            let lk = self.view_split.layout_kind();
+            ck(IDM_SPLIT_OFF, !self.view_split.is_open());
+            ck(IDM_SPLIT_COLUMNS, lk == Some(split::SplitLayout::Columns));
+            ck(IDM_SPLIT_ROWS, lk == Some(split::SplitLayout::Rows));
+            ck(IDM_SPLIT_GRID, lk == Some(split::SplitLayout::Grid));
+            ck(IDM_SPLIT_BSP, lk == Some(split::SplitLayout::Bsp));
+            ck(IDM_SPLIT_MAIN_STACK, lk == Some(split::SplitLayout::MainStack));
+            en(IDM_SPLIT_ADD_PANE, self.view_split.pane_count() < split::MAX_PANES);
+            en(IDM_SPLIT_CLOSE_PANE, self.view_split.is_open());
             en(IDM_FIND, has_text || has_table);
             en(IDM_FIND_NEXT, has_text);
             en(IDM_FIND_PREV, has_text);
@@ -3178,6 +3528,14 @@ impl App {
                 }
                 IDM_SPLIT_MARKDOWN => self.toggle_markdown_live_split(),
                 IDM_SPLIT_TABS => self.toggle_tab_split(),
+                IDM_SPLIT_OFF => self.turn_off_split(),
+                IDM_SPLIT_COLUMNS => self.set_split_layout(split::SplitLayout::Columns),
+                IDM_SPLIT_ROWS => self.set_split_layout(split::SplitLayout::Rows),
+                IDM_SPLIT_GRID => self.set_split_layout(split::SplitLayout::Grid),
+                IDM_SPLIT_BSP => self.set_split_layout(split::SplitLayout::Bsp),
+                IDM_SPLIT_MAIN_STACK => self.set_split_layout(split::SplitLayout::MainStack),
+                IDM_SPLIT_ADD_PANE => self.add_split_pane(),
+                IDM_SPLIT_CLOSE_PANE => self.close_split_pane(),
                 IDM_FILE_ASSOC => {
                     if assoc::show_dialog(self.hwnd) {
                         self.refresh_default_btn();
@@ -3370,6 +3728,10 @@ fn point(lparam: LPARAM) -> (i32, i32) {
     ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32)
 }
 
+fn pane_rect_to_win(r: split::PaneRect) -> RECT {
+    RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
 fn hit_from_ht(ht: u32) -> Hit {
     match ht {
         HTMINBUTTON => Hit::Min,
@@ -3495,41 +3857,50 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 GetClientRect(hwnd, &mut rc);
                 let sh = if a.settings.status_bar { a.status.height() } else { 0 };
                 let over_editor = y < rc.bottom - sh && (y < a.chrome.top_height() || x >= a.editor_left());
+                let target = if over_editor { a.hit_split_pane(x, y) } else { None };
+                if target != a.drag_target_pane {
+                    a.drag_target_pane = target;
+                }
                 SetCursor(LoadCursorW(std::ptr::null_mut(), if over_editor { IDC_HAND } else { IDC_NO }));
                 return 0;
             }
-            if a.view_split_drag {
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
-                let area_left = a.editor_left();
-                let old_r = a.view_splitter_rect();
-                let ratio = split::SplitState::ratio_from_x(
-                    area_left,
-                    (rc.right - area_left).max(0),
-                    a.s(SPLIT_W),
-                    a.s(split::MIN_PANE_PX),
-                    x,
-                );
-                if (ratio - a.view_split.ratio).abs() < f32::EPSILON {
-                    return 0;
-                }
-                a.view_split.set_ratio(ratio);
-                a.layout();
-                a.fit_scrollbars();
-                let new_r = a.view_splitter_rect();
-                let dirty = RECT {
-                    left: old_r.left.min(new_r.left),
-                    top: old_r.top.min(new_r.top),
-                    right: old_r.right.max(new_r.right),
-                    bottom: old_r.bottom.max(new_r.bottom),
-                };
-                if dirty.right > dirty.left {
-                    RedrawWindow(
-                        hwnd,
-                        &dirty,
-                        std::ptr::null_mut(),
-                        RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
-                    );
+            if let Some(h_idx) = a.view_split_drag {
+                if let Some(mg) = a.multi_split_geo() {
+                    if let Some(handle) = mg.handles.get(h_idx).copied() {
+                        let old_r = pane_rect_to_win(handle.rect);
+                        let ratio = split::SplitState::ratio_from_handle(
+                            &handle,
+                            a.s(SPLIT_W),
+                            a.s(split::MIN_PANE_PX),
+                            x,
+                            y,
+                        );
+                        let prev_ratio = a.view_split.ratios.get(handle.ratio_index).copied().unwrap_or(a.view_split.ratio);
+                        if (ratio - prev_ratio).abs() < f32::EPSILON {
+                            return 0;
+                        }
+                        a.view_split.set_handle_ratio(handle.ratio_index, ratio);
+                        a.layout();
+                        a.fit_scrollbars();
+                        let new_r = a
+                            .multi_split_geo()
+                            .and_then(|g| g.handles.get(h_idx).map(|nh| pane_rect_to_win(nh.rect)))
+                            .unwrap_or(old_r);
+                        let dirty = RECT {
+                            left: old_r.left.min(new_r.left),
+                            top: old_r.top.min(new_r.top),
+                            right: old_r.right.max(new_r.right),
+                            bottom: old_r.bottom.max(new_r.bottom),
+                        };
+                        if dirty.right > dirty.left && dirty.bottom > dirty.top {
+                            RedrawWindow(
+                                hwnd,
+                                &dirty,
+                                std::ptr::null_mut(),
+                                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                            );
+                        }
+                    }
                 }
                 return 0;
             }
@@ -3538,7 +3909,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.split_hover = sh;
                 InvalidateRect(hwnd, &a.splitter_rect(), 0);
             }
-            let vsh = a.on_view_splitter(x, y);
+            let vsh = a.hit_split_handle(x, y);
             if vsh != a.view_split_hover {
                 a.view_split_hover = vsh;
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
@@ -3550,7 +3921,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -3564,8 +3935,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.split_hover = false;
                 InvalidateRect(hwnd, &a.splitter_rect(), 0);
             }
-            if a.view_split_hover {
-                a.view_split_hover = false;
+            if a.view_split_hover.take().is_some() {
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
             }
             if a.pane_hdr_hover.is_some() {
@@ -3581,18 +3951,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.relayout();
                 return 0;
             }
-            if a.on_view_splitter(x, y) {
-                a.view_split.set_ratio(split::DEFAULT_RATIO);
-                a.layout();
-                a.fit_scrollbars();
+            if let Some(h_idx) = a.hit_split_handle(x, y) {
+                if let Some(mg) = a.multi_split_geo() {
+                    if let Some(handle) = mg.handles.get(h_idx) {
+                        let def = if handle.ratio_index == 0 && a.view_split.layout_kind() == Some(split::SplitLayout::MainStack) {
+                            split::MAIN_PANE_RATIO
+                        } else {
+                            split::DEFAULT_RATIO
+                        };
+                        a.view_split.set_handle_ratio(handle.ratio_index, def);
+                        a.layout();
+                        a.fit_scrollbars();
+                    }
+                }
                 return 0;
             }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            if a.on_view_splitter(x, y) {
-                a.view_split_drag = true;
+            if let Some(h_idx) = a.hit_split_handle(x, y) {
+                a.view_split_drag = Some(h_idx);
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
                 SetCapture(hwnd);
                 return 0;
@@ -3613,7 +3992,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             match a.hit(x, y) {
                 Hit::Tab(i) => a.switch_to(i),
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -3673,8 +4052,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
-            if a.view_split_drag {
-                a.view_split_drag = false;
+            if a.view_split_drag.take().is_some() {
                 if GetCapture() == hwnd {
                     ReleaseCapture();
                 }
@@ -3696,6 +4074,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
+                    Hit::SplitView => a.show_split_menu(),
                         Hit::DefaultApp => a.command(IDM_SET_DEFAULT),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
@@ -3749,6 +4128,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if a.pane_hdr_pressed.take().is_some() {
                 InvalidateRect(hwnd, &a.pane_header_rect(), 0);
             }
+            if a.view_split_drag.take().is_some() {
+                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+            }
+            a.drag_target_pane = None;
             a.drag_file = None;
             0
         }
@@ -3756,9 +4139,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
             ScreenToClient(hwnd, &mut pt);
-            if a.on_splitter(pt.x, pt.y) || a.on_view_splitter(pt.x, pt.y) {
+            if a.on_splitter(pt.x, pt.y) {
                 SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
                 return 1;
+            }
+            if let Some(h_idx) = a.view_split_drag.or_else(|| a.hit_split_handle(pt.x, pt.y)) {
+                if let Some(mg) = a.multi_split_geo() {
+                    if let Some(handle) = mg.handles.get(h_idx) {
+                        let cur = match handle.axis {
+                            split::SplitAxis::Vertical => IDC_SIZEWE,
+                            split::SplitAxis::Horizontal => IDC_SIZENS,
+                        };
+                        SetCursor(LoadCursorW(std::ptr::null_mut(), cur));
+                        return 1;
+                    }
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -3855,6 +4250,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
             if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
+                if code == EN_SETFOCUS && a.view_split.is_multi() {
+                    if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
+                        if tab_idx != a.cur {
+                            if let Some(pane_idx) = a.view_split.panes().iter().position(|&t| t == tab_idx) {
+                                a.cur = tab_idx;
+                                a.view_split.set_active_pane(pane_idx);
+                                a.layout();
+                                a.fit_scrollbars();
+                                a.update_title();
+                                a.invalidate_chrome();
+                                a.update_status();
+                            }
+                        }
+                    }
+                }
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
                         EDITED.with(|f| f.set(true));
@@ -3996,6 +4406,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DROPFILES => {
             let drop = wparam as HDROP;
+            let mut drop_pt: POINT = std::mem::zeroed();
+            let has_pt = DragQueryPoint(drop, &mut drop_pt) != 0;
             let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
             let mut paths = Vec::new();
             for i in 0..count {
@@ -4006,9 +4418,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             DragFinish(drop);
+            let target_pane = if has_pt { a.hit_split_pane(drop_pt.x, drop_pt.y) } else { None };
             for p in paths {
                 if std::path::Path::new(&p).is_dir() {
                     a.set_folder(Some(p.into()));
+                } else if let Some(pane) = target_pane {
+                    a.open_path_in_split_pane(&p, Some(pane));
                 } else {
                     a.open_path(&p, None);
                 }
