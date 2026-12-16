@@ -579,7 +579,7 @@ pub fn parse_csv_tsv(text: &str, path: &str) -> TableModel {
 }
 
 fn write_excel_serial(out: &mut String, serial: f64) {
-    if !serial.is_finite() {
+    if !serial.is_finite() || !(-1_000_000.0..=10_000_000.0).contains(&serial) {
         return;
     }
     let mut days = serial.floor() as i64;
@@ -2664,5 +2664,10 @@ David,50,Davao
         // Non-finite serials must not produce a bogus 1899-12-30 date.
         assert_eq!(format_excel_serial(f64::NAN), "");
         assert_eq!(format_excel_serial(f64::INFINITY), "");
+        // Extreme finite serials must not overflow i64 calendar arithmetic.
+        assert_eq!(format_excel_serial(1e20), "");
+        assert_eq!(format_excel_serial(-1e20), "");
+        assert_eq!(format_excel_serial(f64::MAX), "");
+        assert_eq!(format_excel_serial(f64::MIN), "");
     }
 }
