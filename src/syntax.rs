@@ -43,6 +43,8 @@ pub enum Kind {
     Sql,
     /// CSS and SCSS (`.css`, `.scss`).
     Css,
+    /// Org-mode (`.org`).
+    Org,
 }
 
 /// A colored piece of text: [start, end) in UTF-16 units, and its role.
@@ -85,6 +87,7 @@ pub fn kind(path: &str) -> Option<Kind> {
         Some("sh" | "bash" | "zsh" | "ps1" | "psm1" | "psd1") => Some(Kind::Shell),
         Some("sql") => Some(Kind::Sql),
         Some("css" | "scss") => Some(Kind::Css),
+        Some("org") => Some(Kind::Org),
         _ => None,
     }
 }
@@ -332,6 +335,8 @@ enum Open {
     XmlCdata,
     /// A `/* ... */` block comment spanning multiple lines.
     BlockComment,
+    /// An Org-mode `#+BEGIN_SRC ... #+END_SRC` block.
+    OrgSrc,
 }
 
 /// A character that can open a multi-line token in this type: the search
@@ -346,6 +351,7 @@ fn opens_lines(k: Kind, c: u16) -> bool {
         Kind::Rust | Kind::CLike | Kind::Sql | Kind::Css => c == ch(b'/'),
         Kind::Js => c == ch(b'/') || c == ch(b'`'),
         Kind::Shell => c == ch(b'"') || c == ch(b'\''),
+        Kind::Org => c == ch(b'#'),
         Kind::Ini | Kind::Json | Kind::Yaml => false,
     }
 }
@@ -528,6 +534,9 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
         Open::BlockComment => {
             return code_line(k, &mut o, t, ls, le, Open::BlockComment);
         }
+        Open::OrgSrc => {
+            return org_src_line(&mut o, t, ls, le);
+        }
         Open::None => {}
     }
     let s = skip_ws(t, ls, le);
@@ -540,7 +549,7 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
         Kind::Ini => c == ch(b'#') || c == ch(b';'),
         Kind::Properties => c == ch(b'#') || c == ch(b'!'),
         Kind::Python | Kind::Shell => c == ch(b'#'),
-        Kind::Json | Kind::Xml | Kind::Rust | Kind::Js | Kind::CLike | Kind::Sql | Kind::Css => false,
+        Kind::Json | Kind::Xml | Kind::Rust | Kind::Js | Kind::CLike | Kind::Sql | Kind::Css | Kind::Org => false,
     };
     if comment {
         o.push(s, le, COMMENT);
@@ -571,7 +580,209 @@ fn lex_conf(k: Kind, t: &[u16], ls: usize, le: usize, open: Open, out: &mut Vec<
         Kind::Python | Kind::Rust | Kind::Js | Kind::CLike | Kind::Shell | Kind::Sql | Kind::Css => {
             code_line(k, &mut o, t, s, le, Open::None)
         }
+        Kind::Org => org_line(&mut o, t, ls, le),
         Kind::Json => Open::None,
+    }
+}
+
+fn org_src_line(o: &mut Out, t: &[u16], ls: usize, le: usize) -> Open {
+    let s = skip_ws(t, ls, le);
+    if s + 9 <= le && word_is(t, s, s + 9, "#+END_SRC") {
+        o.push(s, le, KEYWORD);
+        return Open::None;
+    }
+    o.push(ls, le, STRING);
+    Open::OrgSrc
+}
+
+fn org_line(o: &mut Out, t: &[u16], ls: usize, le: usize) -> Open {
+    let s = skip_ws(t, ls, le);
+    if s >= le {
+        return Open::None;
+    }
+    if t[s] == ch(b'#') {
+        if s + 1 < le && t[s + 1] == ch(b'+') {
+            if s + 11 <= le && word_is(t, s, s + 11, "#+BEGIN_SRC") {
+                o.push(s, s + 11, KEYWORD);
+                let arg = skip_ws(t, s + 11, le);
+                if arg < le {
+                    o.push(arg, le, ENTITY);
+                }
+                return Open::OrgSrc;
+            }
+            let mut ke = s + 2;
+            while ke < le && !is_ws(t[ke]) && t[ke] != ch(b':') {
+                ke += 1;
+            }
+            if ke < le && t[ke] == ch(b':') {
+                ke += 1;
+            }
+            o.push(s, ke, KEYWORD);
+            let val = skip_ws(t, ke, le);
+            if val < le {
+                o.push(val, le, STRING);
+            }
+            return Open::None;
+        }
+        if s + 1 == le || is_ws(t[s + 1]) {
+            o.push(s, le, COMMENT);
+            return Open::None;
+        }
+    }
+    if t[ls] == ch(b'*') {
+        let mut stars = ls;
+        while stars < le && t[stars] == ch(b'*') {
+            stars += 1;
+        }
+        if stars < le && t[stars] == ch(b' ') {
+            o.push(ls, stars, ENTITY);
+            let mut p = stars + 1;
+            if p + 4 <= le && word_is(t, p, p + 4, "TODO") && (p + 4 == le || is_ws(t[p + 4])) {
+                o.push(p, p + 4, KEYWORD);
+                p = skip_ws(t, p + 4, le);
+            } else if p + 4 <= le && word_is(t, p, p + 4, "DONE") && (p + 4 == le || is_ws(t[p + 4])) {
+                o.push(p, p + 4, CONSTANT);
+                p = skip_ws(t, p + 4, le);
+            }
+            if p + 4 <= le && t[p] == ch(b'[') && t[p + 1] == ch(b'#') && t[p + 3] == ch(b']') {
+                o.push(p, p + 4, VARIABLE);
+                p = skip_ws(t, p + 4, le);
+            }
+            let mut end = le;
+            while end > p && is_ws(t[end - 1]) {
+                end -= 1;
+            }
+            let mut tag_start = None;
+            if end > p + 2 && t[end - 1] == ch(b':') {
+                let mut k = end - 1;
+                while k > p && !is_ws(t[k - 1]) {
+                    k -= 1;
+                }
+                if k > p && t[k] == ch(b':') && end - k >= 3 {
+                    let ok = t[k..end].iter().all(|&c| {
+                        c < 128 && ((c as u8).is_ascii_alphanumeric() || matches!(c as u8, b':' | b'_' | b'@' | b'#' | b'%'))
+                    });
+                    if ok {
+                        tag_start = Some(k);
+                    }
+                }
+            }
+            let title_end = tag_start.unwrap_or(end);
+            if p < title_end {
+                o.push(p, title_end, KEY);
+            }
+            if let Some(ts) = tag_start {
+                o.push(ts, end, VARIABLE);
+            }
+            return Open::None;
+        }
+    }
+    if t[s] == ch(b'|') && s + 1 < le && t[s + 1] == ch(b'-') {
+        let all_sep = t[s..le].iter().all(|&c| matches!(c, x if x == ch(b'|') || x == ch(b'-') || x == ch(b'+') || is_ws(x)));
+        if all_sep {
+            o.push(s, le, COMMENT);
+            return Open::None;
+        }
+    }
+    let mut scan_from = s;
+    if (t[s] == ch(b'-') || t[s] == ch(b'+')) && s + 5 <= le && t[s + 1] == ch(b' ') && t[s + 2] == ch(b'[') && t[s + 4] == ch(b']') {
+        let mark = t[s + 3];
+        if mark == ch(b'X') || mark == ch(b'x') {
+            o.push(s + 2, s + 5, CONSTANT);
+            scan_from = s + 5;
+        } else if mark == ch(b' ') || mark == ch(b'-') {
+            o.push(s + 2, s + 5, KEYWORD);
+            scan_from = s + 5;
+        }
+    }
+    org_inline(o, t, scan_from, le);
+    Open::None
+}
+
+fn org_is_ts(t: &[u16], i: usize, le: usize) -> bool {
+    let d = |k: usize| k < le && (ch(b'0')..=ch(b'9')).contains(&t[k]);
+    i + 10 <= le
+        && d(i) && d(i + 1) && d(i + 2) && d(i + 3)
+        && t[i + 4] == ch(b'-')
+        && d(i + 5) && d(i + 6)
+        && t[i + 7] == ch(b'-')
+        && d(i + 8) && d(i + 9)
+}
+
+fn org_pre_ok(t: &[u16], i: usize, ls: usize) -> bool {
+    if i <= ls {
+        return true;
+    }
+    let c = t[i - 1];
+    is_ws(c) || matches!(c, x if x == ch(b'(') || x == ch(b'[') || x == ch(b'{') || x == ch(b'"') || x == ch(b'\'') || x == ch(b'|'))
+}
+
+fn org_post_ok(t: &[u16], end: usize, le: usize) -> bool {
+    if end + 1 >= le {
+        return true;
+    }
+    let c = t[end + 1];
+    is_ws(c) || matches!(c, x if x == ch(b'.') || x == ch(b',') || x == ch(b';') || x == ch(b':') || x == ch(b'!') || x == ch(b'?') || x == ch(b')') || x == ch(b']') || x == ch(b'}') || x == ch(b'"') || x == ch(b'\'') || x == ch(b'|'))
+}
+
+fn org_inline(o: &mut Out, t: &[u16], ls: usize, le: usize) {
+    let mut i = ls;
+    while i < le {
+        let c = t[i];
+        if c == ch(b'[') && i + 1 < le && t[i + 1] == ch(b'[') {
+            let mut j = i + 2;
+            let mut mid = None;
+            while j + 1 < le {
+                if t[j] == ch(b']') && t[j + 1] == ch(b'[') && mid.is_none() {
+                    mid = Some(j);
+                    j += 2;
+                    continue;
+                }
+                if t[j] == ch(b']') && t[j + 1] == ch(b']') {
+                    if let Some(m) = mid {
+                        o.push(i, m + 2, STRING);
+                        o.push(m + 2, j + 2, ENTITY);
+                    } else {
+                        o.push(i, j + 2, ENTITY);
+                    }
+                    i = j + 2;
+                    break;
+                }
+                j += 1;
+            }
+            if j + 1 < le && i == j + 2 {
+                continue;
+            }
+        }
+        if (c == ch(b'<') || c == ch(b'[')) && org_is_ts(t, i + 1, le) {
+            let close = if c == ch(b'<') { ch(b'>') } else { ch(b']') };
+            let mut j = i + 11;
+            while j < le && t[j] != close {
+                j += 1;
+            }
+            if j < le {
+                o.push(i, j + 1, if c == ch(b'<') { CONSTANT } else { COMMENT });
+                i = j + 1;
+                continue;
+            }
+        }
+        if (c == ch(b'~') || c == ch(b'=') || c == ch(b'*') || c == ch(b'/')) && org_pre_ok(t, i, ls) {
+            let mut j = i + 1;
+            while j < le && t[j] != c {
+                j += 1;
+            }
+            if j < le && j > i + 1 && !is_ws(t[i + 1]) && !is_ws(t[j - 1]) && org_post_ok(t, j, le) {
+                let role = match c {
+                    x if x == ch(b'~') || x == ch(b'=') => STRING,
+                    x if x == ch(b'*') => KEY,
+                    _ => VARIABLE,
+                };
+                o.push(i, j + 1, role);
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
     }
 }
 
@@ -1926,5 +2137,28 @@ mod tests {
         assert_eq!(fr("'static"), Some(VARIABLE));
         assert_eq!(fr("println!"), Some(ENTITY));
     }
-}
 
+    #[test]
+    fn org_mode_colors_headings_todos_tags_timestamps_links_and_blocks() {
+        assert_eq!(kind("notes.org"), Some(Kind::Org));
+        let doc = "#+TITLE: Roadmap\n* TODO Ship v2 :work:release:\n** DONE Archive\nSee <2026-05-01 Fri> and [[https://example.com][Docs]] with *bold* /ital/ ~code~.\n#+BEGIN_SRC rust\nfn main() {}\n#+END_SRC\n";
+        let t = w(doc);
+        let sp = spans(Kind::Org, &t, 0, t.len());
+        let fr = |needle: &str| {
+            let at = doc.find(needle).unwrap();
+            sp.iter().find(|&&(a, _, _)| a == at).map(|&(_, _, r)| r)
+        };
+        assert_eq!(fr("#+TITLE:"), Some(KEYWORD));
+        assert_eq!(fr("Roadmap"), Some(STRING));
+        assert_eq!(fr("TODO"), Some(KEYWORD));
+        assert_eq!(fr(":work:release:"), Some(VARIABLE));
+        assert_eq!(fr("DONE"), Some(CONSTANT));
+        assert_eq!(fr("<2026-05-01 Fri>"), Some(CONSTANT));
+        assert_eq!(fr("*bold*"), Some(KEY));
+        assert_eq!(fr("/ital/"), Some(VARIABLE));
+        assert_eq!(fr("~code~"), Some(STRING));
+        assert_eq!(fr("#+BEGIN_SRC"), Some(KEYWORD));
+        assert_eq!(fr("fn main() {}"), Some(STRING));
+        assert_eq!(fr("#+END_SRC"), Some(KEYWORD));
+    }
+}

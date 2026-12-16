@@ -229,6 +229,7 @@ pub struct Strings {
     pub status_large_file: &'static str,
     pub status_hex_ro: &'static str,
     pub status_binary_ro: &'static str,
+    pub status_org_preview: &'static str,
 
     // Common dialog buttons
     pub dlg_ok: &'static str,
@@ -434,8 +435,9 @@ pub const EN: Strings = Strings {
     status_char_plural: "characters",
     status_of: "of",
     status_large_file: "Large file",
-    status_hex_ro: "Hex, read-only",
-    status_binary_ro: "Binary, read-only",
+    status_hex_ro: "hex, read-only",
+    status_binary_ro: "binary, read-only",
+    status_org_preview: "Org preview",
 
     dlg_ok: "OK",
     dlg_yes: "&Yes",
@@ -638,6 +640,7 @@ pub const ZH_CN: Strings = Strings {
     status_large_file: "大文件",
     status_hex_ro: "十六进制，只读",
     status_binary_ro: "二进制，只读",
+    status_org_preview: "Org 预览",
 
     dlg_ok: "确定",
     dlg_yes: "是(&Y)",
@@ -837,6 +840,7 @@ mod tests {
             ("status_large_file", s.status_large_file),
             ("status_hex_ro", s.status_hex_ro),
             ("status_binary_ro", s.status_binary_ro),
+            ("status_org_preview", s.status_org_preview),
             ("dlg_ok", s.dlg_ok),
             ("dlg_yes", s.dlg_yes),
             ("dlg_no", s.dlg_no),

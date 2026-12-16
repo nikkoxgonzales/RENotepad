@@ -26,6 +26,7 @@ mod jumplist;
 mod lines;
 mod markdown;
 mod mdhtml;
+mod org;
 mod pdf_edit;
 mod pdf_view;
 #[cfg(test)]
