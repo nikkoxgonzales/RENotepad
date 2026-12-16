@@ -343,4 +343,115 @@ mod tests {
         assert_eq!(h.saved, None);
         assert_eq!(h.units, MAX_STEPS);
     }
+
+    #[test]
+    fn diff_handles_multi_block_prefix_and_suffix() {
+        let mut old = vec![b'a' as u16; 1200];
+        old.extend(w("OLD"));
+        old.extend(vec![b'b' as u16; 1200]);
+
+        let mut new = vec![b'a' as u16; 1200];
+        new.extend(w("NEW!!"));
+        new.extend(vec![b'b' as u16; 1200]);
+
+        let c = diff(&old, &new).unwrap();
+        assert_eq!(c.pos, 1200);
+        assert_eq!(c.removed, w("OLD"));
+        assert_eq!(c.inserted, w("NEW!!"));
+    }
+
+    #[test]
+    fn can_undo_can_redo_and_forget_saved() {
+        let mut h = History::default();
+        h.reset();
+        assert!(!h.can_undo());
+        assert!(!h.can_redo());
+        assert!(!h.modified());
+
+        h.record(ch(0, "ab", "cde"));
+        assert!(h.can_undo());
+        assert!(!h.can_redo());
+        assert_eq!(h.units, 5);
+
+        let c = h.pop_undo().unwrap();
+        assert_eq!(h.units, 0);
+        h.undone(ch(0, "cde", "ab"));
+        assert!(!h.can_undo());
+        assert!(h.can_redo());
+
+        h.redone(c);
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.units, 5);
+
+        h.mark_saved();
+        assert!(!h.modified());
+        h.forget_saved();
+        assert!(h.modified());
+        h.pop_undo();
+        assert!(h.modified());
+    }
+
+    #[test]
+    fn seal_caret_moved_and_coalesce_unit_accounting() {
+        let mut h = History::default();
+        h.reset();
+
+        // Typing coalesces while caret stays at the end of the open step.
+        h.record(ch(0, "", "a"));
+        h.caret_moved(1);
+        h.record(ch(1, "", "b"));
+        h.record(ch(2, "", "c"));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.units, 3);
+
+        // Moving the caret elsewhere breaks coalescing.
+        h.caret_moved(0);
+        h.record(ch(3, "", "d"));
+        assert_eq!(h.undo.len(), 2);
+        assert_eq!(h.units, 4);
+
+        // Explicit seal also breaks coalescing.
+        h.seal();
+        h.record(ch(4, "", "e"));
+        assert_eq!(h.undo.len(), 3);
+        assert_eq!(h.units, 5);
+
+        // Backspace coalescing tracks unit count.
+        h.seal();
+        h.record(ch(4, "e", ""));
+        h.record(ch(3, "d", ""));
+        h.record(ch(2, "c", ""));
+        assert_eq!(h.undo.len(), 4);
+        assert_eq!(h.units, 8);
+
+        // Delete coalescing tracks unit count and does not merge into an insertion.
+        h.seal();
+        h.record(ch(0, "", "x"));
+        h.record(ch(0, "y", ""));
+        assert_eq!(h.undo.len(), 6);
+        assert_eq!(h.units, 10);
+
+        h.record(ch(0, "z", ""));
+        assert_eq!(h.undo.len(), 6);
+        assert_eq!(h.units, 11);
+    }
+
+    #[test]
+    fn trim_drops_oldest_on_unit_ceiling_and_shifts_saved() {
+        let mut h = History::default();
+        h.reset();
+        h.record(ch(0, "", "aaaa"));
+        h.seal();
+        h.record(ch(4, "", "bb"));
+        h.seal();
+        h.mark_saved();
+        assert_eq!(h.saved, Some(2));
+
+        // Push units just over MAX_UNITS so exactly the first step (size 4) is trimmed.
+        h.units = MAX_UNITS + 3;
+        h.record(ch(6, "", "c"));
+        assert_eq!(h.undo.len(), 2);
+        assert_eq!(h.units, MAX_UNITS);
+        assert_eq!(h.saved, Some(1));
+    }
 }

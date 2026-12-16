@@ -319,4 +319,62 @@ mod tests {
         assert_eq!(match_bracket(&t, 3), None);
         assert_eq!(match_bracket(&w("(()"), 0), None);
     }
+
+    #[test]
+    fn match_bracket_handles_parentheses() {
+        let t = w("fn(a, (b))");
+        assert_eq!(match_bracket(&t, 2), Some((2, 9)));   // before outer '('
+        assert_eq!(match_bracket(&t, 10), Some((9, 2)));  // after outer ')'
+        assert_eq!(match_bracket(&t, 6), Some((6, 8)));   // before inner '('
+        assert_eq!(match_bracket(&t, 9), Some((8, 6)));   // after inner ')'
+    }
+
+    #[test]
+    fn indent_unit_ignores_whitespace_blank_lines_and_counts_tabs() {
+        // Blank lines with spaces/tabs must not affect indent detection.
+        assert_eq!(indent_unit(&w("{\n  \n\t\n  a\n    b\n}")), w("  "));
+        // Multiple tab-indented lines outvote a single space-indented line.
+        assert_eq!(indent_unit(&w("{\n\ta\n\tb\n  c\n}")), w("\t"));
+    }
+
+    #[test]
+    fn spaces_for_tab_wraps_across_multiple_stops() {
+        assert_eq!(spaces_for_tab(&w("    "), 6), Some(2));
+        assert_eq!(spaces_for_tab(&w("    "), 8), Some(4));
+    }
+
+    #[test]
+    fn indent_and_outdent_crlf_cr_and_tab_unit_boundaries() {
+        // Selection ending at a line start in CRLF excludes the next line.
+        let crlf = "a\r\nb\r\nc";
+        let e = indent(&w(crlf), 0, 3, &w("  "), false).unwrap();
+        assert_eq!(run(crlf, &e), "  a\r\nb\r\nc");
+        assert_eq!(e.sel, (0, 5));
+
+        // Selection ending at a line start in CR-only excludes the next line.
+        let cr = "a\rb\rc";
+        let e = indent(&w(cr), 0, 2, &w("  "), false).unwrap();
+        assert_eq!(run(cr, &e), "  a\rb\rc");
+        assert_eq!(e.sel, (0, 4));
+
+        // Multi-line CR-only indent preserves CR breaks.
+        let e = indent(&w(cr), 0, 5, &w("  "), false).unwrap();
+        assert_eq!(run(cr, &e), "  a\r  b\r  c");
+
+        // Selection covering a leading CRLF exercises j == 0 boundary in block().
+        let leading = "\r\na";
+        assert_eq!(indent(&w(leading), 0, 2, &w("  "), false), None);
+
+        // Outdent with a tab unit strips up to 4 spaces.
+        let spaces = "      x\n  y";
+        let e = indent(&w(spaces), 0, spaces.len(), &w("\t"), true).unwrap();
+        assert_eq!(run(spaces, &e), "  x\ny");
+    }
+
+    #[test]
+    fn duplicate_uses_current_line_eol_on_mixed_endings() {
+        let mixed = "a\nb\r\nc";
+        let e = duplicate(&w(mixed), 2, 2); // on "b" whose own break is CRLF
+        assert_eq!(run(mixed, &e), "a\nb\r\nb\r\nc");
+    }
 }
