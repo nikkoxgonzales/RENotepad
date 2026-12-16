@@ -17,7 +17,7 @@ $tmpFile = Join-Path $env:TEMP "renotepad_smooth_test_$([guid]::NewGuid().ToStri
 $lines = 1..200 | ForEach-Object { "Line {0:D3}: Smooth scrolling verification text for RE:Notepad viewport repaint check." -f $_ }
 Set-Content -Path $tmpFile -Value $lines -Encoding UTF8
 
-$shotDir = Join-Path $PSScriptRoot '..\..\.claude_temp\shots'
+$shotDir = Join-Path $env:TEMP 'renotepad-smooth-scroll-shots'
 New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
 $shotOut = Join-Path $shotDir 'smooth_scroll_scrolled.png'
 
