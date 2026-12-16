@@ -2,6 +2,9 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-16 — 0.20.1:
+  - **Installer**:
+    - Upgraded Inno Setup to `7.2.0-preview-1` in `scripts/package.ps1` (with versioned `.tools\innosetup-<version>` caching) to fix clipped installer checkboxes on mixed-DPI multi-monitor setups (#38).
 - 2026-12-16 — 0.20.0:
   - **Durable One-Click In-App Updater**:
     - Added a one-click **Update now** workflow in the update dialog (with a clickable **Open release page** link and **Later**, localized in English and `zh-CN`) that prompts to save modified tabs before starting.
