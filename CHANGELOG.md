@@ -2,6 +2,16 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-16 — 0.20.0:
+  - **Durable One-Click In-App Updater**:
+    - Added a one-click **Update now** workflow in the update dialog (with a clickable **Open release page** link and **Later**, localized in English and `zh-CN`) that prompts to save modified tabs before starting.
+    - Automatically detects per-user Inno Setup, all-users Inno Setup, or portable installations, downloads the matching x64 or ARM64 release asset exclusively from `https://github.com/nikkoxgonzales/RENotepad/`, and verifies `SHA256SUMS.txt` before applying the update.
+    - Supports silent in-place per-user updates, elevated all-users installer updates, and atomic portable swaps with `.bak` backup and automatic rollback on failure, falling back across `pwsh`, `powershell`, `cmd`, and the default browser.
+  - **Zero-Rate-Limit Update Check**:
+    - Resolves the latest release tag via an HTTPS `HEAD` (falling back to `GET`) redirect check on `https://github.com/nikkoxgonzales/RENotepad/releases/latest` to avoid GitHub's 60 req/hr REST API rate limit on shared IPs, with automatic fallback to `api.github.com`.
+  - **Documentation**:
+    - Updated `README.md` with a language switcher and full coverage of v0.18.0 through v0.20.0 features.
+    - Added a complete Simplified Chinese translation in `README.zh-CN.md`.
 - 2026-12-16 — 0.19.1:
   - **Parser & Export Hardening**:
     - Prevented integer overflow in Markdown table natural and fitted column width calculations on huge cells or wide tables (#28).
