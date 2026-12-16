@@ -119,7 +119,10 @@ fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f
 
 fn pdf_num(obj: &Object) -> Option<f32> {
     match obj {
-        Object::Real(v) => Some(*v as f32),
+        Object::Real(v) => {
+            let f = *v as f32;
+            f.is_finite().then_some(f)
+        }
         Object::Integer(v) => Some(*v as f32),
         _ => None,
     }
@@ -501,14 +504,19 @@ fn append_page_resources(
 /// Adds a `/FlateDecode` RGB Image XObject (plus a `/FlateDecode` DeviceGray `/SMask`
 /// whenever any pixel has alpha < 255) to `doc` and returns its `ObjectId`.
 fn add_image_xobject(doc: &mut Document, img_w: u32, img_h: u32, rgba: &[u8]) -> Result<ObjectId, String> {
-    let px_count = (img_w as usize).saturating_mul(img_h as usize);
-    if px_count == 0 || rgba.len() < px_count * 4 {
+    let Some(px_count) = (img_w as usize).checked_mul(img_h as usize) else {
+        return Err("Invalid image pixel buffer.".into());
+    };
+    let Some(byte_len) = px_count.checked_mul(4) else {
+        return Err("Invalid image pixel buffer.".into());
+    };
+    if px_count == 0 || rgba.len() < byte_len {
         return Err("Invalid image pixel buffer.".into());
     }
     let mut rgb = Vec::with_capacity(px_count * 3);
     let mut alpha = Vec::with_capacity(px_count);
     let mut has_alpha = false;
-    for px in rgba[..px_count * 4].as_chunks::<4>().0 {
+    for px in rgba[..byte_len].as_chunks::<4>().0 {
         rgb.push(px[0]);
         rgb.push(px[1]);
         rgb.push(px[2]);
@@ -568,7 +576,9 @@ pub fn save_annotations_to_pdf(
     }
 
     for (page_idx, anns) in by_page {
-        let page_num = (page_idx + 1) as u32;
+        let Some(page_num) = page_idx.checked_add(1).and_then(|n| u32::try_from(n).ok()) else {
+            continue;
+        };
         let Some(&page_id) = pages.get(&page_num) else {
             continue;
         };
@@ -578,6 +588,7 @@ pub fn save_annotations_to_pdf(
         let (pw_dip, ph_dip) = page_sizes_dips
             .get(page_idx)
             .copied()
+            .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
             .unwrap_or(((vis_w as f64) * 96.0 / 72.0, (vis_h as f64) * 96.0 / 72.0));
         let sx = vis_w / (pw_dip.max(1.0) as f32);
         let sy = vis_h / (ph_dip.max(1.0) as f32);
@@ -626,6 +637,9 @@ pub fn save_annotations_to_pdf(
         // 1. Draw highlights first so images, ink, and text sit cleanly above them.
         for ann in &anns {
             if let PdfAnnotation::Highlight { x0, y0, x1, y1, color, .. } = ann {
+                if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+                    continue;
+                }
                 need_hl_gs = true;
                 let (px0, py0) = map_pt(x0.min(*x1), y0.max(*y1));
                 let (px1, py1) = map_pt(x0.max(*x1), y0.min(*y1));
@@ -644,7 +658,12 @@ pub fn save_annotations_to_pdf(
         // 2. Draw embedded image / signature stamps with full alpha soft-mask.
         for ann in &anns {
             if let PdfAnnotation::Image { x, y, w, h, img_w, img_h, rgba, .. } = ann {
-                if *w <= 0.0 || *h <= 0.0 || *img_w == 0 || *img_h == 0 {
+                if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite())
+                    || *w <= 0.0
+                    || *h <= 0.0
+                    || *img_w == 0
+                    || *img_h == 0
+                {
                     continue;
                 }
                 let im_id = add_image_xobject(&mut doc, *img_w, *img_h, rgba)?;
@@ -667,7 +686,15 @@ pub fn save_annotations_to_pdf(
         // 3. Draw freehand ink strokes.
         for ann in &anns {
             if let PdfAnnotation::Ink { points, stroke_width, color, .. } = ann {
-                if points.is_empty() {
+                if !stroke_width.is_finite() {
+                    continue;
+                }
+                let valid_pts: Vec<(f32, f32)> = points
+                    .iter()
+                    .copied()
+                    .filter(|(px, py)| px.is_finite() && py.is_finite())
+                    .collect();
+                if valid_pts.is_empty() {
                     continue;
                 }
                 let r = color[0] as f32 / 255.0;
@@ -675,12 +702,12 @@ pub fn save_annotations_to_pdf(
                 let b = color[2] as f32 / 255.0;
                 let sw = (stroke_width * sx).max(0.5);
                 let mut cmd = format!("q {r:.3} {g:.3} {b:.3} RG {sw:.2} w 1 J 1 j ");
-                let (x0, y0) = map_pt(points[0].0, points[0].1);
+                let (x0, y0) = map_pt(valid_pts[0].0, valid_pts[0].1);
                 cmd.push_str(&format!("{x0:.2} {y0:.2} m "));
-                if points.len() == 1 {
+                if valid_pts.len() == 1 {
                     cmd.push_str(&format!("{:.2} {:.2} l ", x0 + 0.2, y0));
                 } else {
-                    for &(px, py) in &points[1..] {
+                    for &(px, py) in &valid_pts[1..] {
                         let (mx, my) = map_pt(px, py);
                         cmd.push_str(&format!("{mx:.2} {my:.2} l "));
                     }
@@ -693,7 +720,9 @@ pub fn save_annotations_to_pdf(
         // 4. Draw text annotations.
         for ann in &anns {
             if let PdfAnnotation::Text { x, y, text, font_size, color, .. } = ann {
-                if text.trim().is_empty() {
+                if text.trim().is_empty()
+                    || !(x.is_finite() && y.is_finite() && font_size.is_finite())
+                {
                     continue;
                 }
                 need_font = true;
@@ -1169,5 +1198,71 @@ mod tests {
             "Count" => 1,
         }));
         assert_eq!(resolve_box(&doc2, page_id2), [36.0, 36.0, 576.0, 756.0]);
+    }
+
+    #[test]
+    fn save_annotations_guards_page_overflow_image_overflow_and_non_finite_coords() {
+        let tmp = std::env::temp_dir().join("renotepad_pdf_edit_guards");
+        let _ = std::fs::create_dir_all(&tmp);
+        let src = tmp.join("min.pdf");
+        let dst = tmp.join("out.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(&src).unwrap();
+
+        // 1. usize::MAX page index must not overflow page_idx + 1.
+        let max_page_ann = vec![PdfAnnotation::Text {
+            page: usize::MAX,
+            x: 10.0,
+            y: 10.0,
+            text: "skip".into(),
+            font_size: 12.0,
+            color: [0, 0, 0],
+        }];
+        save_annotations_to_pdf(src.to_str().unwrap(), dst.to_str().unwrap(), &[], &max_page_ann).unwrap();
+
+        // 2. u32::MAX x u32::MAX image must return Err without multiplying with overflow.
+        let bad_img_ann = vec![PdfAnnotation::Image {
+            page: 0,
+            x: 10.0,
+            y: 10.0,
+            w: 50.0,
+            h: 50.0,
+            img_w: u32::MAX,
+            img_h: u32::MAX,
+            rgba: vec![0; 16],
+        }];
+        assert!(save_annotations_to_pdf(src.to_str().unwrap(), dst.to_str().unwrap(), &[], &bad_img_ann).is_err());
+
+        // 3. Non-finite coordinates / page sizes must never write NaN or inf into the PDF stream.
+        let nan_anns = vec![
+            PdfAnnotation::Text { page: 0, x: f32::NAN, y: f32::INFINITY, text: "bad".into(), font_size: 12.0, color: [0, 0, 0] },
+            PdfAnnotation::Ink { page: 0, points: vec![(f32::NAN, 1.0), (10.0, f32::INFINITY)], stroke_width: 2.0, color: [0, 0, 0] },
+            PdfAnnotation::Highlight { page: 0, x0: f32::NAN, y0: 0.0, x1: 10.0, y1: 10.0, color: [255, 255, 0] },
+        ];
+        save_annotations_to_pdf(src.to_str().unwrap(), dst.to_str().unwrap(), &[(f64::NAN, f64::INFINITY)], &nan_anns).unwrap();
+        let out_doc = Document::load(&dst).unwrap();
+        let p_id = *out_doc.get_pages().get(&1).unwrap();
+        let content = out_doc.get_page_content(p_id);
+        let text = String::from_utf8_lossy(&content);
+        assert!(!text.contains("NaN") && !text.contains("inf"), "unexpected non-finite stream: {text}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
