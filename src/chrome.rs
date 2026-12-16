@@ -365,10 +365,8 @@ impl Chrome {
     /// Paint the whole chrome band (strip + menu bar + seam), double-buffered.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, hdc: HDC, l: &Layout, width: i32, tabs: &[TabView], active: usize, window_active: bool, maximized: bool) {
-        if theme::has_backdrop() {
-            if self.paint_glass(hdc, l, width, tabs, active, window_active, maximized) {
-                return;
-            }
+        if theme::has_backdrop() && self.paint_glass(hdc, l, width, tabs, active, window_active, maximized) {
+            return;
         }
         let p = theme::palette();
         let h = self.top_height();
