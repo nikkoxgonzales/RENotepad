@@ -49,8 +49,13 @@ pub const CMD_CLOSE_FOLDER: u16 = 212;
 pub const CMD_TOGGLE: u16 = 213;
 pub const CMD_OPEN_FOLDER: u16 = 214;
 pub const CMD_COPY_REL_PATH: u16 = 215;
+pub const CMD_SPLIT_PANE_1: u16 = 216;
+pub const CMD_SPLIT_PANE_2: u16 = 217;
+pub const CMD_SPLIT_PANE_3: u16 = 218;
+pub const CMD_SPLIT_PANE_4: u16 = 219;
+pub const CMD_SPLIT_NEW_PANE: u16 = 220;
 pub const CMD_FIRST: u16 = CMD_OPEN;
-pub const CMD_LAST: u16 = CMD_COPY_REL_PATH;
+pub const CMD_LAST: u16 = CMD_SPLIT_NEW_PANE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -768,6 +773,7 @@ impl Explorer {
 
     unsafe fn show_menu(&self, kind: Kind, item: HTREEITEM, x: i32, y: i32, show_hidden: bool) -> u16 {
         let m = CreatePopupMenu();
+        let tr = crate::i18n::tr();
             let add = |id: u16, s: &str| {
                 let w = wide(s);
                 AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
@@ -777,41 +783,52 @@ impl Explorer {
             };
         match kind {
             Kind::File => {
-                add(CMD_OPEN, "&Open\tEnter");
-                add(CMD_NEW_WINDOW, "Open in new &window");
+                add(CMD_OPEN, tr.tree_open);
+                let split_sub = CreatePopupMenu();
+                for (idx, cmd) in [CMD_SPLIT_PANE_1, CMD_SPLIT_PANE_2, CMD_SPLIT_PANE_3, CMD_SPLIT_PANE_4].into_iter().enumerate() {
+                    let label = format!("{} {}", tr.tree_split_pane, idx + 1);
+                    let w = wide(&label);
+                    AppendMenuW(split_sub, MF_STRING, cmd as usize, w.as_ptr());
+                }
+                AppendMenuW(split_sub, MF_SEPARATOR, 0, std::ptr::null());
+                let new_pane_w = wide(tr.tree_split_new_pane);
+                AppendMenuW(split_sub, MF_STRING, CMD_SPLIT_NEW_PANE as usize, new_pane_w.as_ptr());
+                let split_title_w = wide(tr.tree_display_in_split);
+                AppendMenuW(m, MF_POPUP, split_sub as usize, split_title_w.as_ptr());
+                add(CMD_NEW_WINDOW, tr.tree_open_new_window);
                 sep();
             }
             Kind::Dir | Kind::Link => {
                 let expanded = SendMessageW(self.hwnd, TVM_GETITEMSTATE, item as usize, TVIS_EXPANDED as isize) as u32 & TVIS_EXPANDED != 0;
                 if kind == Kind::Dir {
-                    add(CMD_TOGGLE, if expanded { "&Collapse" } else { "&Expand" });
+                    add(CMD_TOGGLE, if expanded { tr.tree_collapse } else { tr.tree_expand });
                 }
-                add(CMD_SET_ROOT, "Set as &root");
+                add(CMD_SET_ROOT, tr.tree_set_root);
                 sep();
             }
             _ => {
-                add(CMD_OPEN_FOLDER, "Open &folder...");
-                add(CMD_REFRESH, "R&efresh\tF5");
-                add(CMD_COLLAPSE_ALL, "Co&llapse all");
-                add(CMD_SHOW_HIDDEN, "Show &hidden items");
+                add(CMD_OPEN_FOLDER, tr.tree_open_folder);
+                add(CMD_REFRESH, tr.tree_refresh);
+                add(CMD_COLLAPSE_ALL, tr.tree_collapse_all);
+                add(CMD_SHOW_HIDDEN, tr.tree_show_hidden);
                 if show_hidden {
                     CheckMenuItem(m, CMD_SHOW_HIDDEN as u32, MF_BYCOMMAND | MF_CHECKED);
                 }
-                add(CMD_CLOSE_FOLDER, "&Close folder");
+                add(CMD_CLOSE_FOLDER, tr.tree_close_folder);
                 sep();
             }
         }
-        add(CMD_REVEAL, "Reveal in File E&xplorer");
-        add(CMD_COPY_PATH, "Copy &path");
+        add(CMD_REVEAL, tr.tree_reveal_explorer);
+        add(CMD_COPY_PATH, tr.tree_copy_path);
         if kind != Kind::Root {
-            add(CMD_COPY_REL_PATH, "Copy rela&tive path");
+            add(CMD_COPY_REL_PATH, tr.tree_copy_rel_path);
         }
         sep();
-        add(CMD_NEW_FILE, "&New file");
-        add(CMD_NEW_FOLDER, "New fol&der");
+        add(CMD_NEW_FILE, tr.tree_new_file);
+        add(CMD_NEW_FOLDER, tr.tree_new_folder);
         if kind != Kind::Root {
-            add(CMD_RENAME, "Rena&me\tF2");
-            add(CMD_DELETE, "&Delete\tDel");
+            add(CMD_RENAME, tr.tree_rename);
+            add(CMD_DELETE, tr.tree_delete);
         }
         let picked = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, self.parent, std::ptr::null());
         DestroyMenu(m);

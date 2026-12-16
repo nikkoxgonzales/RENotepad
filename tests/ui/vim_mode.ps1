@@ -17,7 +17,7 @@ Add-Type -Name VimWin -Namespace Z -MemberDefinition @'
 '@
 
 $script:failed = $false
-$shotDir = Join-Path $PSScriptRoot '..\..\.claude_temp\shots'
+$shotDir = Join-Path $env:TEMP 'renotepad-vim-mode-shots'
 New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
 $shotDark = Join-Path $shotDir 'vim_mode_dark.png'
 $shotLight = Join-Path $shotDir 'vim_mode_light.png'
@@ -69,9 +69,9 @@ try {
   $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value)
   $hMenu = [Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
   $sb = New-Object System.Text.StringBuilder 256
-  [Z.VimWin]::GetMenuStringW($hMenu, 83, $sb, 256, 0) | Out-Null
+  [Z.VimWin]::GetMenuStringW($hMenu, 91, $sb, 256, 0) | Out-Null
   $zhLabel = $sb.ToString()
-  $stateOff = [Z.VimWin]::GetMenuState($hMenu, 83, 0)
+  $stateOff = [Z.VimWin]::GetMenuState($hMenu, 91, 0)
   [Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 150
 
@@ -79,8 +79,8 @@ try {
   Check 'Modal editing defaults unchecked' (($stateOff -band 0x8) -eq 0) $true
   Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('NORMAL')) $true
 
-  # Enable Modal editing (IDM_VIM_MODE = 83)
-  Cmd $main 83
+  # Enable Modal editing (IDM_VIM_MODE = 91)
+  Cmd $main 91
   Start-Sleep -Milliseconds 150
   Check 'Status bar displays NORMAL when enabled' (Status-Text $main).StartsWith('NORMAL') $true
 

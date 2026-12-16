@@ -176,6 +176,24 @@ pub fn fill(hdc: HDC, rc: &RECT, color: COLORREF) {
     }
 }
 
+/// Fill a rectangle opaquely even when a DWM full-frame backdrop (Mica) is active.
+/// Plain GDI FillRect writes alpha = 0 into the 32-bit DWM backing surface, which
+/// would make parent-painted splitters transparent under MARGINS { -1, -1, -1, -1 }.
+pub fn fill_opaque(hdc: HDC, rc: &RECT, color: COLORREF) {
+    if !has_backdrop() {
+        fill(hdc, rc, color);
+        return;
+    }
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if let Some(mut glass) = GlassSurface::new(hdc, w, h) {
+        glass.fill_alpha(&RECT { left: 0, top: 0, right: w, bottom: h }, color, 255);
+        glass.blit_to(hdc, rc.left, rc.top);
+    } else {
+        fill(hdc, rc, color);
+    }
+}
+
 pub fn mix(bg: COLORREF, fg: COLORREF, t: f32) -> COLORREF {
     let ch = |shift: u32| {
         let (b, f) = ((bg >> shift) & 0xFF, (fg >> shift) & 0xFF);
@@ -669,7 +687,10 @@ pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop, top: i32,
         ),
         crate::settings::Backdrop::Mica => (
             DWMSBT_MAINWINDOW,
-            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: top, cyBottomHeight: bottom },
+            // Windows 11 Mica (DWMSBT_MAINWINDOW) on a custom-chrome window (WM_NCCALCSIZE = 0)
+            // requires extending the DWM frame across the full client area (-1); partial margins
+            // cause DWM to composite the top strip as solid black instead of Mica.
+            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 },
         ),
         crate::settings::Backdrop::Acrylic => (
             DWMSBT_TRANSIENTWINDOW,
