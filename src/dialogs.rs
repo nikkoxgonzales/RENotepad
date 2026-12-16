@@ -178,17 +178,44 @@ pub fn set_text(hwnd: HWND, s: &str) {
 
 // ---------------------------------------------------------------- Windows 11 dialogs
 
-use crate::content_dialog::{self, Input, Spec};
+use crate::content_dialog::{self, Input, Slider, Spec, ID_SLIDER_RESET};
 
 /// Replacement for MessageBox in the Windows 11 style. `buttons` are (caption, id);
 /// the first is the accent button and has the focus.
 pub fn message_box(owner: HWND, title: &str, text: &str, buttons: &[(&str, i32)]) -> i32 {
-    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, link: None }).id
+    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, slider: None, link: None }).id
 }
 
 /// Windows 11 content dialog with a clickable link above the button bar.
 pub fn message_box_with_link(owner: HWND, title: &str, text: &str, link: (&str, &str), buttons: &[(&str, i32)]) -> i32 {
-    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, link: Some(link) }).id
+    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, slider: None, link: Some(link) }).id
+}
+
+/// Windows 11 content dialog with a live-preview Opacity slider (40%..=100%),
+/// a Reset (100%) button, and OK / Cancel. Returns `Some(opacity)` on OK.
+pub fn opacity_slider(owner: HWND, current: i32, on_change: &dyn Fn(i32)) -> Option<i32> {
+    let tr = crate::i18n::tr();
+    let spec = Spec {
+        title: tr.dlg_opacity_title,
+        text: tr.dlg_opacity_desc,
+        buttons: &[
+            (tr.dlg_ok, IDOK),
+            (tr.dlg_opacity_reset, ID_SLIDER_RESET),
+            (tr.dlg_cancel, IDCANCEL),
+        ],
+        icon: false,
+        input: None,
+        slider: Some(Slider {
+            min: crate::settings::OPACITY_MIN,
+            max: crate::settings::OPACITY_MAX,
+            value: crate::settings::clamp_opacity(current),
+            reset_value: crate::settings::OPACITY_MAX,
+            on_change,
+        }),
+        link: None,
+    };
+    let answer = content_dialog::show(owner, &spec);
+    (answer.id == IDOK).then_some(crate::settings::clamp_opacity(answer.slider_value))
 }
 
 /// Returns the 1-based line the user asked for.
@@ -205,6 +232,7 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
         buttons: &[(tr.dlg_goto_ok, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
+        slider: None,
         link: None,
     };
     let answer = content_dialog::show(owner, &spec);
@@ -222,6 +250,7 @@ pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&s
         buttons: &[(tr.dlg_create, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: false, check }),
+        slider: None,
         link: None,
     };
     let answer = content_dialog::show(owner, &spec);
@@ -248,6 +277,7 @@ pub fn prompt_password(owner: HWND, filename: &str, err: Option<&str>) -> Option
         buttons: &[(tr.dlg_open, IDOK), (tr.dlg_cancel, IDCANCEL)],
         icon: false,
         input: Some(Input { text: "", numeric: false, password: true, check: &check }),
+        slider: None,
         link: None,
     };
     let answer = content_dialog::show(owner, &spec);
@@ -267,6 +297,7 @@ pub fn about(owner: HWND) {
         buttons: &[(tr.dlg_ok, IDOK)],
         icon: true,
         input: None,
+        slider: None,
         link: Some((REPO_URL, REPO_URL)),
     };
     content_dialog::show(owner, &spec);

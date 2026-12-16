@@ -10,9 +10,9 @@
 
 use crate::{settings, wide};
 use windows::core::{interface, IUnknown, IUnknown_Vtbl, Interface, BOOL, GUID, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::Common::IObjectArray;
-use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_DESKTOPABSOLUTEPARSING};
+use windows::Win32::UI::Shell::{DestinationList, ICustomDestinationList, IShellItem, SHCreateItemFromParsingName, KDC_RECENT, SIGDN_DESKTOPABSOLUTEPARSING};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -114,8 +114,63 @@ impl Tally {
 
 pub const FAILED: u32 = u32::MAX;
 
+fn active_app_id() -> String {
+    std::env::var("RENOTEPAD_PINS_TO").unwrap_or_else(|_| APP_ID.to_string())
+}
+
 fn target() -> windows::core::Result<IAutomaticDestinationList> {
-    open(&std::env::var("RENOTEPAD_PINS_TO").unwrap_or_else(|_| APP_ID.to_string()))
+    open(&active_app_id())
+}
+
+/// RAII COM STA initializer for any thread calling shell Jump List APIs.
+struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    fn init() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // S_OK (0) and S_FALSE (1) both increment the thread's COM init count.
+        // RPC_E_CHANGED_MODE means COM is already initialized as MTA on this thread.
+        ComGuard { should_uninit: hr.is_ok() }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Registers the shell's Known Recent category (`KDC_RECENT`) on `app_id`'s
+/// taskbar Jump List so Windows displays RENotepad's Recent files (and lets
+/// users pin any Recent entry natively from the taskbar).
+fn ensure_recent_category(app_id: &str) -> windows::core::Result<()> {
+    use std::sync::{Mutex, OnceLock};
+    static REGISTERED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    let lock = REGISTERED.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(seen) = lock.lock() {
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(app_id)) {
+            return Ok(());
+        }
+    }
+    unsafe {
+        let cdl: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        let id = wide(app_id);
+        cdl.SetAppID(PCWSTR(id.as_ptr()))?;
+        let mut max_slots = 0u32;
+        let _removed: IObjectArray = cdl.BeginList(&mut max_slots)?;
+        cdl.AppendKnownCategory(KDC_RECENT)?;
+        cdl.CommitList()?;
+    }
+    if let Ok(mut seen) = lock.lock() {
+        if !seen.iter().any(|s| s.eq_ignore_ascii_case(app_id)) {
+            seen.push(app_id.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Pins `path` at the end of `list` unless it's already there or gone.
@@ -225,11 +280,22 @@ fn run_child(args: &[String]) -> Option<u32> {
 
 
 /// Adds path to RENotepad taskbar Jump List Recent category using
-/// SHARD_APPIDINFOLINK (an IShellLinkW targeting RENotepad.exe "<path>"
-/// stamped with APP_ID). Unlike SHARD_PATHW, Windows keeps these entries
-/// even for unregistered extensions and even when another app is default.
+/// ICustomDestinationList (KDC_RECENT), IAutomaticDestinationList::add_usage_point,
+/// and SHAddToRecentDocs(SHARD_APPIDINFOLINK). Safe to call on any thread.
 pub fn add_recent(path: &str) {
-    if add_recent_link(path).is_err() {
+    if !std::path::Path::new(path).is_file() {
+        return;
+    }
+    // In test mode (RENOTEPAD_KEY set), never pollute the real user's Jump List
+    // unless RENOTEPAD_PINS_TO explicitly targets a throwaway test AppID.
+    if settings::is_test_mode() && std::env::var("RENOTEPAD_PINS_TO").is_err() {
+        return;
+    }
+    let _com = ComGuard::init();
+    let app_id = active_app_id();
+    let _ = ensure_recent_category(&app_id);
+    let _ = add_usage_point(&app_id, path);
+    if add_recent_link(&app_id, path).is_err() && app_id == APP_ID {
         let p = wide(path);
         unsafe {
             windows_sys::Win32::UI::Shell::SHAddToRecentDocs(
@@ -240,7 +306,33 @@ pub fn add_recent(path: &str) {
     }
 }
 
-fn add_recent_link(path: &str) -> windows::core::Result<()> {
+/// Seeds existing historical recent files into the Jump List Recent category
+/// in reverse order so the most-recently-opened file appears at the top.
+pub fn seed_recent(paths: &[String]) {
+    if settings::is_test_mode() && std::env::var("RENOTEPAD_PINS_TO").is_err() {
+        return;
+    }
+    let _com = ComGuard::init();
+    let app_id = active_app_id();
+    let _ = ensure_recent_category(&app_id);
+    for path in paths.iter().rev() {
+        if std::path::Path::new(path).is_file() {
+            let _ = add_usage_point(&app_id, path);
+            let _ = add_recent_link(&app_id, path);
+        }
+    }
+}
+
+fn add_usage_point(app_id: &str, path: &str) -> windows::core::Result<()> {
+    let list = open(app_id)?;
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        list.add_usage_point(item.as_raw()).ok()?;
+    }
+    Ok(())
+}
+
+fn add_recent_link(app_id_str: &str, path: &str) -> windows::core::Result<()> {
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
@@ -274,7 +366,7 @@ fn add_recent_link(path: &str) -> windows::core::Result<()> {
             psl: *mut core::ffi::c_void,
             psz_app_id: PCWSTR,
         }
-        let app_id = wide(APP_ID);
+        let app_id = wide(app_id_str);
         let info = ShardAppIdInfoLinkW {
             psl: link.as_raw(),
             psz_app_id: PCWSTR(app_id.as_ptr()),
@@ -312,5 +404,54 @@ mod tests {
         }
         assert_eq!(Tally::from_code(FAILED), None);
         assert_eq!(Tally::from_code(0xC000_0005), None); // access violation
+    }
+
+    #[test]
+    fn add_recent_and_pin_historical_item_with_test_app_id() {
+        let stamp = format!("{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+        let test_id = format!("RENotepad.UnitTest.JL.{stamp}");
+        let dir = std::env::temp_dir().join(format!("renotepad-jl-unit-{stamp}"));
+        let _ = std::fs::create_dir_all(&dir);
+        let f1 = dir.join("history_one.txt");
+        let f2 = dir.join("history_two.txt");
+        std::fs::write(&f1, "one").unwrap();
+        std::fs::write(&f2, "two").unwrap();
+        let p1 = f1.to_string_lossy().into_owned();
+        let p2 = f2.to_string_lossy().into_owned();
+
+        let _com = ComGuard::init();
+        assert!(ensure_recent_category(&test_id).is_ok());
+        assert!(add_usage_point(&test_id, &p1).is_ok());
+        assert!(add_usage_point(&test_id, &p2).is_ok());
+
+        let recent = items(&test_id, RECENT).unwrap_or_default();
+        assert!(recent.iter().any(|r| r.eq_ignore_ascii_case(&p1)), "expected {p1} in recent: {recent:?}");
+        assert!(recent.iter().any(|r| r.eq_ignore_ascii_case(&p2)), "expected {p2} in recent: {recent:?}");
+
+        // Pin a historical item into PINNED.
+        let list = open(&test_id).unwrap();
+        let mut tally = Tally::default();
+        pin_into(&list, &p1, &mut tally).unwrap();
+        assert_eq!(tally.pinned, 1);
+        let pinned = items(&test_id, PINNED).unwrap_or_default();
+        assert!(pinned.iter().any(|r| r.eq_ignore_ascii_case(&p1)), "expected {p1} in pinned: {pinned:?}");
+
+        // Cleanup test AutomaticDestinations file.
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let mut c = u64::MAX;
+            for u in test_id.to_uppercase().encode_utf16() {
+                for b in u.to_le_bytes() {
+                    c ^= b as u64;
+                    for _ in 0..8 {
+                        c = if (c & 1) != 0 { (c >> 1) ^ 0x92C6_4265_D321_39A4 } else { c >> 1 };
+                    }
+                }
+            }
+            let ad = std::path::PathBuf::from(appdata)
+                .join(r"MicrosoftWindowsRecentAutomaticDestinations")
+                .join(format!("{c:x}.automaticDestinations-ms"));
+            let _ = std::fs::remove_file(ad);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

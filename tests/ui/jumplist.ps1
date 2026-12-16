@@ -33,6 +33,12 @@ namespace Pins {
       for (uint i = 0; i < n; i++) { object it; arr.GetAt(i, ref I, out it); IntPtr p; ((IShellItem)it).GetDisplayName(0x80058000, out p); r[i] = Marshal.PtrToStringUni(p); Marshal.FreeCoTaskMem(p); }
       return r;
     }
+    public static string[] Recent(string id) {
+      var l = Open(id); object lo; if (l.GetList(1, 100, 1, ref A, out lo) != 0) return new string[0];
+      var arr = (IObjectArray)lo; uint n; arr.GetCount(out n); var r = new string[n];
+      for (uint i = 0; i < n; i++) { object it; arr.GetAt(i, ref I, out it); IntPtr p; ((IShellItem)it).GetDisplayName(0x80058000, out p); r[i] = Marshal.PtrToStringUni(p); Marshal.FreeCoTaskMem(p); }
+      return r;
+    }
     public static void Clear(string id) { Open(id).ClearList(1); }
     // Adds a file to the list's Recent category, as opening it from the app would.
     public static void Use(string id, string path) { object o; Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, IntPtr.Zero, ref I, out o)); Marshal.ThrowExceptionForHR(Open(id).AddUsagePoint(o)); }

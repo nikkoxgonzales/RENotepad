@@ -52,6 +52,7 @@ const GLYPH_EDIT: u16 = 0xE70F;
 const GLYPH_OPEN_PANE: u16 = 0xE8A0;
 const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
+const GLYPH_PIN: u16 = 0xE718;
 const GLYPH_CODE: u16 = 0xE943;
 const GLYPH_IMAGE: u16 = 0xEB9F;
 const GLYPH_TABLE: u16 = 0xF0E2;
@@ -113,6 +114,7 @@ pub enum Hit {
     Preview,
     LineNumbers,
     SplitView,
+    Pin,
     DefaultApp,
     Pane,
     Min,
@@ -145,6 +147,8 @@ pub struct Layout {
     pub line_numbers: Option<RECT>,
     /// The Nanobot-style Columns2 split view button, left of the settings gear.
     pub split_view: Option<RECT>,
+    /// The Pin to Jump List button, shown when the active tab has a saved file path.
+    pub pin: Option<RECT>,
     /// Subtle Set as default button on the right side of the menu bar.
     pub default_btn: Option<RECT>,
     /// The folder pane button, left of File, when it shows.
@@ -170,6 +174,8 @@ pub struct Chrome {
     pub line_numbers: Option<bool>,
     /// True when any split view layout is active.
     pub split_active: bool,
+    /// Some(pinned) shows the Pin to Jump List button; None hides it (unsaved tab).
+    pub pin: Option<bool>,
     /// Some(on) shows the folder pane button; on draws its "close" glyph.
     /// None hides it: no folder and no saved file, so a click could only ask for a folder.
     pub pane: Option<bool>,
@@ -255,6 +261,7 @@ impl Chrome {
             show_default_btn: false,
             line_numbers: None,
             split_active: false,
+            pin: None,
             pane: None,
             hover: Hit::Nothing,
             pressed: Hit::Nothing,
@@ -377,13 +384,20 @@ impl Chrome {
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        // Place Pin left of Preview so Preview stays in place and is never crowded out on narrow windows.
+        let pin = self.pin.and_then(|_| {
+            let anchor = preview.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let right = anchor - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        });
         let default_btn = self.show_default_btn.then(|| {
             let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
-            let anchor = preview.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = pin.or(preview).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, split_view, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, split_view, pin, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -421,6 +435,9 @@ impl Chrome {
         }
         if l.split_view.is_some_and(|r| contains(&r, x, y)) {
             return Hit::SplitView;
+        }
+        if l.pin.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::Pin;
         }
         if l.default_btn.is_some_and(|r| contains(&r, x, y)) {
             return Hit::DefaultApp;
@@ -535,6 +552,15 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 draw_columns2(mem, &r, if self.split_active { p.accent } else { p.text }, self.dpi);
+            }
+
+            if let (Some(r), Some(pinned)) = (l.pin, self.pin) {
+                if self.pressed == Hit::Pin {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == Hit::Pin || pinned {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                glyph(mem, self.glyph_16, GLYPH_PIN, &r, if pinned { p.accent } else { p.text });
             }
 
             if let (Some(r), Some(mode)) = (l.preview, self.preview) {
@@ -711,6 +737,15 @@ impl Chrome {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
             }
             draw_columns2_glass(glass, &r, if self.split_active { p.accent } else { p.text }, self.dpi);
+        }
+
+        if let (Some(r), Some(pinned)) = (l.pin, self.pin) {
+            if self.pressed == Hit::Pin {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::Pin || pinned {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, GLYPH_PIN, &r, if pinned { p.accent } else { p.text });
         }
 
         if let (Some(r), Some(mode)) = (l.preview, self.preview) {
@@ -1068,5 +1103,39 @@ mod tests {
             assert!(px[mid_y * w as usize + mid_x] >> 24 > 100, "active tab should have visible alpha");
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
+    }
+
+    #[test]
+    fn pin_button_layout_hits_and_never_crowds_out_preview() {
+        let mut chrome = Chrome::new(96);
+        chrome.pane = Some(false);
+        chrome.line_numbers = Some(false);
+        chrome.preview = Some(ModeButton::MarkdownPreview);
+        // Unsaved tab: pin hidden.
+        chrome.pin = None;
+        let l0 = chrome.layout(952, 2, 0);
+        assert!(l0.pin.is_none());
+        assert!(l0.preview.is_some());
+
+        // Saved tab on normal width: Pin, Preview, LineNumbers, SplitView, Settings all fit with zero overlap.
+        chrome.pin = Some(false);
+        let l1 = chrome.layout(952, 2, 0);
+        let pr = l1.preview.expect("preview should fit");
+        let pin = l1.pin.expect("pin should fit");
+        let ln = l1.line_numbers.expect("line numbers should fit");
+        let sp = l1.split_view.expect("split view should fit");
+        let st = l1.menus[SETTINGS_MENU];
+        assert!(pin.right < pr.left, "pin must be left of preview");
+        assert!(pr.right < ln.left, "preview must be left of line numbers");
+        assert!(ln.right < sp.left, "line numbers must be left of split view");
+        assert!(sp.right < st.left, "split view must be left of settings");
+        assert_eq!(chrome.hit(&l1, (pin.left + pin.right) / 2, (pin.top + pin.bottom) / 2), Hit::Pin);
+
+        // Narrow window: Pin yields so Preview still fits cleanly.
+        let view_right = l1.menus[SETTINGS_MENU - 1].right;
+        let pr_w = pr.right - pr.left;
+        let narrow_w = view_right + pr_w + 36 + 36 + 44 + 8 * 5 + 4;
+        let l2 = chrome.layout(narrow_w, 2, 0);
+        assert!(l2.preview.is_some(), "preview must not be crowded out by pin");
     }
 }
