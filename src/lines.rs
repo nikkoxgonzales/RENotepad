@@ -219,6 +219,279 @@ pub fn match_bracket(t: &[u16], caret: usize) -> Option<(usize, usize)> {
     None
 }
 
+
+use std::collections::HashSet;
+
+/// Split UTF-16 text into (line_content, line_ending) slices preserving CRLF, LF, and CR.
+fn split_lines_with_eol(t: &[u16]) -> Vec<(&[u16], &[u16])> {
+    let mut out = Vec::new();
+    if t.is_empty() {
+        return out;
+    }
+    let mut i = 0;
+    while i < t.len() {
+        let start = i;
+        while i < t.len() && !is_break(t[i]) {
+            i += 1;
+        }
+        let end = i;
+        let eol_start = i;
+        if i < t.len() {
+            if t[i] == 13 && i + 1 < t.len() && t[i + 1] == 10 {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        out.push((&t[start..end], &t[eol_start..i]));
+    }
+    out
+}
+
+fn dominant_eol(t: &[u16]) -> &'static [u16] {
+    let mut i = 0;
+    while i < t.len() {
+        if t[i] == 13 {
+            if i + 1 < t.len() && t[i + 1] == 10 {
+                return &[13, 10];
+            }
+            return &[13];
+        }
+        if t[i] == 10 {
+            return &[10];
+        }
+        i += 1;
+    }
+    &[13, 10]
+}
+
+fn whole_doc_edit(t: &[u16], out: Vec<u16>) -> Option<Edit> {
+    if out == t {
+        return None;
+    }
+    Some(Edit { start: 0, end: t.len(), with: out, sel: (0, 0) })
+}
+
+/// Convert every line ending in `t` to `eol` (&[13, 10], &[10], or &[13]).
+pub fn convert_eol(t: &[u16], eol: &[u16]) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let lines = split_lines_with_eol(t);
+    let mut out = Vec::with_capacity(t.len() + 16);
+    for (content, brk) in lines {
+        out.extend_from_slice(content);
+        if !brk.is_empty() {
+            out.extend_from_slice(eol);
+        }
+    }
+    whole_doc_edit(t, out)
+}
+
+/// Remove lines that have zero characters (empty lines).
+pub fn remove_empty_lines(t: &[u16]) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let lines = split_lines_with_eol(t);
+    let trailing_eol = lines.last().is_some_and(|(_, brk)| !brk.is_empty());
+    let kept: Vec<(&[u16], &[u16])> = lines.into_iter().filter(|(c, _)| !c.is_empty()).collect();
+    let mut out = Vec::with_capacity(t.len());
+    for (idx, (content, brk)) in kept.iter().enumerate() {
+        out.extend_from_slice(content);
+        if idx + 1 < kept.len() {
+            out.extend_from_slice(if brk.is_empty() { dominant_eol(t) } else { brk });
+        } else if trailing_eol && !brk.is_empty() {
+            out.extend_from_slice(brk);
+        }
+    }
+    whole_doc_edit(t, out)
+}
+
+/// Remove lines that are empty or contain only whitespace.
+pub fn remove_blank_lines(t: &[u16]) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let is_blank = |line: &[u16]| {
+        line.iter().all(|&c| c == SPACE || c == TAB || char::from_u32(c as u32).is_some_and(char::is_whitespace))
+    };
+    let lines = split_lines_with_eol(t);
+    let trailing_eol = lines.last().is_some_and(|(_, brk)| !brk.is_empty());
+    let kept: Vec<(&[u16], &[u16])> = lines.into_iter().filter(|(c, _)| !is_blank(c)).collect();
+    let mut out = Vec::with_capacity(t.len());
+    for (idx, (content, brk)) in kept.iter().enumerate() {
+        out.extend_from_slice(content);
+        if idx + 1 < kept.len() {
+            out.extend_from_slice(if brk.is_empty() { dominant_eol(t) } else { brk });
+        } else if trailing_eol && !brk.is_empty() {
+            out.extend_from_slice(brk);
+        }
+    }
+    whole_doc_edit(t, out)
+}
+
+/// Remove duplicate lines while preserving first-seen order.
+pub fn remove_duplicate_lines(t: &[u16]) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let lines = split_lines_with_eol(t);
+    let trailing_eol = lines.last().is_some_and(|(_, brk)| !brk.is_empty());
+    let mut seen: HashSet<&[u16]> = HashSet::with_capacity(lines.len());
+    let kept: Vec<(&[u16], &[u16])> = lines.into_iter().filter(|(c, _)| seen.insert(*c)).collect();
+    let mut out = Vec::with_capacity(t.len());
+    for (idx, (content, brk)) in kept.iter().enumerate() {
+        out.extend_from_slice(content);
+        if idx + 1 < kept.len() {
+            out.extend_from_slice(if brk.is_empty() { dominant_eol(t) } else { brk });
+        } else if trailing_eol && !brk.is_empty() {
+            out.extend_from_slice(brk);
+        }
+    }
+    whole_doc_edit(t, out)
+}
+
+/// Sort lines lexicographically (ascending or descending), preserving line endings.
+pub fn sort_lines(t: &[u16], descending: bool) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let lines = split_lines_with_eol(t);
+    if lines.len() <= 1 {
+        return None;
+    }
+    let eol = dominant_eol(t);
+    let trailing_eol = lines.last().is_some_and(|(_, brk)| !brk.is_empty());
+    let mut contents: Vec<&[u16]> = lines.into_iter().map(|(c, _)| c).collect();
+    if descending {
+        contents.sort_by(|a, b| b.cmp(a));
+    } else {
+        contents.sort();
+    }
+    let mut out = Vec::with_capacity(t.len());
+    for (idx, content) in contents.iter().enumerate() {
+        out.extend_from_slice(content);
+        if idx + 1 < contents.len() || trailing_eol {
+            out.extend_from_slice(eol);
+        }
+    }
+    whole_doc_edit(t, out)
+}
+
+/// Trim trailing spaces and tabs from every line, preserving line endings.
+pub fn trim_trailing_whitespace(t: &[u16]) -> Option<Edit> {
+    if t.is_empty() {
+        return None;
+    }
+    let lines = split_lines_with_eol(t);
+    let mut out = Vec::with_capacity(t.len());
+    for (content, brk) in lines {
+        let mut end = content.len();
+        while end > 0 && (content[end - 1] == SPACE || content[end - 1] == TAB) {
+            end -= 1;
+        }
+        out.extend_from_slice(&content[..end]);
+        out.extend_from_slice(brk);
+    }
+    whole_doc_edit(t, out)
+}
+
+/// True if UTF-16 code unit `c` is a word character (alphanumeric or underscore).
+pub fn is_word_u16(c: u16) -> bool {
+    if c < 128 {
+        let b = c as u8;
+        b.is_ascii_alphanumeric() || b == b'_'
+    } else {
+        char::from_u32(c as u32).is_some_and(char::is_alphanumeric)
+    }
+}
+
+/// If `s..e` selects a single whole word (length >= 2, <= 128, all word chars,
+/// bounded by non-word chars), return that word slice.
+pub fn selected_smart_word(t: &[u16], s: usize, e: usize) -> Option<&[u16]> {
+    if e <= s || e > t.len() {
+        return None;
+    }
+    let len = e - s;
+    if !(2..=128).contains(&len) {
+        return None;
+    }
+    let word = &t[s..e];
+    if !word.iter().all(|&c| is_word_u16(c)) {
+        return None;
+    }
+    let left_ok = s == 0 || !is_word_u16(t[s - 1]);
+    let right_ok = e == t.len() || !is_word_u16(t[e]);
+    (left_ok && right_ok).then_some(word)
+}
+
+/// Count all whole-word occurrences of `word` in `t` (zero allocation).
+pub fn count_word_occurrences(t: &[u16], word: &[u16]) -> usize {
+    let wlen = word.len();
+    if wlen == 0 || t.len() < wlen {
+        return 0;
+    }
+    let first = word[0];
+    let mut count = 0usize;
+    let mut i = 0usize;
+    let limit = t.len() - wlen;
+    while i <= limit {
+        if t[i] == first && &t[i..i + wlen] == word {
+            let left_ok = i == 0 || !is_word_u16(t[i - 1]);
+            let right_ok = i + wlen == t.len() || !is_word_u16(t[i + wlen]);
+            if left_ok && right_ok {
+                count += 1;
+                i += wlen;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Append all whole-word occurrences of `word` inside `range_start..range_end`
+/// (excluding `skip_sel`) into `out`, capped at `max_hits`.
+pub fn find_word_occurrences_in_range(
+    t: &[u16],
+    word: &[u16],
+    range_start: usize,
+    range_end: usize,
+    skip_sel: (usize, usize),
+    max_hits: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    out.clear();
+    let wlen = word.len();
+    if wlen == 0 || t.len() < wlen {
+        return;
+    }
+    let start = range_start.min(t.len());
+    let end = range_end.min(t.len());
+    if end < start + wlen {
+        return;
+    }
+    let first = word[0];
+    let mut i = start;
+    let limit = end - wlen;
+    while i <= limit && out.len() < max_hits {
+        if t[i] == first && &t[i..i + wlen] == word {
+            let left_ok = i == 0 || !is_word_u16(t[i - 1]);
+            let right_ok = i + wlen == t.len() || !is_word_u16(t[i + wlen]);
+            if left_ok && right_ok {
+                let hit = (i, i + wlen);
+                if hit != skip_sel {
+                    out.push(hit);
+                }
+                i += wlen;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +649,64 @@ mod tests {
         let mixed = "a\nb\r\nc";
         let e = duplicate(&w(mixed), 2, 2); // on "b" whose own break is CRLF
         assert_eq!(run(mixed, &e), "a\nb\r\nb\r\nc");
+    }
+
+    #[test]
+    fn line_ops_remove_empty_and_blank_lines() {
+        let crlf = "a\r\n\r\n   \r\nb\r\n\t\r\n";
+        assert_eq!(run(crlf, &remove_empty_lines(&w(crlf)).unwrap()), "a\r\n   \r\nb\r\n\t\r\n");
+        assert_eq!(run(crlf, &remove_blank_lines(&w(crlf)).unwrap()), "a\r\nb\r\n");
+
+        let lf = "x\n\ny";
+        assert_eq!(run(lf, &remove_empty_lines(&w(lf)).unwrap()), "x\ny");
+        assert_eq!(remove_empty_lines(&w("")), None);
+        assert_eq!(remove_blank_lines(&w("a\nb")), None);
+    }
+
+    #[test]
+    fn line_ops_remove_duplicates_preserves_order_and_unicode() {
+        let s = "beta\r\nalpha\r\nbeta\r\n中文\r\nalpha\r\n中文";
+        let e = remove_duplicate_lines(&w(s)).unwrap();
+        assert_eq!(run(s, &e), "beta\r\nalpha\r\n中文");
+        assert_eq!(remove_duplicate_lines(&w("a\nb\nc")), None);
+        assert_eq!(remove_duplicate_lines(&w("")), None);
+    }
+
+    #[test]
+    fn line_ops_sort_asc_and_desc_with_lf_and_crlf() {
+        let crlf = "cherry\r\napple\r\nbanana\r\n";
+        assert_eq!(run(crlf, &sort_lines(&w(crlf), false).unwrap()), "apple\r\nbanana\r\ncherry\r\n");
+        assert_eq!(run(crlf, &sort_lines(&w(crlf), true).unwrap()), "cherry\r\nbanana\r\napple\r\n");
+
+        let lf = "b\na\nc";
+        assert_eq!(run(lf, &sort_lines(&w(lf), false).unwrap()), "a\nb\nc");
+        assert_eq!(sort_lines(&w("single"), false), None);
+        assert_eq!(sort_lines(&w(""), false), None);
+    }
+
+    #[test]
+    fn line_ops_trim_trailing_whitespace_and_convert_eol() {
+        let s = "hello   \r\nworld\t \r\nclean";
+        let e = trim_trailing_whitespace(&w(s)).unwrap();
+        assert_eq!(run(s, &e), "hello\r\nworld\r\nclean");
+        assert_eq!(trim_trailing_whitespace(&w("clean\r\nlines")), None);
+
+        let conv = convert_eol(&w("a\r\nb\rc\n"), &[10]).unwrap();
+        assert_eq!(run("a\r\nb\rc\n", &conv), "a\nb\nc\n");
+        assert_eq!(convert_eol(&w("a\nb\n"), &[10]), None);
+    }
+
+    #[test]
+    fn smart_word_detection_counting_and_range_matching() {
+        let doc = w("foo bar foo_bar foo baz foo");
+        assert_eq!(selected_smart_word(&doc, 0, 3), Some(&w("foo")[..]));
+        // Partial word or single char is ignored.
+        assert_eq!(selected_smart_word(&doc, 0, 2), None);
+        assert_eq!(selected_smart_word(&doc, 0, 1), None);
+        // Count skips "foo_bar" because '_' is a word char.
+        assert_eq!(count_word_occurrences(&doc, &w("foo")), 3);
+        let mut hits = Vec::new();
+        find_word_occurrences_in_range(&doc, &w("foo"), 0, doc.len(), (0, 3), 64, &mut hits);
+        assert_eq!(hits, vec![(16, 19), (24, 27)]);
     }
 }
