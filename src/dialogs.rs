@@ -11,6 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const BUTTON: u16 = 0x0080;
 pub const EDIT: u16 = 0x0081;
 pub const STATIC: u16 = 0x0082;
+pub const COMBOBOX: u16 = 0x0085;
 
 pub const SS_NOTIFY: u32 = 0x100;
 pub const STN_CLICKED: u32 = 0;
@@ -74,9 +75,9 @@ impl Template {
         self.item(STATIC, text, 0xFFFF, 0, x, y, cx, cy)
     }
 
-    pub fn button(&mut self, text: &str, id: u16, default: bool, x: i16, y: i16) -> &mut Self {
+    pub fn button_sized(&mut self, text: &str, id: u16, default: bool, x: i16, y: i16, cx: i16) -> &mut Self {
         let style = WS_TABSTOP | if default { BS_DEFPUSHBUTTON as u32 } else { BS_PUSHBUTTON as u32 };
-        self.item(BUTTON, text, id, style, x, y, 56, 14)
+        self.item(BUTTON, text, id, style, x, y, cx, 14)
     }
 
     /// Checkbox or radio with a separate clickable label (themed check text ignores
