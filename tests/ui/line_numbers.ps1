@@ -53,11 +53,11 @@ try {
   Check 'gutter has positive width' ($gr[2] -gt 20) $true
   Check 'editor shifted right of gutter' ($er[0] -ge ($gr[0] + $gr[2])) $true
 
-  # Click the menu-bar quick toggle button (left of the settings gear).
+  # Click the menu-bar quick toggle button (left of SplitView and the settings gear).
   $cr = New-Object int[] 4
   [Q]::GetClientRect($main, $cr) | Out-Null
   $scale = [Z.DpiLN]::GetDpiForWindow($main) / 96.0
-  $bx = [int]($cr[2] - 70 * $scale)
+  $bx = [int]($cr[2] - 108 * $scale)
   $by = [int](58 * $scale)
   $lp = [IntPtr](($by -shl 16) -bor ($bx -band 0xFFFF))
   [Q]::PostMessageW($main, 0x201, [IntPtr]1, $lp) | Out-Null # WM_LBUTTONDOWN

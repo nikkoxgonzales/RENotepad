@@ -59,8 +59,8 @@ Show-Ghost $main
 $scale = [Z.Dpi]::GetDpiForWindow($main) / 96.0
 function Px($v) { [int][Math]::Round($v * $scale) }
 $c = New-Object int[] 4; [Q]::GetClientRect($main, $c) | Out-Null
-# The button sits left of the gear (44 px from the right edge) in the 32 px menu bar under the 42 px strip.
-$l = [IntPtr](((Px 58) -shl 16) -bor ($c[2] - (Px 115)))
+# The button sits left of LineNumbers + SplitView + gear in the 32 px menu bar under the 42 px strip.
+$l = [IntPtr](((Px 58) -shl 16) -bor ($c[2] - (Px 155)))
 [Q]::PostMessageW($main, 0x201, [IntPtr]1, $l) | Out-Null; [Q]::PostMessageW($main, 0x202, [IntPtr]0, $l) | Out-Null; Start-Sleep -Milliseconds 500
 $pv = [Z.Kids]::Preview($main)
 Check 'the menu-bar button shows the preview' ($pv -ne [IntPtr]::Zero) $true

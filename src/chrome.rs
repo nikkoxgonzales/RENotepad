@@ -112,6 +112,7 @@ pub enum Hit {
     Menu(usize),
     Preview,
     LineNumbers,
+    SplitView,
     DefaultApp,
     Pane,
     Min,
@@ -126,6 +127,7 @@ impl Hit {
 }
 
 pub struct TabView {
+
     pub title: String,
     pub modified: bool,
 }
@@ -141,6 +143,8 @@ pub struct Layout {
     pub preview: Option<RECT>,
     /// The line numbers quick toggle button, left of the gear, when it shows and fits.
     pub line_numbers: Option<RECT>,
+    /// The Nanobot-style Columns2 split view button, left of the settings gear.
+    pub split_view: Option<RECT>,
     /// Subtle Set as default button on the right side of the menu bar.
     pub default_btn: Option<RECT>,
     /// The folder pane button, left of File, when it shows.
@@ -164,6 +168,8 @@ pub struct Chrome {
     pub show_default_btn: bool,
     /// Some(on) shows the line numbers toggle button (hidden during Markdown preview).
     pub line_numbers: Option<bool>,
+    /// True when any split view layout is active.
+    pub split_active: bool,
     /// Some(on) shows the folder pane button; on draws its "close" glyph.
     /// None hides it: no folder and no saved file, so a click could only ask for a folder.
     pub pane: Option<bool>,
@@ -185,6 +191,51 @@ fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// Crisp Lucide-style Columns2 vector icon (outer frame + vertical center divider).
+unsafe fn draw_columns2(hdc: HDC, r: &RECT, color: u32, dpi: u32) {
+    let sc = |v: i32| muldiv(v, dpi as i32, 96);
+    let iw = sc(14).max(10);
+    let ih = sc(12).max(8);
+    let stroke = sc(1).max(1);
+    let x0 = (r.left + r.right - iw) / 2;
+    let y0 = (r.top + r.bottom - ih) / 2;
+    let x1 = x0 + iw;
+    let y1 = y0 + ih;
+    let mid = x0 + (iw - stroke) / 2;
+    let br = CreateSolidBrush(color);
+    for seg in [
+        rect(x0, y0, x1, y0 + stroke),
+        rect(x0, y1 - stroke, x1, y1),
+        rect(x0, y0, x0 + stroke, y1),
+        rect(x1 - stroke, y0, x1, y1),
+        rect(mid, y0, mid + stroke, y1),
+    ] {
+        FillRect(hdc, &seg, br);
+    }
+    DeleteObject(br as _);
+}
+
+fn draw_columns2_glass(glass: &mut theme::GlassSurface, r: &RECT, color: u32, dpi: u32) {
+    let sc = |v: i32| muldiv(v, dpi as i32, 96);
+    let iw = sc(14).max(10);
+    let ih = sc(12).max(8);
+    let stroke = sc(1).max(1);
+    let x0 = (r.left + r.right - iw) / 2;
+    let y0 = (r.top + r.bottom - ih) / 2;
+    let x1 = x0 + iw;
+    let y1 = y0 + ih;
+    let mid = x0 + (iw - stroke) / 2;
+    for seg in [
+        rect(x0, y0, x1, y0 + stroke),
+        rect(x0, y1 - stroke, x1, y1),
+        rect(x0, y0, x0 + stroke, y1),
+        rect(x1 - stroke, y0, x1, y1),
+        rect(mid, y0, mid + stroke, y1),
+    ] {
+        glass.round_rect_alpha(seg, 0, false, color, 255);
+    }
+}
+
 impl Chrome {
     /// Placeholder with no GDI resources allocated yet; initialize once with set_dpi.
     pub fn empty() -> Chrome {
@@ -203,6 +254,7 @@ impl Chrome {
             preview: None,
             show_default_btn: false,
             line_numbers: None,
+            split_active: false,
             pane: None,
             hover: Hit::Nothing,
             pressed: Hit::Nothing,
@@ -308,24 +360,30 @@ impl Chrome {
             x += w + s(MENU_GAP);
         }
         menus[SETTINGS_MENU] = rect(width - s(44), y0, width - s(8), y1);
-        let line_numbers = self.line_numbers.and_then(|_| {
+        let split_view = {
             let right = menus[SETTINGS_MENU].left - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        };
+        let line_numbers = self.line_numbers.and_then(|_| {
+            let anchor = split_view.map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let right = anchor - s(MENU_GAP);
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         let preview = self.preview.and_then(|mode| {
             let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[mode as usize];
-            let anchor = line_numbers.map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = line_numbers.or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         let default_btn = self.show_default_btn.then(|| {
             let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
-            let anchor = preview.or(line_numbers).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = preview.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, split_view, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -360,6 +418,9 @@ impl Chrome {
         }
         if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
             return Hit::LineNumbers;
+        }
+        if l.split_view.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::SplitView;
         }
         if l.default_btn.is_some_and(|r| contains(&r, x, y)) {
             return Hit::DefaultApp;
@@ -465,6 +526,15 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 glyph(mem, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
+            }
+
+            if let Some(r) = l.split_view {
+                if self.pressed == Hit::SplitView {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == Hit::SplitView || self.split_active {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                draw_columns2(mem, &r, if self.split_active { p.accent } else { p.text }, self.dpi);
             }
 
             if let (Some(r), Some(mode)) = (l.preview, self.preview) {
@@ -632,6 +702,15 @@ impl Chrome {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
             }
             glass_glyph(glass, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
+        }
+
+        if let Some(r) = l.split_view {
+            if self.pressed == Hit::SplitView {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::SplitView || self.split_active {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            draw_columns2_glass(glass, &r, if self.split_active { p.accent } else { p.text }, self.dpi);
         }
 
         if let (Some(r), Some(mode)) = (l.preview, self.preview) {
