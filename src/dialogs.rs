@@ -186,6 +186,11 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: &[(&str, i32)]
     content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, link: None }).id
 }
 
+/// Windows 11 content dialog with a clickable link above the button bar.
+pub fn message_box_with_link(owner: HWND, title: &str, text: &str, link: (&str, &str), buttons: &[(&str, i32)]) -> i32 {
+    content_dialog::show(owner, &Spec { title, text, buttons, icon: false, input: None, link: Some(link) }).id
+}
+
 /// Returns the 1-based line the user asked for.
 pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
     let tr = crate::i18n::tr();
