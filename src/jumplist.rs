@@ -425,8 +425,15 @@ mod tests {
         assert!(add_usage_point(&test_id, &p2).is_ok());
 
         let recent = items(&test_id, RECENT).unwrap_or_default();
-        assert!(recent.iter().any(|r| r.eq_ignore_ascii_case(&p1)), "expected {p1} in recent: {recent:?}");
-        assert!(recent.iter().any(|r| r.eq_ignore_ascii_case(&p2)), "expected {p2} in recent: {recent:?}");
+        let norm = |p: &str| {
+            std::fs::canonicalize(p)
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| p.to_string())
+        };
+        let n1 = norm(&p1);
+        let n2 = norm(&p2);
+        assert!(recent.iter().any(|r| norm(r).eq_ignore_ascii_case(&n1)), "expected {n1} in recent: {recent:?}");
+        assert!(recent.iter().any(|r| norm(r).eq_ignore_ascii_case(&n2)), "expected {n2} in recent: {recent:?}");
 
         // Pin a historical item into PINNED.
         let list = open(&test_id).unwrap();
@@ -434,7 +441,7 @@ mod tests {
         pin_into(&list, &p1, &mut tally).unwrap();
         assert_eq!(tally.pinned, 1);
         let pinned = items(&test_id, PINNED).unwrap_or_default();
-        assert!(pinned.iter().any(|r| r.eq_ignore_ascii_case(&p1)), "expected {p1} in pinned: {pinned:?}");
+        assert!(pinned.iter().any(|r| norm(r).eq_ignore_ascii_case(&n1)), "expected {n1} in pinned: {pinned:?}");
 
         // Cleanup test AutomaticDestinations file.
         if let Ok(appdata) = std::env::var("APPDATA") {
