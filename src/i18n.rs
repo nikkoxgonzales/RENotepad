@@ -528,8 +528,8 @@ pub const ZH_CN: Strings = Strings {
     view_folder_pane: "文件夹面板(&F)\tCtrl+B",
     view_reveal_file: "在面板中定位当前文件(&F)",
     view_markdown_preview: "Markdown 预览(&M)\tCtrl+Shift+M",
-    view_split_markdown: "Markdown 实时预览分屏(&L)\tCtrl+Alt+M",
-    view_split_tabs: "并排分屏视图(&S)\tCtrl+Alt+S",
+    view_split_markdown: "Markdown 分屏实时预览(&L)\tCtrl+Alt+M",
+    view_split_tabs: "拆分视图（左右并排）(&S)\tCtrl+Alt+S",
 
     btn_preview: "预览",
     btn_edit: "编辑",
@@ -538,7 +538,7 @@ pub const ZH_CN: Strings = Strings {
     btn_view_image: "查看图片",
     btn_view_table: "查看表格",
     btn_view_raw: "查看原文",
-    btn_set_default: "设为默认",
+    btn_set_default: "设为默认应用",
 
     tree_open: "打开(&O)\tEnter",
     tree_open_new_window: "在新窗口中打开(&W)",
@@ -559,11 +559,11 @@ pub const ZH_CN: Strings = Strings {
     tree_delete: "删除(&D)\tDel",
 
     settings_dark_mode: "深色模式(&D)",
-    settings_backdrop: "背景材质(&B)",
+    settings_backdrop: "窗口背景效果(&B)",
     settings_backdrop_none: "无（经典）(&N)",
     settings_backdrop_mica: "云母 Mica (Windows 11)(&M)",
     settings_backdrop_acrylic: "亚克力 Acrylic (Windows 11)(&A)",
-    settings_opacity: "窗口不透明度(&O)",
+    settings_opacity: "不透明度(&O)",
     settings_opacity_off: "100%（关闭）(&1)",
     settings_language: "语言(&L)",
     settings_lang_auto: "自动跟随系统(&A)",
