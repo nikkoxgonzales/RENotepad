@@ -3943,7 +3943,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             None
                         };
                         for p in &payload.paths {
-                            a.open_from_command_line(p, forced);
+                            let path = std::path::Path::new(p);
+                            if path.is_dir() {
+                                a.set_folder(Some(path.to_path_buf()));
+                            } else if path.exists() {
+                                a.open_path(p, forced);
+                            } else {
+                                a.open_from_command_line(p, forced);
+                            }
                         }
                         if IsIconic(hwnd) != 0 {
                             ShowWindow(hwnd, SW_RESTORE);
