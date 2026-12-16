@@ -8,7 +8,7 @@ use find::*;
 mod folder;
 mod paint;
 
-use crate::quick_open;
+use crate::{outline, quick_open};
 use crate::chrome::{self, Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
 use crate::dialogs::{self, Template, BUTTON, EDIT, LABEL_OFFSET};
 use crate::encoding::{self, Encoding};
@@ -118,6 +118,7 @@ const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
 const IDM_VIM_MODE: u16 = 91;
+const IDM_OUTLINE: u16 = 92;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -616,6 +617,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'B' as u16, IDM_FOLDER_PANE),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
             (cs, b'P' as u16, IDM_QUICK_OPEN),
+            (cs, b'O' as u16, IDM_OUTLINE),
             (c, b'A' as u16, IDM_SELECT_ALL),
             // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
             (c, b'Z' as u16, IDM_UNDO),
@@ -704,6 +706,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
+        add(view, IDM_OUTLINE, tr.view_outline);
         sep(view);
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
@@ -3441,6 +3444,7 @@ impl App {
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
             ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
+            en(IDM_OUTLINE, editing);
             ck(IDM_STATUS_BAR, self.settings.status_bar);
             ck(IDM_DARK, self.settings.dark);
             ck(IDM_BACKDROP_NONE, self.settings.backdrop == settings::Backdrop::None);
@@ -3494,7 +3498,7 @@ impl App {
         if (explorer::CMD_FIRST..=explorer::CMD_LAST).contains(&id) {
             return self.tree_command(id);
         }
-        const EDITING_ONLY: [u16; 13] = [IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON, IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV, IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE];
+        const EDITING_ONLY: [u16; 14] = [IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON, IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV, IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE, IDM_OUTLINE];
         if !self.preview().is_null() && EDITING_ONLY.contains(&id) {
             return; // an accelerator: the menu items are greyed out
         }
@@ -3755,6 +3759,7 @@ impl App {
                 IDM_SET_DEFAULT => assoc::open_default_apps(),
                 IDM_OPEN_FOLDER => self.open_folder(),
                 IDM_QUICK_OPEN => self.quick_open(),
+                IDM_OUTLINE => self.show_outline(),
                 IDM_FOLDER_PANE => {
                     self.show_pane(!self.pane_on());
                 }
@@ -3763,6 +3768,31 @@ impl App {
                 _ if (IDM_RECENT..IDM_RECENT + settings::RECENT_MAX as u16).contains(&id) => self.open_recent((id - IDM_RECENT) as usize),
                 _ => {}
             }
+        }
+    }
+
+    fn show_outline(&mut self) {
+        let e = self.active_edit();
+        if e.is_null() {
+            return;
+        }
+        let text = dialogs::get_text(e);
+        let mode = outline::OutlineMode::from_path(self.doc().path.as_deref());
+        let headings = outline::extract_headings(&text, mode);
+        if headings.is_empty() {
+            self.set_message(crate::i18n::tr().msg_no_headings);
+            return;
+        }
+        if let Some(line) = outline::show(self.hwnd, &headings) {
+            unsafe {
+                let idx = SendMessageW(e, EM_FILELINEINDEX, line.saturating_sub(1), 0).max(0) as usize;
+                SetFocus(e);
+                SendMessageW(e, EM_SETSEL, idx, idx as isize);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            }
+            self.update_status();
+            self.update_brackets();
+            self.gutter.invalidate();
         }
     }
 

@@ -139,6 +139,7 @@ pub struct Strings {
     pub view_syntax: &'static str,
     pub view_follow_tail: &'static str,
     pub view_line_numbers: &'static str,
+    pub view_outline: &'static str,
     pub view_folder_pane: &'static str,
     pub view_reveal_file: &'static str,
     pub view_markdown_preview: &'static str,
@@ -303,6 +304,9 @@ pub struct Strings {
     pub msg_widen_for_folder_pane: &'static str,
     pub msg_save_first_to_reveal: &'static str,
     pub msg_file_outside_folder: &'static str,
+    pub outline_title: &'static str,
+    pub outline_filter_placeholder: &'static str,
+    pub msg_no_headings: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -349,9 +353,10 @@ pub const EN: Strings = Strings {
     view_zoom_reset: "&Restore default zoom\tCtrl+0",
     view_status_bar: "&Status bar",
     view_word_wrap: "&Word wrap",
-    view_syntax: "Syntax &colors",
+    view_syntax: "S&yntax highlighting",
     view_follow_tail: "Follow &tail",
     view_line_numbers: "&Line numbers",
+    view_outline: "&Outline...\tCtrl+Shift+O",
     view_folder_pane: "&Folder pane\tCtrl+B",
     view_reveal_file: "Reveal active &file in pane",
     view_markdown_preview: "&Markdown preview\tCtrl+Shift+M",
@@ -506,6 +511,9 @@ pub const EN: Strings = Strings {
     msg_widen_for_folder_pane: "Widen the window to show the folder pane.",
     msg_save_first_to_reveal: "Save the file first to reveal it in the folder pane.",
     msg_file_outside_folder: "Active file is outside the current folder.",
+    outline_title: "Outline",
+    outline_filter_placeholder: "Filter headings...",
+    msg_no_headings: "No Markdown or Org headings found in this document.",
 };
 
 pub const ZH_CN: Strings = Strings {
@@ -552,9 +560,10 @@ pub const ZH_CN: Strings = Strings {
     view_zoom_reset: "恢复默认缩放(&R)\tCtrl+0",
     view_status_bar: "状态栏(&S)",
     view_word_wrap: "自动换行(&W)",
-    view_syntax: "语法高亮(&C)",
+    view_syntax: "语法高亮(&Y)",
     view_follow_tail: "实时跟踪尾部(&T)",
     view_line_numbers: "行号(&L)",
+    view_outline: "大纲(&O)...\tCtrl+Shift+O",
     view_folder_pane: "文件夹面板(&F)\tCtrl+B",
     view_reveal_file: "在面板中定位当前文件(&F)",
     view_markdown_preview: "Markdown 预览(&M)\tCtrl+Shift+M",
@@ -709,6 +718,9 @@ pub const ZH_CN: Strings = Strings {
     msg_widen_for_folder_pane: "请加宽窗口以显示文件夹面板。",
     msg_save_first_to_reveal: "请先保存文件，才能在文件夹面板中定位。",
     msg_file_outside_folder: "当前文件不在已打开的文件夹内。",
+    outline_title: "大纲",
+    outline_filter_placeholder: "筛选标题...",
+    msg_no_headings: "此文档中未找到 Markdown 或 Org 标题。",
 };
 
 #[cfg(test)]
@@ -760,6 +772,7 @@ mod tests {
             ("view_syntax", s.view_syntax),
             ("view_follow_tail", s.view_follow_tail),
             ("view_line_numbers", s.view_line_numbers),
+            ("view_outline", s.view_outline),
             ("view_folder_pane", s.view_folder_pane),
             ("view_reveal_file", s.view_reveal_file),
             ("view_markdown_preview", s.view_markdown_preview),
@@ -904,6 +917,9 @@ mod tests {
             ("msg_widen_for_folder_pane", s.msg_widen_for_folder_pane),
             ("msg_save_first_to_reveal", s.msg_save_first_to_reveal),
             ("msg_file_outside_folder", s.msg_file_outside_folder),
+            ("outline_title", s.outline_title),
+            ("outline_filter_placeholder", s.outline_filter_placeholder),
+            ("msg_no_headings", s.msg_no_headings),
         ]
     }
 
