@@ -2,6 +2,15 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-16 — 0.19.1:
+  - **Parser & Export Hardening**:
+    - Prevented integer overflow in Markdown table natural and fitted column width calculations on huge cells or wide tables (#28).
+    - Hardened SVG dimension parsing and style attribute inlining to reject non-finite dimensions or `viewBox` values, respect quoted `>` inside XML tags, and escape CSS quotes in inlined `style` attributes (#31).
+    - Guarded Excel serial date conversion against extreme finite values to prevent `i64` calendar arithmetic overflow (#32).
+    - Guarded PDF annotation saving against page index overflow, image pixel buffer overflow, and non-finite coordinates or page sizes (#33).
+  - **Testing & UI Regression Coverage**:
+    - Expanded unit tests for encoding detection, IPC payload framing, line editing, text search, undo history, session recovery, and split view geometry (#30, #34, #35).
+    - Refreshed stale UI tests, fixed single-instance `WM_COPYDATA` forwarding for directories and existing files, and added `tests/ui/v18_features.ps1` covering v0.18/v0.19 features (#29).
 - 2026-12-15 — 0.19.0:
   - **Windows 11 Mica & Acrylic Backdrop Rendering**:
     - Fixed Mica and Acrylic system backdrops so DWM materials genuinely show through the custom title bar, tab strip, menu bar, and status bar in both Dark and Light modes.
