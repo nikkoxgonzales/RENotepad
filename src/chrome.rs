@@ -82,10 +82,23 @@ pub enum ModeButton {
     ViewTable = 5,
     ViewRaw = 6,
 }
-const PREVIEW_LABELS: [&str; 7] = ["Preview", "Edit", "View code", "View hex", "View image", "Table", "Raw text"];
+fn preview_labels() -> [&'static str; 7] {
+    let s = crate::i18n::tr();
+    [
+        s.btn_preview,
+        s.btn_edit,
+        s.btn_view_code,
+        s.btn_view_hex,
+        s.btn_view_image,
+        s.btn_view_table,
+        s.btn_view_raw,
+    ]
+}
 const PREVIEW_PAD: i32 = 10;
 const PREVIEW_GAP: i32 = 8;
-const DEFAULT_BTN_LABEL: &str = "Set as default";
+fn default_btn_label() -> &'static str {
+    crate::i18n::tr().btn_set_default
+}
 const DEFAULT_BTN_PAD: i32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -238,7 +251,7 @@ impl Chrome {
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
                 *w = r.right;
             }
-            for (w, label) in self.preview_w.iter_mut().zip(PREVIEW_LABELS) {
+            for (w, label) in self.preview_w.iter_mut().zip(preview_labels()) {
                 let t = wide(label);
                 let mut r = rect(0, 0, 0, 0);
                 DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
@@ -246,9 +259,9 @@ impl Chrome {
             }
             SelectObject(hdc, self.tab_font);
             {
-                let t = wide(DEFAULT_BTN_LABEL);
+                let t = wide(default_btn_label());
                 let mut r = rect(0, 0, 0, 0);
-                DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
                 self.default_btn_w = r.right;
             }
             SelectObject(hdc, old);
@@ -470,7 +483,7 @@ impl Chrome {
                 };
                 glyph(mem, self.glyph_12, g, &icon, p.text);
                 let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
-                text(mem, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                text(mem, self.menu_font, preview_labels()[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             if let Some(r) = l.default_btn {
                 let fg = if self.pressed == Hit::DefaultApp {
@@ -482,7 +495,7 @@ impl Chrome {
                 } else {
                     p.text_inactive
                 };
-                text(mem, self.tab_font, DEFAULT_BTN_LABEL, &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                text(mem, self.tab_font, default_btn_label(), &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
 
             BitBlt(hdc, 0, 0, width, h, mem, 0, 0, SRCCOPY);
@@ -637,7 +650,7 @@ impl Chrome {
             };
             glass_glyph(glass, self.glyph_12, g, &icon, p.text);
             let label = rect(icon.right + self.s(PREVIEW_GAP), r.top, r.right, r.bottom);
-            glass_text(glass, self.menu_font, PREVIEW_LABELS[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            glass_text(glass, self.menu_font, preview_labels()[mode as usize], &label, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
         if let Some(r) = l.default_btn {
             let fg = if self.pressed == Hit::DefaultApp {
@@ -649,7 +662,7 @@ impl Chrome {
             } else {
                 p.text_inactive
             };
-            glass_text(glass, self.tab_font, DEFAULT_BTN_LABEL, &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            glass_text(glass, self.tab_font, default_btn_label(), &r, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
     }
 
@@ -738,6 +751,35 @@ impl Chrome {
         }
         let p = theme::palette();
         let local = rect(0, 0, w, h);
+        if theme::has_backdrop() {
+            if let Some(mut glass) = theme::GlassSurface::new(hdc, w, h) {
+                glass.fill_alpha(&local, p.surface, 255);
+                glass.fill_alpha(&rect(0, h - 1, w, h), p.line, 255);
+                let btns = self.pane_header_buttons(&local);
+                let title_r = rect(self.s(10), 0, (btns[0].1.left - self.s(4)).max(self.s(10)), h - 1);
+                glass_text(&mut glass, self.tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                for (btn, r) in btns {
+                    if r.left < self.s(10) {
+                        continue;
+                    }
+                    if pressed == Some(btn) {
+                        glass.round_rect_alpha(r, self.s(4), false, p.pressed, 255);
+                    } else if hover == Some(btn) {
+                        glass.round_rect_alpha(r, self.s(4), false, p.hover, 255);
+                    }
+                    let g = match btn {
+                        PaneHeaderBtn::NewFile => GLYPH_NEW_FILE,
+                        PaneHeaderBtn::NewFolder => GLYPH_NEW_FOLDER,
+                        PaneHeaderBtn::CollapseAll => GLYPH_COLLAPSE_ALL,
+                        PaneHeaderBtn::More => GLYPH_MORE,
+                    };
+                    let fg = if hover == Some(btn) || pressed == Some(btn) { p.text } else { p.text_secondary };
+                    glass_glyph(&mut glass, self.glyph_12, g, &r, fg);
+                }
+                glass.blit_to(hdc, header.left, header.top);
+                return;
+            }
+        }
         unsafe {
             let mem = CreateCompatibleDC(hdc);
             let bmp = CreateCompatibleBitmap(hdc, w, h);

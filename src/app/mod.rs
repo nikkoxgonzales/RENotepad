@@ -690,25 +690,25 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
         add(view, IDM_PREVIEW, tr.view_markdown_preview);
-        add(view, IDM_SPLIT_MARKDOWN, "Markdown &live preview split\tCtrl+Alt+M");
-        add(view, IDM_SPLIT_TABS, "Split &view (side by side)\tCtrl+Alt+S");
+        add(view, IDM_SPLIT_MARKDOWN, tr.view_split_markdown);
+        add(view, IDM_SPLIT_TABS, tr.view_split_tabs);
 
         let settings = CreatePopupMenu();
         add(settings, IDM_DARK, tr.settings_dark_mode);
         let backdrop_menu = CreatePopupMenu();
-        add(backdrop_menu, IDM_BACKDROP_NONE, "&None (Classic)");
-        add(backdrop_menu, IDM_BACKDROP_MICA, "&Mica (Windows 11)");
-        add(backdrop_menu, IDM_BACKDROP_ACRYLIC, "&Acrylic (Windows 11)");
-        let bw = wide("&Backdrop");
+        add(backdrop_menu, IDM_BACKDROP_NONE, tr.settings_backdrop_none);
+        add(backdrop_menu, IDM_BACKDROP_MICA, tr.settings_backdrop_mica);
+        add(backdrop_menu, IDM_BACKDROP_ACRYLIC, tr.settings_backdrop_acrylic);
+        let bw = wide(tr.settings_backdrop);
         AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
         let opacity_menu = CreatePopupMenu();
-        add(opacity_menu, IDM_OPACITY_100, "&100% (Off)");
+        add(opacity_menu, IDM_OPACITY_100, tr.settings_opacity_off);
         add(opacity_menu, IDM_OPACITY_95, "9&5%");
         add(opacity_menu, IDM_OPACITY_90, "&90%");
         add(opacity_menu, IDM_OPACITY_85, "85%");
         add(opacity_menu, IDM_OPACITY_80, "&80%");
         add(opacity_menu, IDM_OPACITY_70, "&70%");
-        let ow = wide("&Opacity");
+        let ow = wide(tr.settings_opacity);
         AppendMenuW(settings, MF_POPUP, opacity_menu as usize, ow.as_ptr());
         let lang_menu = CreatePopupMenu();
         add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
@@ -721,8 +721,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_AUTO_UPDATES, tr.settings_auto_updates);
         sep(settings);
         add(settings, IDM_AUTO_FORMAT_JSON, tr.settings_format_json);
-        add(settings, IDM_OPEN_IN_EXISTING, "Open files in &existing window");
-        add(settings, IDM_AUTOSAVE, "&Autosave and restore session");
+        add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
+        add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
@@ -1212,7 +1212,7 @@ impl App {
         } else {
             p.line
         };
-        theme::fill(hdc, &r, col);
+        theme::fill_opaque(hdc, &r, col);
     }
 
     fn destroy_split_clone_edit(&mut self) {
@@ -1361,12 +1361,12 @@ impl App {
         let r = self.splitter_rect();
         if r.right > r.left {
             let p = theme::palette();
-            theme::fill(hdc, &r, p.surface);
+            theme::fill_opaque(hdc, &r, p.surface);
             if self.split_hover || self.split_drag.is_some() {
                 let bar_w = self.s(2).max(2).min(r.right - r.left);
-                theme::fill(hdc, &RECT { left: r.right - bar_w, ..r }, p.accent);
+                theme::fill_opaque(hdc, &RECT { left: r.right - bar_w, ..r }, p.accent);
             } else {
-                theme::fill(hdc, &RECT { left: r.right - 1, ..r }, p.line);
+                theme::fill_opaque(hdc, &RECT { left: r.right - 1, ..r }, p.line);
             }
         }
     }
@@ -3510,11 +3510,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.s(split::MIN_PANE_PX),
                     x,
                 );
+                if (ratio - a.view_split.ratio).abs() < f32::EPSILON {
+                    return 0;
+                }
                 a.view_split.set_ratio(ratio);
                 a.layout();
                 a.fit_scrollbars();
-                InvalidateRect(hwnd, &old_r, 0);
-                InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+                let new_r = a.view_splitter_rect();
+                let dirty = RECT {
+                    left: old_r.left.min(new_r.left),
+                    top: old_r.top.min(new_r.top),
+                    right: old_r.right.max(new_r.right),
+                    bottom: old_r.bottom.max(new_r.bottom),
+                };
+                if dirty.right > dirty.left {
+                    RedrawWindow(
+                        hwnd,
+                        &dirty,
+                        std::ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                    );
+                }
                 return 0;
             }
             let sh = a.on_splitter(x, y);
