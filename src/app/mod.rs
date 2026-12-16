@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP_NAME: &str = "RENotepad";
@@ -374,8 +374,8 @@ pub struct App {
     /// what it was made for (base font, zoom numerator, denominator).
     syn_font: HFONT,
     syn_key: (usize, i32, i32),
-    /// The memory bitmap of the colored paint: DC, bitmap, width, height.
-    paint_buf: (HDC, HBITMAP, i32, i32),
+    /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
+    paint_buf: paint::PaintBuf,
     /// The editor in which an IME composition runs: it paints plain meanwhile.
     /// An editor, not a flag: a tab switch during a composition must not
     /// leave the other tabs plain.
@@ -477,7 +477,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
-            paint_buf: (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0),
+            paint_buf: paint::PaintBuf::empty(),
             composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
@@ -3817,10 +3817,13 @@ fn add_to_shell_recent(path: &str) {
     let tx = WORKER.get_or_init(|| {
         let (tx, rx) = channel::<String>();
         std::thread::spawn(move || unsafe {
-            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let com_ok = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
             for p in rx {
                 jumplist::add_recent(&p);
                 SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
+            }
+            if com_ok {
+                CoUninitialize();
             }
         });
         tx
@@ -4526,7 +4529,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return r;
             }
             if let Some(url) = preview::clicked_link(lparam) {
-                PostMessageW(hwnd, WM_OPEN_LINK, 0, Box::into_raw(Box::new(url)) as isize);
+                let p = Box::into_raw(Box::new(url));
+                if PostMessageW(hwnd, WM_OPEN_LINK, 0, p as isize) == 0 {
+                    drop(Box::from_raw(p));
+                }
             }
             0
         }
@@ -4691,6 +4697,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             a.cancel_smooth_scroll();
+            for id in [AUTOSAVE_TIMER, PREVIEW_TIMER, LIVE_PREVIEW_TIMER, STARTUP_DEFER_TIMER] {
+                KillTimer(hwnd, id);
+            }
+            a.paint_buf.release();
+            if !a.syn_font.is_null() {
+                DeleteObject(a.syn_font);
+                a.syn_font = std::ptr::null_mut();
+            }
+            if !a.font.is_null() {
+                DeleteObject(a.font);
+                a.font = std::ptr::null_mut();
+            }
+            for m in &mut a.menus {
+                if !m.is_null() {
+                    DestroyMenu(*m);
+                    *m = std::ptr::null_mut();
+                }
+            }
             if !a.update_dot_bmp.is_null() {
                 DeleteObject(a.update_dot_bmp);
                 a.update_dot_bmp = std::ptr::null_mut();

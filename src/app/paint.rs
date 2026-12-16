@@ -1,5 +1,75 @@
 use super::*;
 
+/// Offscreen memory DC + bitmap pair for double-buffered syntax painting.
+/// Restores the original stock bitmap before deleting the bitmap and DC.
+pub(super) struct PaintBuf {
+    pub(super) dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl PaintBuf {
+    pub(super) const fn empty() -> Self {
+        Self {
+            dc: std::ptr::null_mut(),
+            bmp: std::ptr::null_mut(),
+            old_bmp: std::ptr::null_mut(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    pub(super) unsafe fn ensure(&mut self, hdc: HDC, w: i32, h: i32) -> HDC {
+        if self.dc.is_null() || self.w != w || self.h != h {
+            self.release();
+            let dc = CreateCompatibleDC(hdc);
+            if dc.is_null() {
+                return std::ptr::null_mut();
+            }
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            if bmp.is_null() {
+                DeleteDC(dc);
+                return std::ptr::null_mut();
+            }
+            let old_bmp = SelectObject(dc, bmp);
+            self.dc = dc;
+            self.bmp = bmp;
+            self.old_bmp = old_bmp;
+            self.w = w;
+            self.h = h;
+        }
+        self.dc
+    }
+
+    pub(super) unsafe fn release(&mut self) {
+        if !self.dc.is_null() {
+            if !self.old_bmp.is_null() {
+                SelectObject(self.dc, self.old_bmp);
+                self.old_bmp = std::ptr::null_mut();
+            }
+            if !self.bmp.is_null() {
+                DeleteObject(self.bmp);
+                self.bmp = std::ptr::null_mut();
+            }
+            DeleteDC(self.dc);
+            self.dc = std::ptr::null_mut();
+        } else if !self.bmp.is_null() {
+            DeleteObject(self.bmp);
+            self.bmp = std::ptr::null_mut();
+        }
+        self.w = 0;
+        self.h = 0;
+    }
+}
+
+impl Drop for PaintBuf {
+    fn drop(&mut self) {
+        unsafe { self.release() };
+    }
+}
+
 impl App {
     // ------------------------------------------------------------ brackets
 
@@ -156,15 +226,10 @@ impl App {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(e, &mut rc);
             let (w, h) = (rc.right.max(1), rc.bottom.max(1));
-            if self.paint_buf.0.is_null() || self.paint_buf.2 != w || self.paint_buf.3 != h {
-                if !self.paint_buf.0.is_null() {
-                    DeleteDC(self.paint_buf.0);
-                    DeleteObject(self.paint_buf.1);
-                }
-                let dc = CreateCompatibleDC(hdc);
-                let bmp = CreateCompatibleBitmap(hdc, w, h);
-                SelectObject(dc, bmp);
-                self.paint_buf = (dc, bmp, w, h);
+            let mdc = self.paint_buf.ensure(hdc, w, h);
+            if mdc.is_null() {
+                EndPaint(e, &ps);
+                return 0;
             }
             let p = ps.rcPaint;
             // A paint with nothing to update (an internal paint) would still
@@ -173,7 +238,6 @@ impl App {
                 EndPaint(e, &ps);
                 return 0;
             }
-            let mdc = self.paint_buf.0;
             let saved = SaveDC(mdc);
             IntersectClipRect(mdc, p.left, p.top, p.right, p.bottom);
             // The control's WM_PRINTCLIENT erase leaves the 16 px inset alone
@@ -431,4 +495,32 @@ impl App {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_buf_restores_and_frees_gdi_handles_on_resize_and_drop() {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            assert!(!screen.is_null());
+            let mut buf = PaintBuf::empty();
+            let dc1 = buf.ensure(screen, 64, 32);
+            assert!(!dc1.is_null());
+            assert!(!buf.old_bmp.is_null(), "original stock bitmap must be saved for restore");
+            assert_eq!(GetCurrentObject(dc1, OBJ_BITMAP as u32), buf.bmp);
+            assert_ne!(GetObjectW(buf.bmp, 0, std::ptr::null_mut()), 0, "first bitmap must be live");
+
+            let dc2 = buf.ensure(screen, 128, 64);
+            assert!(!dc2.is_null());
+            assert_eq!(GetCurrentObject(dc2, OBJ_BITMAP as u32), buf.bmp);
+            assert_ne!(GetObjectW(buf.bmp, 0, std::ptr::null_mut()), 0, "second bitmap must be live");
+
+            buf.release();
+            assert!(buf.dc.is_null() && buf.bmp.is_null() && buf.old_bmp.is_null());
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
 }

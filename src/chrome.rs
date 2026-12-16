@@ -320,6 +320,29 @@ impl Chrome {
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
     }
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        self.release_handles();
+    }
+}
+
+impl Chrome {
+    fn release_handles(&mut self) {
+        unsafe {
+            for f in [&mut self.menu_font, &mut self.tab_font, &mut self.glyph_10, &mut self.glyph_12, &mut self.glyph_16] {
+                if !f.is_null() {
+                    DeleteObject(*f);
+                    *f = std::ptr::null_mut();
+                }
+            }
+            if !self.icon.is_null() {
+                DestroyIcon(self.icon);
+                self.icon = std::ptr::null_mut();
+            }
+        }
+    }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
     pub fn top_height(&self) -> i32 {
@@ -1068,5 +1091,21 @@ mod tests {
             assert!(px[mid_y * w as usize + mid_x] >> 24 > 100, "active tab should have visible alpha");
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
+    }
+
+    #[test]
+    fn drop_releases_gdi_fonts() {
+        use windows_sys::Win32::Graphics::Gdi::GetObjectW;
+        let mut chrome = Chrome::new(96);
+        let fonts = [chrome.menu_font, chrome.tab_font, chrome.glyph_10, chrome.glyph_12, chrome.glyph_16];
+        for f in fonts {
+            assert!(!f.is_null());
+            assert_ne!(unsafe { GetObjectW(f, 0, std::ptr::null_mut()) }, 0, "font handle must be live while Chrome is alive");
+        }
+        chrome.release_handles();
+        for f in [chrome.menu_font, chrome.tab_font, chrome.glyph_10, chrome.glyph_12, chrome.glyph_16] {
+            assert!(f.is_null(), "Chrome::release_handles must clear HFONT fields");
+        }
+        assert!(chrome.icon.is_null(), "Chrome::release_handles must clear HICON field");
     }
 }

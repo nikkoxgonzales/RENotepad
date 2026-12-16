@@ -408,6 +408,26 @@ struct PdfState {
 }
 
 impl PdfState {
+    fn release_font(&mut self) -> bool {
+        unsafe {
+            if !self.font.is_null() {
+                let ok = DeleteObject(self.font) != 0;
+                self.font = std::ptr::null_mut();
+                ok
+            } else {
+                false
+            }
+        }
+    }
+}
+
+impl Drop for PdfState {
+    fn drop(&mut self) {
+        self.release_font();
+    }
+}
+
+impl PdfState {
     fn s(&self, px: i32) -> i32 {
         muldiv(px, self.dpi as i32, 96)
     }
@@ -1228,6 +1248,12 @@ unsafe fn create_dib_32(hdc: HDC, w: i32, h: i32) -> (HBITMAP, *mut u8) {
     bmi.bmiHeader.biCompression = BI_RGB;
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
     let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if hbmp.is_null() || bits.is_null() {
+        if !hbmp.is_null() {
+            DeleteObject(hbmp);
+        }
+        return (std::ptr::null_mut(), std::ptr::null_mut());
+    }
     (hbmp, bits as *mut u8)
 }
 
@@ -1866,6 +1892,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             selected_ann: None,
             image_drag: None,
         });
+        let mut pending = Some(state);
         let class = wide(CLASS);
         let hwnd = CreateWindowExW(
             0,
@@ -1879,9 +1906,13 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             parent,
             std::ptr::null_mut(),
             dialogs::hinstance(),
-            Box::into_raw(state) as _,
+            (&mut pending as *mut Option<Box<PdfState>>) as _,
         );
-        theme::apply_control(hwnd, "DarkMode_Explorer");
+        // If CreateWindowExW failed before WM_NCCREATE, pending drops cleanly here (freeing PdfState + font).
+        drop(pending);
+        if !hwnd.is_null() {
+            theme::apply_control(hwnd, "DarkMode_Explorer");
+        }
         hwnd
     }
 }
@@ -2123,7 +2154,12 @@ unsafe extern "system" fn inline_edit_proc(
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = &*(lparam as *const CREATESTRUCTW);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        let slot = cs.lpCreateParams as *mut Option<Box<PdfState>>;
+        if let Some(slot) = slot.as_mut() {
+            if let Some(state) = slot.take() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+            }
+        }
         return 1;
     }
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
@@ -2686,5 +2722,46 @@ mod tests {
             "expected windows.data.pdf.dll / PdfCreateRenderer to resolve on Windows 11: {:?}",
             resolved.err()
         );
+    }
+
+    #[test]
+    fn pdf_state_drop_releases_font_handle() {
+        use windows_sys::Win32::Graphics::Gdi::GetObjectW;
+        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+        lf.lfHeight = -12;
+        let font = unsafe { CreateFontIndirectW(&lf) };
+        assert!(!font.is_null());
+        assert_ne!(unsafe { GetObjectW(font, 0, std::ptr::null_mut()) }, 0);
+        let mut state = PdfState {
+            path: String::new(),
+            doc: None,
+            engine: None,
+            error: None,
+            page_sizes: Vec::new(),
+            zoom_mode: ZoomMode::FitWidth,
+            effective_scale: 1.0,
+            dpi: 96,
+            scroll_x: 0,
+            scroll_y: 0,
+            current_page: 0,
+            dragging: false,
+            drag_start: (0, 0),
+            drag_scroll: (0, 0),
+            cache: VecDeque::new(),
+            cache_bytes: 0,
+            font,
+            tool: PdfTool::Pan,
+            color_idx: 0,
+            hover_btn: None,
+            annotations: Vec::new(),
+            active_ink: None,
+            active_hl: None,
+            pending_text: None,
+            selected_ann: None,
+            image_drag: None,
+        };
+        assert!(state.release_font(), "PdfState::release_font must DeleteObject its font");
+        assert!(state.font.is_null(), "PdfState::release_font must clear font handle");
+        assert!(!state.release_font(), "second release_font must be a no-op");
     }
 }
