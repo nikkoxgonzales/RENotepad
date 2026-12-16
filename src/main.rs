@@ -7,6 +7,7 @@
 
 mod app;
 mod assoc;
+mod bookmarks;
 mod chrome;
 mod content_dialog;
 mod dialogs;

@@ -127,6 +127,13 @@ pub struct Strings {
     pub edit_time_date: &'static str,
     pub edit_duplicate: &'static str,
     pub edit_format_json: &'static str,
+    pub edit_bookmarks: &'static str,
+    pub edit_bookmark_toggle: &'static str,
+    pub edit_bookmark_next: &'static str,
+    pub edit_bookmark_prev: &'static str,
+    pub edit_bookmark_clear: &'static str,
+    pub edit_bookmark_delete_lines: &'static str,
+    pub edit_bookmark_remove_unbookmarked: &'static str,
     pub edit_font: &'static str,
 
     // View menu
@@ -303,6 +310,7 @@ pub struct Strings {
     pub msg_widen_for_folder_pane: &'static str,
     pub msg_save_first_to_reveal: &'static str,
     pub msg_file_outside_folder: &'static str,
+    pub msg_no_bookmarks: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -339,8 +347,15 @@ pub const EN: Strings = Strings {
     edit_goto: "&Go to...\tCtrl+G",
     edit_select_all: "Select &all\tCtrl+A",
     edit_time_date: "Time/&date\tF5",
-    edit_duplicate: "Duplicate l&ine\tCtrl+D",
+    edit_duplicate: "Duplicate &line\tCtrl+D",
     edit_format_json: "Format &JSON\tShift+Alt+F",
+    edit_bookmarks: "&Bookmarks",
+    edit_bookmark_toggle: "&Toggle bookmark\tCtrl+F2",
+    edit_bookmark_next: "&Next bookmark\tF2",
+    edit_bookmark_prev: "&Previous bookmark\tShift+F2",
+    edit_bookmark_clear: "&Clear all bookmarks",
+    edit_bookmark_delete_lines: "&Delete bookmarked lines",
+    edit_bookmark_remove_unbookmarked: "&Remove unbookmarked lines",
     edit_font: "F&ont...",
 
     view_zoom: "&Zoom",
@@ -506,6 +521,7 @@ pub const EN: Strings = Strings {
     msg_widen_for_folder_pane: "Widen the window to show the folder pane.",
     msg_save_first_to_reveal: "Save the file first to reveal it in the folder pane.",
     msg_file_outside_folder: "Active file is outside the current folder.",
+    msg_no_bookmarks: "No bookmarks in this document.",
 };
 
 pub const ZH_CN: Strings = Strings {
@@ -542,8 +558,15 @@ pub const ZH_CN: Strings = Strings {
     edit_goto: "转到(&G)...\tCtrl+G",
     edit_select_all: "全选(&A)\tCtrl+A",
     edit_time_date: "时间/日期(&D)\tF5",
-    edit_duplicate: "复制当前行(&I)\tCtrl+D",
+    edit_duplicate: "复制当前行(&D)\tCtrl+D",
     edit_format_json: "格式化 JSON(&J)\tShift+Alt+F",
+    edit_bookmarks: "书签(&B)",
+    edit_bookmark_toggle: "切换书签(&T)\tCtrl+F2",
+    edit_bookmark_next: "下一个书签(&N)\tF2",
+    edit_bookmark_prev: "上一个书签(&P)\tShift+F2",
+    edit_bookmark_clear: "清除所有书签(&C)",
+    edit_bookmark_delete_lines: "删除已加书签的行(&D)",
+    edit_bookmark_remove_unbookmarked: "移除未加书签的行(&R)",
     edit_font: "字体(&O)...",
 
     view_zoom: "缩放(&Z)",
@@ -709,6 +732,7 @@ pub const ZH_CN: Strings = Strings {
     msg_widen_for_folder_pane: "请加宽窗口以显示文件夹面板。",
     msg_save_first_to_reveal: "请先保存文件，才能在文件夹面板中定位。",
     msg_file_outside_folder: "当前文件不在已打开的文件夹内。",
+    msg_no_bookmarks: "此文档中没有书签。",
 };
 
 #[cfg(test)]
@@ -750,6 +774,13 @@ mod tests {
             ("edit_time_date", s.edit_time_date),
             ("edit_duplicate", s.edit_duplicate),
             ("edit_format_json", s.edit_format_json),
+            ("edit_bookmarks", s.edit_bookmarks),
+            ("edit_bookmark_toggle", s.edit_bookmark_toggle),
+            ("edit_bookmark_next", s.edit_bookmark_next),
+            ("edit_bookmark_prev", s.edit_bookmark_prev),
+            ("edit_bookmark_clear", s.edit_bookmark_clear),
+            ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines),
+            ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked),
             ("edit_font", s.edit_font),
             ("view_zoom", s.view_zoom),
             ("view_zoom_in", s.view_zoom_in),
@@ -904,6 +935,7 @@ mod tests {
             ("msg_widen_for_folder_pane", s.msg_widen_for_folder_pane),
             ("msg_save_first_to_reveal", s.msg_save_first_to_reveal),
             ("msg_file_outside_folder", s.msg_file_outside_folder),
+            ("msg_no_bookmarks", s.msg_no_bookmarks),
         ]
     }
 

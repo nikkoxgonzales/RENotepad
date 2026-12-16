@@ -2,9 +2,12 @@
 //! the theme, editor zoom, and word wrap without interfering with the EDIT
 //! control's own scroll or colored-paint fast path.
 
-use crate::{muldiv, wide};
+use crate::{muldiv, theme, wide};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, SIZE, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, SelectObject, HFONT};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DeleteObject, GetDC, GetStockObject, GetTextExtentPoint32W, InvalidateRect,
+    ReleaseDC, RoundRect, SelectObject, HDC, HFONT, NULL_PEN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "RENotepadGutter";
@@ -82,7 +85,24 @@ pub fn calc_width(hwnd: HWND, font: HFONT, dpi: u32, line_count: usize) -> i32 {
         ReleaseDC(hwnd, dc);
         sz.cx.max(6)
     };
-    muldiv(12, dpi as i32, 96) + digits(line_count) * digit_w + muldiv(10, dpi as i32, 96) + 1
+    muldiv(16, dpi as i32, 96) + digits(line_count) * digit_w + muldiv(10, dpi as i32, 96) + 1
+}
+
+/// Paint a rounded-square accent bookmark marker vertically centered in a gutter row.
+pub fn paint_bookmark_marker(hdc: HDC, left: i32, y: i32, line_h: i32, dpi: u32, dark: bool) {
+    let size = muldiv(7, dpi as i32, 96).max(5).min(line_h.saturating_sub(2).max(4));
+    let top = y + (line_h - size) / 2;
+    let r = muldiv(3, dpi as i32, 96).max(2);
+    let color = if dark { theme::rgb(96, 205, 255) } else { theme::rgb(0, 103, 192) };
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        let old_b = SelectObject(hdc, brush);
+        let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
+        RoundRect(hdc, left, top, left + size + 1, top + size + 1, r, r);
+        SelectObject(hdc, old_p);
+        SelectObject(hdc, old_b);
+        DeleteObject(brush);
+    }
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -91,6 +111,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_PAINT => {
             if let Some(a) = crate::app::try_app() {
                 a.paint_gutter(hwnd);
+            }
+            0
+        }
+        WM_PRINTCLIENT => {
+            if let Some(a) = crate::app::try_app() {
+                a.paint_gutter_dc(hwnd, wparam as HDC);
             }
             0
         }

@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
+use crate::{assoc, bookmarks, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -118,6 +118,12 @@ const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
 const IDM_VIM_MODE: u16 = 91;
+const IDM_BOOKMARK_TOGGLE: u16 = 93;
+const IDM_BOOKMARK_NEXT: u16 = 94;
+const IDM_BOOKMARK_PREV: u16 = 95;
+const IDM_BOOKMARK_CLEAR: u16 = 96;
+const IDM_BOOKMARK_DELETE_LINES: u16 = 97;
+const IDM_BOOKMARK_REMOVE_UNBOOKMARKED: u16 = 98;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -245,6 +251,8 @@ struct Doc {
     /// against it gives each change to `hist`, and line commands read it.
     shadow: Vec<u16>,
     hist: undo::History,
+    /// Per-tab 0-based bookmarked file line indices.
+    bookmarks: bookmarks::Bookmarks,
     /// The bracket at the caret and its partner, outlined in the editor.
     brackets: Option<(usize, usize)>,
     /// Last seen (mtime, len) on disk when loaded or saved, for change detection.
@@ -623,6 +631,9 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'Y' as u16, IDM_REDO),
             (c, b'D' as u16, IDM_DUPLICATE),
             (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
+            (c, VK_F2, IDM_BOOKMARK_TOGGLE),
+            (FVIRTKEY, VK_F2, IDM_BOOKMARK_NEXT),
+            (FVIRTKEY | FSHIFT, VK_F2, IDM_BOOKMARK_PREV),
             (FVIRTKEY, VK_F5, IDM_TIME_DATE),
             (c, VK_OEM_PLUS, IDM_ZOOM_IN),
             (c, VK_ADD, IDM_ZOOM_IN),
@@ -689,6 +700,17 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_TIME_DATE, tr.edit_time_date);
         add(edit, IDM_DUPLICATE, tr.edit_duplicate);
         add(edit, IDM_FORMAT_JSON, tr.edit_format_json);
+        let bm_menu = CreatePopupMenu();
+        add(bm_menu, IDM_BOOKMARK_TOGGLE, tr.edit_bookmark_toggle);
+        add(bm_menu, IDM_BOOKMARK_NEXT, tr.edit_bookmark_next);
+        add(bm_menu, IDM_BOOKMARK_PREV, tr.edit_bookmark_prev);
+        sep(bm_menu);
+        add(bm_menu, IDM_BOOKMARK_CLEAR, tr.edit_bookmark_clear);
+        sep(bm_menu);
+        add(bm_menu, IDM_BOOKMARK_DELETE_LINES, tr.edit_bookmark_delete_lines);
+        add(bm_menu, IDM_BOOKMARK_REMOVE_UNBOOKMARKED, tr.edit_bookmark_remove_unbookmarked);
+        let bmw = wide(tr.edit_bookmarks);
+        AppendMenuW(edit, MF_POPUP, bm_menu as usize, bmw.as_ptr());
         sep(edit);
         add(edit, IDM_FONT, tr.edit_font);
 
@@ -932,10 +954,17 @@ impl App {
     }
 
     pub fn paint_gutter(&mut self, hwnd: HWND) {
-        let e = self.active_edit();
         unsafe {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
+            self.paint_gutter_dc(hwnd, hdc);
+            EndPaint(hwnd, &ps);
+        }
+    }
+
+    pub fn paint_gutter_dc(&mut self, hwnd: HWND, hdc: HDC) {
+        let e = self.active_edit();
+        unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let (w, h) = (rc.right.max(1), rc.bottom.max(1));
@@ -984,6 +1013,9 @@ impl App {
                     }
                     let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                     if prev_file_line != Some(file_line) && y + line_h > 0 {
+                        if self.doc().bookmarks.contains(file_line) {
+                            gutter::paint_bookmark_marker(mem, self.s(4), y, line_h, self.dpi, theme::is_dark());
+                        }
                         let label = (file_line + 1).to_string();
                         let label_w: Vec<u16> = label.encode_utf16().collect();
                         SetTextColor(mem, if file_line == caret_line { p.text_secondary } else { p.text_inactive });
@@ -1000,7 +1032,6 @@ impl App {
             SelectObject(mem, old_bmp);
             DeleteObject(bmp);
             DeleteDC(mem);
-            EndPaint(hwnd, &ps);
         }
     }
 
@@ -1025,6 +1056,8 @@ impl App {
             let vis = (first_vis + (y - view.top).div_euclid(line_h)).clamp(0, total_vis - 1) as usize;
             let ch = SendMessageW(e, EM_LINEINDEX, vis, 0);
             if ch >= 0 {
+                let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
+                self.doc_mut().bookmarks.toggle(file_line);
                 SetFocus(e);
                 SendMessageW(e, EM_SETSEL, ch as usize, ch as isize);
                 SendMessageW(e, EM_SCROLLCARET, 0, 0);
@@ -2191,7 +2224,13 @@ impl App {
         }) else {
             return;
         };
+        let (start_line, at_start) = bookmarks::line_and_col_at(&d.shadow, c.pos);
+        let removed_lines = bookmarks::count_newlines(&c.removed);
+        let inserted_lines = bookmarks::count_newlines(&c.inserted);
         undo::apply(&mut d.shadow, &c);
+        if removed_lines != 0 || inserted_lines != 0 {
+            d.bookmarks.adjust_for_edit(start_line, at_start, removed_lines, inserted_lines);
+        }
         match route {
             Route::Record => d.hist.record(c),
             Route::Undone => d.hist.undone(c),
@@ -2448,7 +2487,7 @@ impl App {
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0 });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0 });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -3412,6 +3451,13 @@ impl App {
             en(IDM_REDO, editing && self.doc().hist.can_redo());
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);
+            en(IDM_BOOKMARK_TOGGLE, editing);
+            let has_bm = editing && !self.doc().bookmarks.is_empty();
+            en(IDM_BOOKMARK_NEXT, has_bm);
+            en(IDM_BOOKMARK_PREV, has_bm);
+            en(IDM_BOOKMARK_CLEAR, has_bm);
+            en(IDM_BOOKMARK_DELETE_LINES, has_bm);
+            en(IDM_BOOKMARK_REMOVE_UNBOOKMARKED, has_bm);
             en(IDM_CUT, editing && has_sel);
             en(IDM_COPY, has_sel);
             en(IDM_DELETE, editing && has_sel);
@@ -3494,7 +3540,12 @@ impl App {
         if (explorer::CMD_FIRST..=explorer::CMD_LAST).contains(&id) {
             return self.tree_command(id);
         }
-        const EDITING_ONLY: [u16; 13] = [IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON, IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV, IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE];
+        const EDITING_ONLY: [u16; 19] = [
+            IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON, IDM_CUT, IDM_PASTE, IDM_DELETE,
+            IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV, IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE,
+            IDM_BOOKMARK_TOGGLE, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_CLEAR,
+            IDM_BOOKMARK_DELETE_LINES, IDM_BOOKMARK_REMOVE_UNBOOKMARKED,
+        ];
         if !self.preview().is_null() && EDITING_ONLY.contains(&id) {
             return; // an accelerator: the menu items are greyed out
         }
@@ -3755,6 +3806,12 @@ impl App {
                 IDM_SET_DEFAULT => assoc::open_default_apps(),
                 IDM_OPEN_FOLDER => self.open_folder(),
                 IDM_QUICK_OPEN => self.quick_open(),
+                IDM_BOOKMARK_TOGGLE => self.toggle_bookmark(),
+                IDM_BOOKMARK_NEXT => self.jump_bookmark(true),
+                IDM_BOOKMARK_PREV => self.jump_bookmark(false),
+                IDM_BOOKMARK_CLEAR => self.clear_bookmarks(),
+                IDM_BOOKMARK_DELETE_LINES => self.filter_bookmarked_lines(false),
+                IDM_BOOKMARK_REMOVE_UNBOOKMARKED => self.filter_bookmarked_lines(true),
                 IDM_FOLDER_PANE => {
                     self.show_pane(!self.pane_on());
                 }
@@ -3763,6 +3820,68 @@ impl App {
                 _ if (IDM_RECENT..IDM_RECENT + settings::RECENT_MAX as u16).contains(&id) => self.open_recent((id - IDM_RECENT) as usize),
                 _ => {}
             }
+        }
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let e = self.active_edit();
+        if e.is_null() {
+            return;
+        }
+        let (sel_start, _) = self.sel();
+        let file_line = unsafe { SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0) }.max(0) as usize;
+        self.doc_mut().bookmarks.toggle(file_line);
+        self.gutter.invalidate();
+    }
+
+    fn jump_bookmark(&mut self, forward: bool) {
+        let e = self.active_edit();
+        if e.is_null() {
+            return;
+        }
+        let (sel_start, _) = self.sel();
+        let cur = unsafe { SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0) }.max(0) as usize;
+        let target = if forward {
+            self.doc().bookmarks.next(cur)
+        } else {
+            self.doc().bookmarks.prev(cur)
+        };
+        let Some(line) = target else {
+            self.set_message(crate::i18n::tr().msg_no_bookmarks);
+            return;
+        };
+        unsafe {
+            let idx = SendMessageW(e, EM_FILELINEINDEX, line, 0).max(0) as usize;
+            SetFocus(e);
+            SendMessageW(e, EM_SETSEL, idx, idx as isize);
+            SendMessageW(e, EM_SCROLLCARET, 0, 0);
+        }
+        self.update_status();
+        self.update_brackets();
+        self.gutter.invalidate();
+    }
+
+    fn clear_bookmarks(&mut self) {
+        self.doc_mut().bookmarks.clear();
+        self.gutter.invalidate();
+    }
+
+    fn filter_bookmarked_lines(&mut self, keep_bookmarked: bool) {
+        if self.doc().bookmarks.is_empty() {
+            self.set_message(crate::i18n::tr().msg_no_bookmarks);
+            return;
+        }
+        let res = bookmarks::filter_lines(&self.doc().shadow, &self.doc().bookmarks, keep_bookmarked);
+        if let Some((ed, kept_count)) = res {
+            self.apply_edit(ed);
+            if keep_bookmarked {
+                self.doc_mut().bookmarks.set_range(kept_count);
+            } else {
+                self.doc_mut().bookmarks.clear();
+            }
+            self.update_status();
+            self.update_brackets();
+            self.gutter.invalidate();
         }
     }
 
