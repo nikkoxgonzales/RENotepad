@@ -116,6 +116,8 @@ pub struct Settings {
     pub autosave: bool,
     /// Interpolate mouse-wheel scrolling smoothly on editor and preview panes.
     pub smooth_scroll: bool,
+    /// Opt-in Vim-style modal editing (Normal / Insert / Visual).
+    pub vim_mode: bool,
     /// Optional Windows 11 backdrop (None / Mica / Acrylic).
     pub backdrop: Backdrop,
     /// Window opacity percentage (70..=100; 100 = opaque / layered off).
@@ -155,6 +157,7 @@ impl Default for Settings {
             open_in_existing_window: true,
             autosave: false,
             smooth_scroll: false,
+            vim_mode: false,
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
             language: crate::i18n::LangPref::Auto,
@@ -294,6 +297,7 @@ impl Settings {
         s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
         s.autosave = flag("fAutosave", s.autosave);
         s.smooth_scroll = flag("fSmoothScroll", s.smooth_scroll);
+        s.vim_mode = flag("fVimMode", s.vim_mode);
         s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
         s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
         s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
@@ -341,6 +345,7 @@ impl Settings {
         k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
         k.set_dword("fAutosave", self.autosave as i32);
         k.set_dword("fSmoothScroll", self.smooth_scroll as i32);
+        k.set_dword("fVimMode", self.vim_mode as i32);
         k.set_dword("iBackdrop", self.backdrop.to_dword());
         k.set_dword("iOpacity", clamp_opacity(self.opacity));
         k.set_dword("iLanguage", self.language.to_dword());
@@ -448,6 +453,20 @@ mod tests {
         let clamped = Settings::load_from(&subkey);
         assert_eq!(clamped.opacity, OPACITY_MIN);
         assert_eq!(clamped.backdrop, Backdrop::None);
+
+        let w = wide(&subkey);
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    #[test]
+    fn vim_mode_setting_roundtrip_defaults_off() {
+        let subkey = format!(r"Software\RENotepad.Test.VimMode.{}", std::process::id());
+        let mut s = Settings::default();
+        assert!(!s.vim_mode);
+        s.vim_mode = true;
+        s.save_to(&subkey);
+        let loaded = Settings::load_from(&subkey);
+        assert!(loaded.vim_mode);
 
         let w = wide(&subkey);
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };

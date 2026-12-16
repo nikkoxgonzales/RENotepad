@@ -16,7 +16,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, wide};
+use crate::{assoc, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
-    GetKeyState, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT,
+    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -117,6 +117,7 @@ const IDM_SPLIT_MAIN_STACK: u16 = 87;
 const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
+const IDM_VIM_MODE: u16 = 91;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 
@@ -404,6 +405,7 @@ pub struct App {
     pending_startup_root: Option<std::path::PathBuf>,
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
+    vim: vim::VimState,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -493,6 +495,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            vim: vim::VimState::default(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -752,6 +755,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
         add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
+        add(settings, IDM_VIM_MODE, tr.settings_vim_mode);
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
@@ -1953,30 +1957,39 @@ impl App {
             _ => "Windows (CRLF)",
         };
         if !self.gate().is_null() {
+            self.status.set(status::MODE, "");
             self.status.set(status::POS, tr.status_large_file);
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else if !self.pdf_view().is_null() {
+            self.status.set(status::MODE, "");
             self.status.set(status::POS, &pdf_view::status_text(self.pdf_view()));
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else if !self.table_view().is_null() {
+            self.status.set(status::MODE, "");
             self.status.set(status::POS, &table_view::status_text(self.table_view()));
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else if !self.image_view().is_null() {
+            self.status.set(status::MODE, "");
             self.status.set(status::POS, &image_view::status_text(self.image_view()));
             self.status.set(status::CHARS, "");
             self.status.set(status::ZOOM, "");
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else {
+            if self.settings.vim_mode && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
+                self.status.set(status::MODE, self.vim.mode().label());
+            } else {
+                self.status.set(status::MODE, "");
+            }
             let pos = if !self.preview().is_null() {
                 match self.doc().kind {
                     DocKind::Rtf => "RTF preview".into(),
@@ -2438,6 +2451,39 @@ impl App {
         self.schedule_autosave();
     }
 
+    fn handle_vim_key(&mut self, key: vim::VimKey) -> bool {
+        let e = self.edit();
+        if e.is_null() {
+            return false;
+        }
+        let sel = self.sel();
+        let action = with_edit_text(e, |t| self.vim.handle_key(key, t, sel));
+        let consumed = !matches!(action, vim::VimAction::PassThrough);
+        match action {
+            vim::VimAction::PassThrough | vim::VimAction::Consumed => {}
+            vim::VimAction::SetSel(s, end) => unsafe {
+                SendMessageW(e, EM_SETSEL, s, end as isize);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            },
+            vim::VimAction::Replace { start, end, text, caret } => {
+                self.put_text(Some((start, end)), &text, Route::Record);
+                unsafe {
+                    SendMessageW(e, EM_SETSEL, caret, caret as isize);
+                    SendMessageW(e, EM_SCROLLCARET, 0, 0);
+                }
+            }
+            vim::VimAction::Undo => self.undo(false),
+            vim::VimAction::Redo => self.undo(true),
+            vim::VimAction::OpenFind => unsafe {
+                PostMessageW(self.hwnd, WM_COMMAND, IDM_FIND as usize, 0);
+            },
+        }
+        if consumed {
+            self.update_status();
+        }
+        consumed
+    }
+
     fn cancel_smooth_scroll(&mut self) {
         if self.smooth_scroll.is_active() {
             unsafe { KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER) };
@@ -2533,6 +2579,9 @@ impl App {
     fn switch_to(&mut self, i: usize) {
         self.cancel_smooth_scroll();
         self.span_cache.invalidate();
+        if self.settings.vim_mode {
+            self.vim.reset_to_normal();
+        }
         if i >= self.docs.len() {
             return;
         }
@@ -3362,6 +3411,7 @@ impl App {
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
+            ck(IDM_VIM_MODE, self.settings.vim_mode);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -3604,6 +3654,13 @@ impl App {
                     if !self.settings.smooth_scroll {
                         self.cancel_smooth_scroll();
                     }
+                }
+                IDM_VIM_MODE => {
+                    self.settings.vim_mode = !self.settings.vim_mode;
+                    if self.settings.vim_mode {
+                        self.vim.reset_to_normal();
+                    }
+                    self.update_status();
                 }
                 IDM_IMPORT_PINS => {
                     self.set_message(crate::i18n::tr().msg_importing_pins);
@@ -4933,6 +4990,47 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     const EM_UNDO_: u32 = 0x00C7;
     if let Some(a) = try_app() {
         if hwnd == a.edit() && a.preview().is_null() {
+            if a.settings.vim_mode && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
+                match msg {
+                    WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
+                        if a.handle_vim_key(vim::VimKey::Esc) {
+                            return 0;
+                        }
+                    }
+                    WM_KEYDOWN
+                        if wparam == b'R' as usize
+                            && GetKeyState(VK_CONTROL as i32) < 0
+                            && GetKeyState(VK_SHIFT as i32) >= 0
+                            && GetKeyState(VK_MENU as i32) >= 0
+                            && a.vim.mode() != vim::Mode::Insert =>
+                    {
+                        if a.handle_vim_key(vim::VimKey::CtrlR) {
+                            return 0;
+                        }
+                    }
+                    WM_KEYDOWN
+                        if a.vim.mode() != vim::Mode::Insert
+                            && GetKeyState(VK_CONTROL as i32) >= 0
+                            && GetKeyState(VK_MENU as i32) >= 0
+                            && matches!(wparam as u16, VK_BACK | VK_DELETE | VK_RETURN) =>
+                    {
+                        return 0;
+                    }
+                    WM_CHAR if wparam == 27 => {
+                        return 0;
+                    }
+                    WM_CHAR if wparam == 18 && a.vim.mode() != vim::Mode::Insert => {
+                        return 0;
+                    }
+                    WM_CHAR if a.vim.mode() != vim::Mode::Insert && wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
+                        if let Some(ch) = char::from_u32(wparam as u32) {
+                            a.handle_vim_key(vim::VimKey::Char(ch));
+                        }
+                        return 0;
+                    }
+                    _ => {}
+                }
+            }
             match msg {
                 // The control's context menu: our undo, not its own.
                 WM_UNDO | EM_UNDO_ => {
