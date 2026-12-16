@@ -2,6 +2,23 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-17 — 0.21.0:
+  - **Flexible Multi-Pane Split View & Editable Markdown Live Preview**:
+    - Added a 5-layout multi-pane split engine (`Columns`, `Rows`, `Grid (2x2)`, `BSP`, `Main + Stack`) supporting up to 4 panes, a toolbar `Columns2` split-view quick menu button, `View > Split view` submenu, multi-handle vertical/horizontal splitter dragging, Folder Pane `Display in split view >` context submenu, and pane-targeted drag-and-drop.
+    - Fixed Markdown live preview split (`Ctrl+Alt+M`) so the left editor stays editable and focused while the right RichEdit preview updates live.
+  - **Optional Smooth Scrolling (#43)**:
+    - Added an opt-in *Settings > Smooth scrolling* toggle (disabled by default) using a cubic ease-out 8 ms interpolation timer for mouse-wheel scrolling across editor and preview panes, with clean cancellation on scrollbar drags, keyboard navigation, and tab switches.
+  - **Opt-In Vim Modal Editing (#44)**:
+    - Added an opt-in *Settings > Modal editing (Vim)* toggle (disabled by default) with `NORMAL`, `INSERT`, and `VISUAL` modes, core motions, insert entries, operators, visual yank/delete, full Undo/Redo integration, and a dynamic status bar mode indicator.
+  - **Native Org-Mode (`.org`) Support (#45)**:
+    - Added `.org` syntax highlighting, lossless outlining shortcuts (`Ctrl+Enter` / `Shift+Right` to cycle `TODO`/`DONE`, `Alt+Left`/`Alt+Right` to promote/demote headings, `Alt+Up`/`Alt+Down` to move lines), and rendered RichEdit preview with localized status text (in-buffer subtree folding deferred to keep Undo/Save 100% lossless).
+  - **Windows 11 Mica, Split-View Drag, CJK Code Blocks & `zh-CN` Localization (#40, #41, #47)**:
+    - Extended full-frame DWM margins for `Backdrop::Mica` so Mica renders cleanly in both Dark and Light modes instead of solid black, while keeping splitters and pane headers opaque.
+    - Eliminated split-view divider drag ghosting with swept union-rect `RedrawWindow` invalidation.
+    - Fixed CJK code block right-edge alignment in Markdown preview using RTF right-aligned tab stops.
+    - Completed the Simplified Chinese (`zh-CN`) localization audit across toolbar buttons, View split items, Folder Pane menus, and Settings.
+  - **Community Contributors**:
+    - Thank you to @dareps for reporting #40 and #41 and suggesting #43, #44, and #45, and to @sch401 for reporting and contributing the `zh-CN` translations in #47.
 - 2026-12-16 — 0.20.1:
   - **Installer**:
     - Upgraded Inno Setup to `7.2.0-preview-1` in `scripts/package.ps1` (with versioned `.tools\innosetup-<version>` caching) to fix clipped installer checkboxes on mixed-DPI multi-monitor setups (#38).

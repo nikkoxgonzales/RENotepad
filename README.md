@@ -47,9 +47,10 @@ curl -fsSL https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/insta
 | Tabs & tab list dropdown (`⌄`) | | ✓ | ✓ |
 | Dark mode, Mica/Acrylic backdrop & window opacity | | ✓ | ✓ (Dark default) |
 | Windows 11 native chrome | | ✓ | ✓ |
-| Split-screen editing & live Markdown preview | | | ✓ |
-| Syntax highlighting | | | ✓ (config & code) |
-| Markdown support | | Formatting toolbar | Live split & preview |
+| Multi-pane split view (5 layouts) & live Markdown preview | | | ✓ (up to 4 panes) |
+| Optional smooth scrolling & opt-in Vim modal editing | | | ✓ (opt-in) |
+| Syntax highlighting & native Org-mode (`.org`) | | | ✓ (config, code & Org) |
+| Markdown support | | Formatting toolbar | Editable live split & preview |
 | Native viewers (PDF, CSV/Excel, DOCX, RTF, Image/SVG, ZIP) | | | ✓ |
 | Folder pane & Quick Open | | | ✓ (optional) |
 | Optional autosave & session restore | | ✓ | ✓ (opt-in) |
@@ -58,13 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/insta
 | Copilot, Bing search, sign-in, telemetry | | ✓ | None |
 | Footprint | Built-in | Store app | Single exe (~2.5 MB) |
 
-RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface (including optional Mica/Acrylic backdrops and window opacity), split-screen editing, side-by-side Markdown live preview, syntax highlighting, a folder pane and Quick Open, optional autosave and session restore, single-instance Explorer tab opening, Simplified Chinese (`zh-CN`) localization, a durable one-click in-app updater, and built-in native viewers for everyday documents, tables, images, and archives.
+RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file handling and instant startup of classic Windows 10 Notepad with a native Windows 11 interface (including optional Mica/Acrylic backdrops and window opacity), flexible 5-layout split view, editable side-by-side Markdown live preview, optional smooth scrolling, opt-in Vim modal editing, native Org-mode (`.org`) support, syntax highlighting, a folder pane and Quick Open, optional autosave and session restore, single-instance Explorer tab opening, Simplified Chinese (`zh-CN`) localization, a durable one-click in-app updater, and built-in native viewers for everyday documents, tables, images, and archives.
 
 ## Features
 
 - **Native Windows 11 UI, Backdrop & Opacity:** Custom-drawn Win32/GDI title bar with tabs, flat File / Edit / View menu bar, settings gear, status bar, 16 px editor margins, auto-hiding scrollbars, and Windows 11-style dialogs with system accent buttons. Dark mode is enabled by default with one-click switching to light mode. Optional Windows 11 **Mica** and **Acrylic** backdrops (*Settings › Backdrop*, default *None (Classic)*) and window opacity from 100% down to 70% (*Settings › Opacity*, default *100% (Off)*) let DWM materials show cleanly through chrome surfaces while keeping text crisp.
 - **Tabs, Tab List & Single-Instance Explorer Opening:** Unsaved tabs display a modified indicator dot; opening an already-open file switches directly to its tab. A tab list dropdown (`⌄`) next to the `+` new-tab button lets you jump quickly between open tabs. Opening files from Windows Explorer or the command line opens them as tabs in an existing RE:Notepad window by default (toggleable under *Settings › Open files in existing window*).
-- **Split-Screen Editing & Side-by-Side Markdown Live Preview:** Edit two open tabs (or synchronized viewports of the active tab) side by side with a draggable vertical splitter (*View › Split view (side by side)*, `Ctrl+Alt+S`), or edit Markdown on the left with a live-updating formatted preview on the right (*View › Markdown live preview split*, `Ctrl+Alt+M`).
+- **Flexible 5-Layout Split View & Editable Markdown Live Preview:** Arrange up to 4 panes in `Columns`, `Rows`, `Grid (2×2)`, `BSP`, or `Main + Stack` layouts from the toolbar `Columns2` quick menu, *View › Split view*, or the Folder Pane's *Display in split view* context submenu (with pane-targeted drag-and-drop and draggable vertical/horizontal splitters). Use *View › Markdown live preview split* (`Ctrl+Alt+M`) to edit Markdown on the left while the formatted RichEdit preview updates live on the right.
+- **Optional Smooth Scrolling & Opt-In Vim Modal Editing:** Both are off by default to preserve classic Notepad behavior. Enable *Settings › Smooth scrolling* for cubic ease-out mouse-wheel scrolling across editor and preview panes, or enable *Settings › Modal editing (Vim)* for `NORMAL` / `INSERT` / `VISUAL` modes, core motions, operators, Undo/Redo integration, and a status bar mode indicator.
+- **Native Org-Mode (`.org`) Support:** Built-in syntax highlighting, lossless outlining shortcuts (`Ctrl+Enter` / `Shift+Right` to cycle `TODO`/`DONE`, `Alt+Left`/`Alt+Right` to promote/demote headings, `Alt+Up`/`Alt+Down` to move lines), and rendered RichEdit preview.
 - **Optional Autosave & Session Restore:** Off by default for classic stateless behavior; enable *Settings › Autosave and restore session* to periodically persist unsaved drafts and restore open tabs on the next launch.
 - **Durable One-Click In-App Updater:** Checks for new releases without hitting GitHub's 60 req/hr REST API rate limit by resolving the `releases/latest` redirect first (with automatic `api.github.com` fallback). Clicking **Update now** prompts to save any modified tabs first, auto-detects portable, per-user installer, or all-users installer mode, downloads the matching x64/ARM64 package from the official repository, verifies `SHA256SUMS.txt`, applies the update cleanly (with `.bak` rollback on portable installs), and falls back to opening the GitHub Releases page in your browser if anything fails.
 - **Localization (`en` & `zh-CN`):** Full English and Simplified Chinese (`zh-CN`) UI across menus, dialogs, status bar, and prompts. Follows your Windows display language automatically by default (*Settings › Language › Auto (System)*), or switch manually between *English* and *简体中文 (Chinese)*.
