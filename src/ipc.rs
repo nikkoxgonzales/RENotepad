@@ -214,6 +214,17 @@ mod tests {
         assert_eq!(decode_payload(&[1, 0, 1, 0, 0, 0, 5, 0, 0, 0, b'a']), None); // truncated
         assert_eq!(decode_payload(&[1, 0, 1, 0, 0, 0, 1, 0, 0, 0, b'a', 0]), None); // trailing junk
         assert_eq!(decode_payload(&[1, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xFE]), None); // bad UTF-8
+        assert_eq!(decode_payload(&[1, 0, 1, 0, 0, 0, 1, 0]), None); // truncated entry length header
+    }
+
+    #[test]
+    fn decode_payload_skips_trailing_empty_entry_at_exact_end() {
+        // count = 2: first entry "a" (len 1), second entry "" (len 0) right at buffer end (pos + 4 == len)
+        let buf = [1, 0, 2, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 0, 0, 0];
+        assert_eq!(
+            decode_payload(&buf),
+            Some(OpenFilesPayload { force_ansi: false, force_unicode: false, paths: vec!["a".into()] })
+        );
     }
 
     #[test]
@@ -238,10 +249,20 @@ mod tests {
         let pin_args = text::parse_args(r#""RENotepad.exe" /PinToJumpList "C:\tmp\a.txt""#);
         assert!(!should_forward(&pin_args, true, false));
 
-        let import_pins = text::parse_args(r#""RENotepad.exe" /ImportNotepadPins"#);
+        let import_pins = text::parse_args(r#""RENotepad.exe" /ImportNotepadPins "C:\tmp\a.txt""#);
         assert!(!should_forward(&import_pins, true, false));
 
-        let import_recent = text::parse_args(r#""RENotepad.exe" /ImportNotepadRecent"#);
+        let import_recent = text::parse_args(r#""RENotepad.exe" /ImportNotepadRecent "C:\tmp\a.txt""#);
         assert!(!should_forward(&import_recent, true, false));
+    }
+
+    #[test]
+    fn resolve_paths_makes_relative_paths_absolute() {
+        let abs = r"C:\tmp\already_abs.txt".to_string();
+        let resolved = resolve_paths(&["notes.txt".into(), abs.clone()]);
+        assert_eq!(resolved.len(), 2);
+        assert!(std::path::Path::new(&resolved[0]).is_absolute());
+        assert!(resolved[0].ends_with("notes.txt"));
+        assert_eq!(resolved[1], abs);
     }
 }

@@ -245,4 +245,44 @@ mod tests {
         let invalid = b"ok \xC3( \xF0\x9F end";
         assert_eq!(decode(invalid, Encoding::Utf8), String::from_utf8_lossy(invalid).encode_utf16().collect::<Vec<u16>>());
     }
+
+    #[test]
+    fn encoding_labels_and_indices_roundtrip() {
+        let expected = [
+            (Encoding::Ansi, "ANSI"),
+            (Encoding::Utf16Le, "UTF-16 LE"),
+            (Encoding::Utf16Be, "UTF-16 BE"),
+            (Encoding::Utf8, "UTF-8"),
+            (Encoding::Utf8Bom, "UTF-8 with BOM"),
+        ];
+        for (idx, (enc, label)) in expected.iter().enumerate() {
+            assert_eq!(enc.label(), *label);
+            assert_eq!(enc.to_index(), idx as u32);
+            assert_eq!(Encoding::from_index(idx as u32), Some(*enc));
+        }
+        assert_eq!(Encoding::from_index(expected.len() as u32), None);
+        assert_eq!(Encoding::from_index(u32::MAX), None);
+    }
+
+    #[test]
+    fn short_bomless_utf16le_with_null_bytes_is_detected() {
+        // Short (< 100 bytes) BOM-less UTF-16LE triggers ASCII16/NULL_BYTES flags
+        // rather than statistics-only, so it must still be detected as UTF-16LE.
+        let bytes: Vec<u8> = w("hello world")
+            .iter()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert!(bytes.len() < 100);
+        assert_eq!(detect(&bytes), Encoding::Utf16Le);
+    }
+
+    #[test]
+    fn statistics_only_100_byte_boundary() {
+        // Exactly 100 bytes of ASCII that triggers only IS_TEXT_UNICODE_STATISTICS:
+        // the < 100 guard rejects 98 bytes but accepts 100 bytes.
+        let bytes_100 = b"a b c d e ".repeat(10);
+        assert_eq!(bytes_100.len(), 100);
+        assert_eq!(detect(&bytes_100), Encoding::Utf16Le);
+        assert_eq!(detect(&bytes_100[..98]), Encoding::Utf8);
+    }
 }
