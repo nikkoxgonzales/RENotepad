@@ -38,9 +38,9 @@ try {
   $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value)
   $hMenu = [Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
   $sb = New-Object System.Text.StringBuilder 256
-  [Z.SmoothWin]::GetMenuStringW($hMenu, 82, $sb, 256, 0) | Out-Null
+  [Z.SmoothWin]::GetMenuStringW($hMenu, 90, $sb, 256, 0) | Out-Null
   $zhLabel = $sb.ToString()
-  $stateOff = [Z.SmoothWin]::GetMenuState($hMenu, 82, 0)
+  $stateOff = [Z.SmoothWin]::GetMenuState($hMenu, 90, 0)
   [Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 150
 
@@ -62,8 +62,8 @@ try {
   $instantPos = [int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
   Check 'Disabled smooth scroll jumps immediately (>= 6 lines)' ($instantPos -ge 6) $true
 
-  # (b2) Enable Smooth scrolling (IDM_SMOOTH_SCROLL = 82)
-  Cmd $main 82
+  # (b2) Enable Smooth scrolling (IDM_SMOOTH_SCROLL = 90)
+  Cmd $main 90
   Start-Sleep -Milliseconds 100
   [Q]::SendMessageW($edit, $EM_LINESCROLL, [IntPtr]::Zero, [IntPtr](-500)) | Out-Null
   Start-Sleep -Milliseconds 80

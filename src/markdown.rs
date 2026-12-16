@@ -714,10 +714,10 @@ impl<'a> Writer<'a> {
 
     /// A code block: GitHub's shaded box with syntax colors. RichEdit draws
     /// text in a shaded table cell in its own color, so the box is the text's
-    /// highlight instead: each line is padded with spaces to the box width (the
-    /// font is monospaced), and a blank line above and below is the padding.
-    /// Wide characters (CJK, fullwidth, emoji) are counted as two columns so
-    /// trailing padding and line wrapping stay within the box width.
+    /// highlight instead: a right-aligned tab stop at the exact box width
+    /// (\tqr\txN) with \tab\u160? at the end of every line aligns every
+    /// line's shaded right edge identically regardless of CJK/fallback glyph
+    /// metrics, while display-column wrapping keeps text inside the box.
     fn code_block(&mut self, code: &str, lang: &str) {
         let code = code.replace("\r\n", "\n").replace('\t', "    ");
         let code = code.strip_suffix('\n').unwrap_or(&code);
@@ -762,15 +762,15 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        self.pending = Some(self.props(CODE, TEXT, 0, "", &format!("\\f1\\highlight{PRE_BG}")));
+        let box_right = self.indent() + ((cols as f32) * self.opts.code_char).round() as i32;
+        let para = format!("\\tqr\\tx{box_right}");
+        self.pending = Some(self.props(CODE, TEXT, 0, &para, &format!("\\f1\\highlight{PRE_BG}")));
         self.flush();
-        let blank = format!("{}\\u160?", " ".repeat(cols - 1));
-        self.out.push_str(&blank);
+        let blank = "\\tab\\u160?";
+        self.out.push_str(blank);
         for line in &lines {
             self.out.push_str("\\line   ");
-            let mut n = 0;
             for (role, s) in line {
-                n += str_display_width(s);
                 match role {
                     Some(r) => {
                         self.out.push_str(&format!("{{\\cf{} ", SYNTAX + r));
@@ -780,12 +780,12 @@ impl<'a> Writer<'a> {
                     None => escape(&mut self.out, s),
                 }
             }
-            // A no-break space ends the line: RichEdit does not highlight trailing spaces.
-            self.out.push_str(&" ".repeat(cols.saturating_sub(n + 3)));
-            self.out.push_str("\\u160?");
+            // Right-aligned tab + NBSP extends the highlight to the exact same right edge
+            // for ASCII, CJK, and mixed lines alike.
+            self.out.push_str("\\tab\\u160?");
         }
         self.out.push_str("\\line ");
-        self.out.push_str(&blank);
+        self.out.push_str(blank);
         self.end();
         self.gap = Some(GAP);
     }
@@ -1887,6 +1887,7 @@ fn char_display_width(c: char) -> usize {
     1
 }
 
+#[cfg(test)]
 fn str_display_width(s: &str) -> usize {
     s.chars().map(char_display_width).sum()
 }
@@ -2138,16 +2139,16 @@ Shown text
     fn code_blocks_are_highlighted_boxes_with_syntax_colors() {
         let r = rtf("```rust\nfn main() {\n    x\n}\n```");
         assert!(r.contains("\\plain\\f0\\fs20\\cf1\\f1\\highlight5 "), "{r}");
-        // 9000 twips at 110 a column: 80 columns, each line padded to them.
-        let first = format!("\\line   {{\\cf20 fn}} {{\\cf23 main}}() \\{{{}\\u160?", " ".repeat(80 - 14));
-        assert!(r.contains(&first), "{r}");
-        assert!(r.contains(&format!("\\line       x{}\\u160?", " ".repeat(80 - 8))), "{r}");
+        // 9000 twips at 110 a column: right-aligned tab stop at 8800 twips aligns every line.
+        assert!(r.contains("\\tqr\\tx8800"), "{r}");
+        assert!(r.contains("\\line   {\\cf20 fn} {\\cf23 main}() \\{\\tab\\u160?"), "{r}");
+        assert!(r.contains("\\line       x\\tab\\u160?"), "{r}");
     }
 
     #[test]
     fn a_long_code_line_wraps_inside_the_box() {
         let r = rtf(&format!("```\n{}\n```", "x".repeat(100)));
-        assert!(r.contains(&format!("\\line   {} \\u160?\\line   {}", "x".repeat(76), "x".repeat(24))), "{r}");
+        assert!(r.contains(&format!("\\line   {}\\tab\\u160?\\line   {}\\tab\\u160?", "x".repeat(76), "x".repeat(24))), "{r}");
     }
 
     #[test]
@@ -2322,15 +2323,13 @@ winget install --id Typst.Typst
 ```
 ";
         let r = rtf(md);
-        // The CJK line has 12 ASCII + 8 CJK = 28 display columns.
-        // Trailing spaces must be cols - (28 + 3) = 49, not cols - (20 + 3) = 57.
+        assert!(r.contains("\\tqr\\tx8800"), "expected right-aligned tab stop at 8800 twips: {r}");
         let body_lines: Vec<&str> = r.split("\\line ").collect();
         assert_eq!(body_lines.len(), 4, "expected 2 code lines plus top/bottom blanks: {r}");
-        let expected_cjk_end = format!("}}{}\\u160?", " ".repeat(49));
-        assert!(body_lines[1].ends_with(&expected_cjk_end), "expected 49 trailing spaces for CJK line: {}", body_lines[1]);
-        // Pure ASCII line: 31 chars => 80 - (31 + 3) = 46 trailing spaces.
-        let expected_ascii_end = format!("Typst.Typst{}\\u160?", " ".repeat(46));
-        assert!(body_lines[2].ends_with(&expected_ascii_end), "expected 46 trailing spaces for ASCII line: {}", body_lines[2]);
+        assert!(body_lines[0].ends_with("\\tab\\u160?"), "top blank must align to tab stop: {}", body_lines[0]);
+        assert!(body_lines[1].ends_with("}\\tab\\u160?"), "CJK line must align to tab stop: {}", body_lines[1]);
+        assert!(body_lines[2].ends_with("Typst.Typst\\tab\\u160?"), "ASCII line must align to tab stop: {}", body_lines[2]);
+        assert!(body_lines[3].contains("\\tab\\u160?"), "bottom blank must align to tab stop: {}", body_lines[3]);
     }
 
     #[test]
@@ -2341,12 +2340,13 @@ winget install --id Typst.Typst
         let none = |_: &str| None;
         let opts = Options { width: 2000, toggled_details: &[], picture: &none, code_char: 100.0 };
         let r = to_rtf("```\n一二三四五六七八九十\n```\n", &C, &opts);
-        // Line 1 has 7 CJK chars (14 cols) => cols(19) - (14+3) = 2 trailing spaces + NBSP.
-        // Line 2 has 3 CJK chars (6 cols) => cols(19) - (6+3) = 10 trailing spaces + NBSP.
+        assert!(r.contains("\\tqr\\tx1900"), "expected right-aligned tab stop at 1900 twips: {r}");
         let body_lines: Vec<&str> = r.split("\\line ").collect();
         assert_eq!(body_lines.len(), 4, "expected 2 wrapped code lines plus top/bottom blanks: {r}");
-        assert!(body_lines[1].ends_with("  \\u160?"), "line 1 should have 2 trailing spaces: {}", body_lines[1]);
-        assert!(body_lines[2].ends_with("          \\u160?"), "line 2 should have 10 trailing spaces: {}", body_lines[2]);
+        assert!(body_lines[1].ends_with("\\tab\\u160?"), "line 1 should terminate with right-tab: {}", body_lines[1]);
+        assert!(body_lines[2].ends_with("\\tab\\u160?"), "line 2 should terminate with right-tab: {}", body_lines[2]);
+        assert_eq!(body_lines[1].matches("\\u").count(), 8, "expected 7 CJK escapes + NBSP on line 1: {}", body_lines[1]);
+        assert_eq!(body_lines[2].matches("\\u").count(), 4, "expected 3 CJK escapes + NBSP on line 2: {}", body_lines[2]);
     }
 
     #[test]

@@ -10,6 +10,9 @@ param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'
 . "$PSScriptRoot\lib.ps1"
 
 Add-Type -Name V18 -Namespace Z -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+[DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT pt);
+[DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr m, int pos);
 [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetMenuStringW(IntPtr m, uint id, System.Text.StringBuilder s, int max, uint flags);
@@ -33,6 +36,30 @@ public static IntPtr[] VisibleChildren(IntPtr main, string cls) {
   return list.ToArray();
 }
 public static int[] Rect(IntPtr h) { var r = new int[4]; GetWindowRect(h, r); return r; }
+public static int[] ToClient(IntPtr main, int sx, int sy) {
+  var pt = new POINT { X = sx, Y = sy };
+  ScreenToClient(main, ref pt);
+  return new[] { pt.X, pt.Y };
+}
+public static string[] AllMenuTexts(IntPtr m) {
+  var outList = new System.Collections.Generic.List<string>();
+  int n = GetMenuItemCount(m);
+  for (int i = 0; i < n; i++) {
+    var sb = new System.Text.StringBuilder(256);
+    GetMenuStringW(m, (uint)i, sb, 256, 0x0400);
+    if (sb.Length > 0) outList.Add(sb.ToString());
+    IntPtr sub = GetSubMenu(m, i);
+    if (sub != IntPtr.Zero) {
+      int sn = GetMenuItemCount(sub);
+      for (int j = 0; j < sn; j++) {
+        var ssb = new System.Text.StringBuilder(256);
+        GetMenuStringW(sub, (uint)j, ssb, 256, 0x0400);
+        if (ssb.Length > 0) outList.Add(ssb.ToString());
+      }
+    }
+  }
+  return outList.ToArray();
+}
 public static string MenuText(IntPtr m, uint pos) {
   var sb = new System.Text.StringBuilder(256);
   GetMenuStringW(m, pos, sb, 256, 0x0400); // MF_BYPOSITION
@@ -258,6 +285,99 @@ try {
   [Q]::PostMessageW($main1, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Check 'first instance closes cleanly' ($p1.WaitForExit(4000)) $true
   Check 'fOpenInExistingWindow=0 persisted after toggle' ((Get-ItemProperty $TestKey).fOpenInExistingWindow) 0
+
+  # ------------------------------------------------------------------
+  # 5. Mica non-black chrome, fast splitter drag, and zh-CN menu audit
+  # ------------------------------------------------------------------
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
+  $p5 = Track (Start-Process $Exe -ArgumentList "`"$FMd`"" -WindowStyle Hidden -PassThru)
+  $main5 = Wait-Top $p5.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 350
+  Show-Ghost $main5 1000 660; Start-Sleep -Milliseconds 200
+  $dpi5 = [Z.V18]::GetDpiForWindow($main5)
+
+  # Mica backdrop renders non-black chrome in Dark and Light modes
+  Cmd $main5 69 # IDM_BACKDROP_MICA
+  Start-Sleep -Milliseconds 300
+  $shotDark = Join-Path $Dir 'mica_dark.png'
+  Snap $main5 $shotDark
+  $bmpD = [System.Drawing.Bitmap]::new($shotDark)
+  $darkNonBlack = $false
+  foreach ($sx in @(200, 300, 400)) {
+    $px = $bmpD.GetPixel($sx, 16)
+    if ($px.R -gt 0 -or $px.G -gt 0 -or $px.B -gt 0) { $darkNonBlack = $true }
+  }
+  $bmpD.Dispose()
+  Check 'Mica dark top chrome is not solid black' $darkNonBlack $true
+
+  Cmd $main5 44 # IDM_DARK toggle to Light
+  Start-Sleep -Milliseconds 300
+  $shotLight = Join-Path $Dir 'mica_light.png'
+  Snap $main5 $shotLight
+  $bmpL = [System.Drawing.Bitmap]::new($shotLight)
+  $lightBright = $false
+  foreach ($sx in @(200, 300, 400)) {
+    $px = $bmpL.GetPixel($sx, 16)
+    if ($px.R -gt 180 -and $px.G -gt 180 -and $px.B -gt 180) { $lightBright = $true }
+  }
+  $bmpL.Dispose()
+  Check 'Mica light top chrome renders bright tint' $lightBright $true
+  Cmd $main5 44 # back to Dark
+  Cmd $main5 68 # Backdrop None
+  Start-Sleep -Milliseconds 200
+
+  # Fast splitter drag updates pane rects cleanly without overlap
+  Cmd $main5 80 # IDM_SPLIT_MARKDOWN
+  Start-Sleep -Milliseconds 300
+  $ed5 = ([Z.V18]::VisibleChildren($main5, 'Edit'))[0]
+  $pr5 = ([Z.V18]::VisibleChildren($main5, 'RICHEDIT50W'))[0]
+  $er0 = [Z.V18]::Rect($ed5); $pr0 = [Z.V18]::Rect($pr5)
+  $cPt = [Z.V18]::ToClient($main5, [int](($er0[2] + $pr0[0]) / 2), [int](($er0[1] + $er0[3]) / 2))
+  $lp0 = [IntPtr](($cPt[1] -shl 16) -bor ($cPt[0] -band 0xFFFF))
+  [Q]::SendMessageW($main5, 0x201, [IntPtr]1, $lp0) | Out-Null
+  foreach ($dx in @(-150, 140, -120, 110)) {
+    $nx = $cPt[0] + $dx
+    $lp = [IntPtr](($cPt[1] -shl 16) -bor ($nx -band 0xFFFF))
+    [Q]::SendMessageW($main5, 0x200, [IntPtr]1, $lp) | Out-Null
+  }
+  $lp1 = [IntPtr](($cPt[1] -shl 16) -bor (($cPt[0] + 110) -band 0xFFFF))
+  [Q]::SendMessageW($main5, 0x202, [IntPtr]0, $lp1) | Out-Null
+  Start-Sleep -Milliseconds 200
+  $er1 = [Z.V18]::Rect($ed5); $pr1 = [Z.V18]::Rect($pr5)
+  Check 'fast splitter drag moves editor right edge' ($er1[2] -gt $er0[2] + 80) $true
+  Check 'fast splitter drag keeps panes non-overlapping' ($er1[2] -lt $pr1[0]) $true
+  Cmd $main5 80 # split off
+  Start-Sleep -Milliseconds 150
+
+  # zh-CN View menu renders localized Chinese strings with no stray English split labels
+  Cmd $main5 79 # IDM_LANG_ZH_CN
+  Start-Sleep -Milliseconds 300
+  $menuY5 = [int][math]::Round(53 * $dpi5 / 96.0)
+  $viewFound = $false
+  $viewText = ''
+  foreach ($mx in @(180, 210, 240)) {
+    if ($viewFound) { break }
+    $cx = [int][math]::Round($mx * $dpi5 / 96.0)
+    $lp = [IntPtr](($menuY5 -shl 16) -bor ($cx -band 0xFFFF))
+    [Q]::PostMessageW($main5, 0x201, [IntPtr]1, $lp) | Out-Null
+    [Q]::PostMessageW($main5, 0x202, [IntPtr]0, $lp) | Out-Null
+    $pop = [IntPtr]::Zero
+    for ($i = 0; $i -lt 20 -and $pop -eq [IntPtr]::Zero; $i++) {
+      Start-Sleep -Milliseconds 40
+      $cand = [Q]::Top($p5.Id, '#32768', [NullString]::Value)
+      if ($cand -ne [IntPtr]::Zero -and [Q]::IsWindowVisible($cand)) { $pop = $cand }
+    }
+    if ($pop -ne [IntPtr]::Zero) {
+      $hm = [Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
+      $joined = ([Z.V18]::AllMenuTexts($hm)) -join ' | '
+      [Q]::PostMessageW($main5, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 120
+      if ($joined -match '\u5206\u5c4f') { $viewFound = $true; $viewText = $joined }
+    }
+  }
+  Check 'zh-CN View menu contains localized split items' ($viewFound -and ($viewText -match '\u5e76\u6392\u5206\u5c4f\u89c6\u56fe') -and ($viewText -match '\u5b9e\u65f6\u9884\u89c8\u5206\u5c4f')) $true
+  Check 'zh-CN View menu has no stray English split labels' (($viewText -notmatch 'Split view') -and ($viewText -notmatch 'Markdown live preview')) $true
+  [Q]::PostMessageW($main5, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Check 'section 5 window closes cleanly' ($p5.WaitForExit(4000)) $true
 } finally {
   foreach ($pr in $procs) { Stop-Tracked $pr }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
