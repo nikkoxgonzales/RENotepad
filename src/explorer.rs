@@ -49,8 +49,13 @@ pub const CMD_CLOSE_FOLDER: u16 = 212;
 pub const CMD_TOGGLE: u16 = 213;
 pub const CMD_OPEN_FOLDER: u16 = 214;
 pub const CMD_COPY_REL_PATH: u16 = 215;
+pub const CMD_SPLIT_PANE_1: u16 = 216;
+pub const CMD_SPLIT_PANE_2: u16 = 217;
+pub const CMD_SPLIT_PANE_3: u16 = 218;
+pub const CMD_SPLIT_PANE_4: u16 = 219;
+pub const CMD_SPLIT_NEW_PANE: u16 = 220;
 pub const CMD_FIRST: u16 = CMD_OPEN;
-pub const CMD_LAST: u16 = CMD_COPY_REL_PATH;
+pub const CMD_LAST: u16 = CMD_SPLIT_NEW_PANE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -779,6 +784,17 @@ impl Explorer {
         match kind {
             Kind::File => {
                 add(CMD_OPEN, tr.tree_open);
+                let split_sub = CreatePopupMenu();
+                for (idx, cmd) in [CMD_SPLIT_PANE_1, CMD_SPLIT_PANE_2, CMD_SPLIT_PANE_3, CMD_SPLIT_PANE_4].into_iter().enumerate() {
+                    let label = format!("{} {}", tr.tree_split_pane, idx + 1);
+                    let w = wide(&label);
+                    AppendMenuW(split_sub, MF_STRING, cmd as usize, w.as_ptr());
+                }
+                AppendMenuW(split_sub, MF_SEPARATOR, 0, std::ptr::null());
+                let new_pane_w = wide(tr.tree_split_new_pane);
+                AppendMenuW(split_sub, MF_STRING, CMD_SPLIT_NEW_PANE as usize, new_pane_w.as_ptr());
+                let split_title_w = wide(tr.tree_display_in_split);
+                AppendMenuW(m, MF_POPUP, split_sub as usize, split_title_w.as_ptr());
                 add(CMD_NEW_WINDOW, tr.tree_open_new_window);
                 sep();
             }

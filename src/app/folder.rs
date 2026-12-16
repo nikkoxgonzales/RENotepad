@@ -192,6 +192,12 @@ impl App {
         let folder = if t.kind == Kind::File { t.path.parent().map(|p| p.to_path_buf()) } else { Some(t.path.clone()) };
         match id {
             CMD_OPEN if t.kind == Kind::File => self.open_path(&t.path.to_string_lossy(), None),
+            CMD_SPLIT_PANE_1..=CMD_SPLIT_PANE_4 if t.kind == Kind::File => {
+                self.open_path_in_split_pane(&t.path.to_string_lossy(), Some((id - CMD_SPLIT_PANE_1) as usize));
+            }
+            CMD_SPLIT_NEW_PANE if t.kind == Kind::File => {
+                self.open_path_in_split_pane(&t.path.to_string_lossy(), None);
+            }
             CMD_OPEN | CMD_TOGGLE => self.explorer.toggle(),
             CMD_NEW_WINDOW => {
                 if let Ok(exe) = std::env::current_exe() {
@@ -295,13 +301,20 @@ impl App {
     /// and the menu bar, opens it. The status bar and the pane do not.
     pub(super) fn end_file_drag(&mut self, x: i32, y: i32) {
         let Some(path) = self.drag_file.take() else { return };
+        if self.drag_target_pane.take().is_some() {
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
         unsafe { ReleaseCapture() };
         let mut rc: RECT = unsafe { std::mem::zeroed() };
         unsafe { GetClientRect(self.hwnd, &mut rc) };
         let sh = if self.settings.status_bar { self.status.height() } else { 0 };
         let on_target = x >= 0 && x < rc.right && y >= 0 && y < rc.bottom - sh && (y < self.chrome.top_height() || x >= self.editor_left());
         if on_target {
-            self.open_path(&path.to_string_lossy(), None);
+            if let Some(pane) = self.hit_split_pane(x, y) {
+                self.open_path_in_split_pane(&path.to_string_lossy(), Some(pane));
+            } else {
+                self.open_path(&path.to_string_lossy(), None);
+            }
         }
     }
 
