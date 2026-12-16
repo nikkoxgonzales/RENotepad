@@ -1741,12 +1741,28 @@ impl App {
                 self.sync_update_menu_dot();
                 self.invalidate_chrome();
             }
-            (Available { version, url }, true) => {
+            (Available { version, tag, url }, true) => {
                 self.update_available = true;
                 self.sync_update_menu_dot();
                 let text = format!("{APP_NAME} {version} {} {current}.\n\n{}", tr.msg_update_avail_1, tr.msg_update_avail_2);
-                if dialogs::message_box(self.hwnd, tr.dlg_update_avail_title, &text, &[(tr.dlg_download, IDOK), (tr.dlg_later, IDCANCEL)]) == IDOK {
-                    open_url(self.hwnd, &url);
+                if dialogs::message_box_with_link(
+                    self.hwnd,
+                    tr.dlg_update_avail_title,
+                    &text,
+                    (tr.dlg_open_release_page, &url),
+                    &[(tr.dlg_update_now, IDOK), (tr.dlg_later, IDCANCEL)],
+                ) == IDOK
+                {
+                    if !self.confirm_close_all() {
+                        return;
+                    }
+                    if update::launch_updater(self.hwnd, &tag, &version, &url) {
+                        if self.settings.autosave {
+                            unsafe { KillTimer(self.hwnd, AUTOSAVE_TIMER) };
+                            self.flush_session();
+                        }
+                        self.quit();
+                    }
                 }
             }
             (UpToDate, true) => {

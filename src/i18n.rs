@@ -187,7 +187,8 @@ pub struct Strings {
     pub dlg_delete: &'static str,
     pub dlg_reload: &'static str,
     pub dlg_keep_mine: &'static str,
-    pub dlg_download: &'static str,
+    pub dlg_update_now: &'static str,
+    pub dlg_open_release_page: &'static str,
     pub dlg_later: &'static str,
 
     // Find / Replace dialog & messages
@@ -341,7 +342,8 @@ pub const EN: Strings = Strings {
     dlg_delete: "&Delete",
     dlg_reload: "Reload",
     dlg_keep_mine: "Keep mine",
-    dlg_download: "&Download",
+    dlg_update_now: "&Update now",
+    dlg_open_release_page: "Open release page",
     dlg_later: "Later",
 
     find_title: "Find",
@@ -383,7 +385,7 @@ pub const EN: Strings = Strings {
     dlg_update_avail_title: "Update available",
     dlg_check_updates_title: "Check for updates",
     msg_update_avail_1: "is available. You have",
-    msg_update_avail_2: "The download page has the installer and the portable version.",
+    msg_update_avail_2: "Update now to download, verify, and install automatically.",
     msg_update_up_to_date: "You're up to date.",
     msg_update_failed: "Couldn't check for updates.",
 
@@ -489,9 +491,10 @@ pub const ZH_CN: Strings = Strings {
     dlg_save: "保存(&S)",
     dlg_dont_save: "不保存(&N)",
     dlg_delete: "删除(&D)",
-    dlg_reload: "重新加载",
-    dlg_keep_mine: "保留当前内容",
-    dlg_download: "下载(&D)",
+    dlg_reload: "重新加载(&R)",
+    dlg_keep_mine: "保留当前(&K)",
+    dlg_update_now: "立即更新(&U)",
+    dlg_open_release_page: "打开发布页面",
     dlg_later: "稍后",
 
     find_title: "查找",
@@ -533,7 +536,7 @@ pub const ZH_CN: Strings = Strings {
     dlg_update_avail_title: "发现新版本",
     dlg_check_updates_title: "检查更新",
     msg_update_avail_1: "已发布，当前版本为",
-    msg_update_avail_2: "下载页面提供安装版和便携版。",
+    msg_update_avail_2: "点击“立即更新”将自动下载、校验并安装新版本。",
     msg_update_up_to_date: "已是最新版本。",
     msg_update_failed: "无法检查更新。",
 
@@ -639,7 +642,8 @@ mod tests {
             ("dlg_delete", s.dlg_delete),
             ("dlg_reload", s.dlg_reload),
             ("dlg_keep_mine", s.dlg_keep_mine),
-            ("dlg_download", s.dlg_download),
+            ("dlg_update_now", s.dlg_update_now),
+            ("dlg_open_release_page", s.dlg_open_release_page),
             ("dlg_later", s.dlg_later),
             ("find_title", s.find_title),
             ("replace_title", s.replace_title),
