@@ -45,6 +45,343 @@ pub struct Hit {
     pub wrapped: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchMode {
+    #[default]
+    Normal,
+    Extended,
+    Regex,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOpts {
+    pub match_case: bool,
+    pub wrap: bool,
+    pub mode: SearchMode,
+    pub dot_matches_newline: bool,
+}
+
+/// Decode Extended search/replace escape sequences: \n, \r, \t, \0, \\, \xHH.
+pub fn unescape_extended(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some('x') => {
+                let mut look = chars.clone();
+                match (look.next(), look.next()) {
+                    (Some(h1), Some(h2)) if h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit() => {
+                        chars.next();
+                        chars.next();
+                        let hex = [h1 as u8, h2 as u8];
+                        if let Ok(hex_s) = std::str::from_utf8(&hex) {
+                            if let Ok(val) = u8::from_str_radix(hex_s, 16) {
+                                out.push(val as char);
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push('\\');
+                        out.push('x');
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Decode common backslash escapes (\n, \r, \t, \\) in regex replacement strings
+/// while keeping $0/$1/${name}/$$ intact for capture expansion.
+fn unescape_regex_replacement(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
+    regex_lite::RegexBuilder::new(pat)
+        .case_insensitive(!opts.match_case)
+        .dot_matches_new_line(opts.dot_matches_newline)
+        .multi_line(true)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn utf16_to_utf8_offset(s: &str, u16_off: usize) -> usize {
+    let mut acc = 0usize;
+    for (b, ch) in s.char_indices() {
+        if acc >= u16_off {
+            return b;
+        }
+        acc += ch.len_utf16();
+    }
+    s.len()
+}
+
+fn utf8_to_utf16_offset(s: &str, byte_off: usize) -> usize {
+    s[..byte_off.min(s.len())].encode_utf16().count()
+}
+
+/// Mode-aware search supporting Normal, Extended, and Regular Expression modes.
+pub fn find_with_mode(
+    text: &[u16],
+    pat: &str,
+    sel: (usize, usize),
+    down: bool,
+    opts: SearchOpts,
+) -> Result<Option<Hit>, String> {
+    if pat.is_empty() || text.is_empty() {
+        return Ok(None);
+    }
+    match opts.mode {
+        SearchMode::Normal => {
+            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
+            Ok(find(text, &pat_u16, sel, down, opts.match_case, opts.wrap))
+        }
+        SearchMode::Extended => {
+            let decoded = unescape_extended(pat);
+            let pat_u16: Vec<u16> = decoded.encode_utf16().collect();
+            Ok(find(text, &pat_u16, sel, down, opts.match_case, opts.wrap))
+        }
+        SearchMode::Regex => {
+            let re = build_regex(pat, opts)?;
+            let hay = String::from_utf16_lossy(text);
+            if down {
+                let from_u16 = sel.1.min(text.len());
+                let mut from_b = utf16_to_utf8_offset(&hay, from_u16);
+                if let Some(m) = re.find_at(&hay, from_b) {
+                    if m.start() == m.end() && m.start() == from_b && sel.0 == sel.1 && from_b < hay.len() {
+                        if let Some(ch) = hay[from_b..].chars().next() {
+                            from_b += ch.len_utf8();
+                            if let Some(m2) = re.find_at(&hay, from_b) {
+                                let s = utf8_to_utf16_offset(&hay, m2.start());
+                                let e = utf8_to_utf16_offset(&hay, m2.end());
+                                return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
+                            }
+                        }
+                    } else {
+                        let s = utf8_to_utf16_offset(&hay, m.start());
+                        let e = utf8_to_utf16_offset(&hay, m.end());
+                        return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
+                    }
+                }
+                if opts.wrap {
+                    if let Some(m) = re.find(&hay) {
+                        let s = utf8_to_utf16_offset(&hay, m.start());
+                        let e = utf8_to_utf16_offset(&hay, m.end());
+                        return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
+                    }
+                }
+                Ok(None)
+            } else {
+                let to_u16 = sel.0.min(text.len());
+                let to_b = utf16_to_utf8_offset(&hay, to_u16);
+                if let Some(m) = re.find_iter(&hay[..to_b]).last() {
+                    let s = utf8_to_utf16_offset(&hay, m.start());
+                    let e = utf8_to_utf16_offset(&hay, m.end());
+                    return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
+                }
+                if opts.wrap {
+                    if let Some(m) = re.find_iter(&hay).last() {
+                        let s = utf8_to_utf16_offset(&hay, m.start());
+                        let e = utf8_to_utf16_offset(&hay, m.end());
+                        return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Count all non-overlapping matches in `text` (or within `range` when In-Selection is active).
+pub fn count_matches(
+    text: &[u16],
+    pat: &str,
+    opts: SearchOpts,
+    range: Option<(usize, usize)>,
+) -> Result<usize, String> {
+    if pat.is_empty() {
+        return Ok(0);
+    }
+    let slice = match range {
+        Some((s, e)) => {
+            let a = s.min(text.len());
+            let b = e.min(text.len());
+            if a >= b {
+                return Ok(0);
+            }
+            &text[a..b]
+        }
+        None => text,
+    };
+    match opts.mode {
+        SearchMode::Normal | SearchMode::Extended => {
+            let pat_u16: Vec<u16> = if opts.mode == SearchMode::Extended {
+                unescape_extended(pat).encode_utf16().collect()
+            } else {
+                pat.encode_utf16().collect()
+            };
+            if pat_u16.is_empty() {
+                return Ok(0);
+            }
+            let mut pos = 0;
+            let mut count = 0;
+            while pos < slice.len() {
+                match nls_find(&slice[pos..], &pat_u16, false, opts.match_case) {
+                    Some((s, l)) => {
+                        pos += s + l;
+                        count += 1;
+                    }
+                    None => break,
+                }
+            }
+            Ok(count)
+        }
+        SearchMode::Regex => {
+            let re = build_regex(pat, opts)?;
+            let hay = String::from_utf16_lossy(slice);
+            Ok(re.find_iter(&hay).count())
+        }
+    }
+}
+
+/// If `selected` matches `pat` under `opts`, return the replacement text (expanding
+/// Extended escapes or Regex capture groups).
+pub fn replace_selection_with_mode(
+    selected: &[u16],
+    pat: &str,
+    with: &str,
+    opts: SearchOpts,
+) -> Result<Option<Vec<u16>>, String> {
+    if pat.is_empty() || selected.is_empty() {
+        return Ok(None);
+    }
+    match opts.mode {
+        SearchMode::Normal => {
+            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
+            if selection_matches(selected, &pat_u16, opts.match_case) {
+                Ok(Some(with.encode_utf16().collect()))
+            } else {
+                Ok(None)
+            }
+        }
+        SearchMode::Extended => {
+            let pat_u16: Vec<u16> = unescape_extended(pat).encode_utf16().collect();
+            if selection_matches(selected, &pat_u16, opts.match_case) {
+                Ok(Some(unescape_extended(with).encode_utf16().collect()))
+            } else {
+                Ok(None)
+            }
+        }
+        SearchMode::Regex => {
+            let re = build_regex(pat, opts)?;
+            let sel_s = String::from_utf16_lossy(selected);
+            if let Some(caps) = re.captures(&sel_s) {
+                if let Some(m) = caps.get(0) {
+                    if m.start() == 0 && m.end() == sel_s.len() {
+                        let rep = unescape_regex_replacement(with);
+                        let mut expanded = String::new();
+                        caps.expand(&rep, &mut expanded);
+                        return Ok(Some(expanded.encode_utf16().collect()));
+                    }
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Replace all non-overlapping matches in `text` (or within `range` when In-Selection is active).
+/// Returns `(replaced_slice_utf16, count)` corresponding to `range` (or full document if `None`).
+pub fn replace_all_with_mode(
+    text: &[u16],
+    pat: &str,
+    with: &str,
+    opts: SearchOpts,
+    range: Option<(usize, usize)>,
+) -> Result<(Vec<u16>, usize), String> {
+    let slice = match range {
+        Some((s, e)) => {
+            let a = s.min(text.len());
+            let b = e.min(text.len());
+            if a >= b {
+                return Ok((Vec::new(), 0));
+            }
+            &text[a..b]
+        }
+        None => text,
+    };
+    if pat.is_empty() {
+        return Ok((slice.to_vec(), 0));
+    }
+    match opts.mode {
+        SearchMode::Normal => {
+            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
+            let with_u16: Vec<u16> = with.encode_utf16().collect();
+            Ok(replace_all(slice, &pat_u16, &with_u16, opts.match_case))
+        }
+        SearchMode::Extended => {
+            let pat_u16: Vec<u16> = unescape_extended(pat).encode_utf16().collect();
+            let with_u16: Vec<u16> = unescape_extended(with).encode_utf16().collect();
+            if pat_u16.is_empty() {
+                return Ok((slice.to_vec(), 0));
+            }
+            Ok(replace_all(slice, &pat_u16, &with_u16, opts.match_case))
+        }
+        SearchMode::Regex => {
+            let re = build_regex(pat, opts)?;
+            let hay = String::from_utf16_lossy(slice);
+            let rep = unescape_regex_replacement(with);
+            let mut out = String::with_capacity(hay.len());
+            let mut last = 0usize;
+            let mut count = 0usize;
+            for caps in re.captures_iter(&hay) {
+                if let Some(m) = caps.get(0) {
+                    out.push_str(&hay[last..m.start()]);
+                    caps.expand(&rep, &mut out);
+                    last = m.end();
+                    count += 1;
+                }
+            }
+            out.push_str(&hay[last..]);
+            Ok((out.encode_utf16().collect(), count))
+        }
+    }
+}
+
 /// Locale-aware search (FindNLSString, as Notepad uses), from `sel` = current
 /// selection. Down searches after the selection start + 1 so repeated Find Next
 /// moves forward; up searches strictly before the selection start.
@@ -376,5 +713,73 @@ mod tests {
         assert!(empty_unclosed.files.is_empty());
         let mixed = parse_args(r#"np.exe "a.txt" b.txt"#);
         assert_eq!(mixed.files, vec!["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn unescape_extended_handles_all_escapes() {
+        assert_eq!(unescape_extended(r"a\nb\rc\td\0e\\f\x41\x62"), "a\nb\rc\td\0e\\fAb");
+        assert_eq!(unescape_extended(r"\q\xZZ\x1\"), r"\q\xZZ\x1\");
+    }
+
+    #[test]
+    fn extended_find_count_and_replace_newlines_and_tabs() {
+        let doc = w("alpha,beta,gamma");
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Extended, dot_matches_newline: false };
+        let (out, n) = replace_all_with_mode(&doc, ",", r"\r\n\t", opts, None).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(String::from_utf16(&out).unwrap(), "alpha\r\n\tbeta\r\n\tgamma");
+        assert_eq!(count_matches(&out, r"\r\n\t", opts, None).unwrap(), 2);
+        let hit = find_with_mode(&out, r"\t", (0, 0), true, opts).unwrap().unwrap();
+        assert_eq!(hit.start, 7);
+        assert_eq!(hit.len, 1);
+    }
+
+    #[test]
+    fn regex_find_capture_replace_and_dot_newline() {
+        let doc = w("id=10\r\nid=25\r\nend");
+        let opts = SearchOpts { match_case: false, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        assert_eq!(count_matches(&doc, r"id=(\d+)", opts, None).unwrap(), 2);
+        let (out, n) = replace_all_with_mode(&doc, r"id=(\d+)", r"NUM:$1", opts, None).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(String::from_utf16(&out).unwrap(), "NUM:10\r\nNUM:25\r\nend");
+
+        let rep = replace_selection_with_mode(&w("id=42"), r"id=(\d+)", r"[$1]", opts).unwrap();
+        assert_eq!(String::from_utf16(&rep.unwrap()).unwrap(), "[42]");
+
+        let multi = w("start\r\nmiddle\r\nend");
+        assert!(find_with_mode(&multi, "start.*end", (0, 0), true, opts).unwrap().is_none());
+        let opts_dot = SearchOpts { dot_matches_newline: true, ..opts };
+        let hit = find_with_mode(&multi, "start.*end", (0, 0), true, opts_dot).unwrap().unwrap();
+        assert_eq!((hit.start, hit.len), (0, multi.len()));
+    }
+
+    #[test]
+    fn regex_invalid_pattern_returns_err_instead_of_panicking() {
+        let doc = w("hello world");
+        let opts = SearchOpts { match_case: false, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false };
+        assert!(find_with_mode(&doc, "[unclosed", (0, 0), true, opts).is_err());
+        assert!(count_matches(&doc, "(abc", opts, None).is_err());
+        assert!(replace_all_with_mode(&doc, "*bad", "x", opts, None).is_err());
+    }
+
+    #[test]
+    fn in_selection_bounds_for_count_and_replace_all() {
+        let doc = w("foo bar foo baz foo");
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Normal, dot_matches_newline: false };
+        assert_eq!(count_matches(&doc, "foo", opts, None).unwrap(), 3);
+        assert_eq!(count_matches(&doc, "foo", opts, Some((4, 15))).unwrap(), 1);
+        let (rep_slice, n) = replace_all_with_mode(&doc, "foo", "QUX", opts, Some((4, 15))).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(String::from_utf16(&rep_slice).unwrap(), "bar QUX baz");
+    }
+
+    #[test]
+    fn regex_find_up_and_wrap() {
+        let doc = w("cat 1 dog 2 cat 3");
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        let h1 = find_with_mode(&doc, r"cat \d", (12, 17), false, opts).unwrap().unwrap();
+        assert_eq!((h1.start, h1.len, h1.wrapped), (0, 5, false));
+        let h2 = find_with_mode(&doc, r"cat \d", (0, 5), false, opts).unwrap().unwrap();
+        assert_eq!((h2.start, h2.len, h2.wrapped), (12, 5, true));
     }
 }

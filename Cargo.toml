@@ -69,6 +69,8 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 # The Markdown preview (markdown.rs). No default features: no HTML writer, no SIMD.
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Lightweight regex engine for Find/Replace Regular Expression mode.
+regex-lite = "0.1"
 # Phase 2 native document & archive viewers (pure Rust, minimal features).
 calamine = "0.40"
 docx-lite = "0.2"

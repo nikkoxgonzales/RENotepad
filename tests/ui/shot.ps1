@@ -15,7 +15,7 @@ param(
   [switch]$Light,
   [int]$Tabs = 2,
   [int]$Lines = 1,
-  [ValidateSet('', 'save', 'goto', 'about')][string]$Dialog = '',
+  [ValidateSet('', 'save', 'goto', 'about', 'find', 'replace')][string]$Dialog = '',
   [string]$File,
   [switch]$Preview, # show the Markdown preview of -File (a .md file)
   [switch]$Pane # show the folder pane on the folder of -File
@@ -58,8 +58,9 @@ Start-Sleep -Milliseconds 300
 if (-not $Dialog) {
   Snap $main $Out
 } else {
-  Cmd $main @{ save = 10; goto = 25; about = 48 }[$Dialog]
-  $dlg = Wait-Top $p.Id 'RENotepadDialog' ([NullString]::Value); Start-Sleep -Milliseconds 300
+  Cmd $main @{ save = 10; goto = 25; about = 48; find = 21; replace = 24 }[$Dialog]
+  $dlgCls = if ($Dialog -in @('find', 'replace')) { '#32770' } else { 'RENotepadDialog' }
+  $dlg = Wait-Top $p.Id $dlgCls ([NullString]::Value); Start-Sleep -Milliseconds 300
   $back = "$Out.main.png"; $front = "$Out.dialog.png"
   Snap $main $back; Snap $dlg $front
   $mr = New-Object int[] 4; $dr = New-Object int[] 4

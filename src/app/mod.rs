@@ -178,6 +178,13 @@ const IDC_UP: u16 = 1056;
 const IDC_DOWN: u16 = 1057;
 const IDC_REPLACE_ONE: u16 = 1024;
 const IDC_REPLACE_ALL: u16 = 1025;
+const IDC_COUNT: u16 = 1026;
+const IDC_IN_SELECTION: u16 = 1043;
+const IDC_DOT_NEWLINE: u16 = 1044;
+const IDC_MODE_NORMAL: u16 = 1060;
+const IDC_MODE_EXTENDED: u16 = 1061;
+const IDC_MODE_REGEX: u16 = 1062;
+const IDC_FIND_STATUS: u16 = 1063;
 
 /// One tab: its own edit control (so undo stays per tab), file and encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -327,6 +334,11 @@ pub struct App {
     pub status: Status,
     pub find_dlg: HWND,
     find_is_replace: bool,
+    search_mode: text::SearchMode,
+    dot_matches_newline: bool,
+    in_selection: bool,
+    find_history: Vec<String>,
+    replace_history: Vec<String>,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -445,6 +457,11 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
+            search_mode: text::SearchMode::Normal,
+            dot_matches_newline: false,
+            in_selection: false,
+            find_history: Vec::new(),
+            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
