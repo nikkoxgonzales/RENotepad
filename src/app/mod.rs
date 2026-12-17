@@ -1455,7 +1455,7 @@ impl App {
         RECT { left: 0, top, right: w, bottom: if w > 0 { top + self.chrome.pane_header_height() } else { top } }
     }
 
-    fn paint_pane_header(&self, hdc: HDC) {
+    fn paint_pane_header(&mut self, hdc: HDC) {
         let r = self.pane_header_rect();
         if r.right > r.left {
             let title = self.explorer.root_name().unwrap_or("");
@@ -1508,7 +1508,7 @@ impl App {
         u
     }
 
-    fn paint_view_splitter(&self, hdc: HDC) {
+    fn paint_view_splitter(&mut self, hdc: HDC) {
         let Some(mg) = self.multi_split_geo() else {
             return;
         };
@@ -2088,7 +2088,7 @@ impl App {
         r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
-    fn paint_splitter(&self, hdc: HDC) {
+    fn paint_splitter(&mut self, hdc: HDC) {
         let r = self.splitter_rect();
         if r.right > r.left {
             let p = theme::palette();

@@ -99,6 +99,13 @@ const LIGHT_PALETTE: Palette = Palette {
 
 static DARK: AtomicBool = AtomicBool::new(true);
 static BACKDROP: AtomicU8 = AtomicU8::new(0);
+/// Bumped by `set_app_dark` so cached `GlassSurface` theme handles are
+/// rebuilt after a light/dark flip instead of drawing with a stale theme.
+static THEME_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn theme_epoch() -> u32 {
+    THEME_EPOCH.load(Ordering::Relaxed)
+}
 
 pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
@@ -186,10 +193,23 @@ pub fn fill_opaque(hdc: HDC, rc: &RECT, color: COLORREF) {
     }
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if let Some(mut glass) = GlassSurface::new(hdc, w, h) {
-        glass.fill_alpha(&RECT { left: 0, top: 0, right: w, bottom: h }, color, 255);
-        glass.blit_to(hdc, rc.left, rc.top);
-    } else {
+    // Reusable scratch surface: splitters repaint on every drag mouse-move,
+    // so allocating a DIB + theme handle per call churned GDI/theme objects.
+    thread_local! {
+        static SCRATCH_GLASS: std::cell::RefCell<GlassCache> = const { std::cell::RefCell::new(GlassCache::empty()) };
+    }
+    let done = SCRATCH_GLASS.with(|s| {
+        let mut cache = s.borrow_mut();
+        match cache.acquire(hdc, w, h) {
+            Some(glass) => {
+                glass.fill_alpha(&RECT { left: 0, top: 0, right: w, bottom: h }, color, 255);
+                glass.blit_to(hdc, rc.left, rc.top);
+                true
+            }
+            None => false,
+        }
+    });
+    if !done {
         fill(hdc, rc, color);
     }
 }
@@ -227,11 +247,14 @@ pub fn round_rect(hdc: HDC, rc: RECT, radius: i32, top_only: bool, fg: COLORREF,
     if r <= 0 {
         return;
     }
-    let mut corners = vec![(rc.left, rc.top), (rc.right - r, rc.top)];
-    if !top_only {
-        corners.extend([(rc.left, rc.bottom - r), (rc.right - r, rc.bottom - r)]);
-    }
-    for (x0, y0) in corners {
+    let corners: [(i32, i32); 4] = [
+        (rc.left, rc.top),
+        (rc.right - r, rc.top),
+        (rc.left, rc.bottom - r),
+        (rc.right - r, rc.bottom - r),
+    ];
+    let corners = if top_only { &corners[..2] } else { &corners[..] };
+    for (x0, y0) in corners.iter().copied() {
         // Circle center: the corner square's inner vertex.
         let cx = if x0 == rc.left { rc.left + r } else { rc.right - r } as f32;
         let cy = if y0 == rc.top { rc.top + r } else { rc.bottom - r } as f32;
@@ -387,6 +410,7 @@ fn uxtheme() -> &'static UxTheme {
 
 /// Process-wide mode: popup menus, context menus and scrollbars follow this.
 pub fn set_app_dark(dark: bool) {
+    THEME_EPOCH.fetch_add(1, Ordering::Relaxed);
     DARK.store(dark, Ordering::Relaxed);
     let u = uxtheme();
     unsafe {
@@ -467,6 +491,37 @@ fn blend_over(dst: u32, src: u32) -> u32 {
 }
 
 impl GlassSurface {
+    /// Zero every pixel (transparent 0). Acquire-from-cache calls this before
+    /// each frame so no stale hover/text pixels can ghost through.
+    pub fn clear(&mut self) {
+        unsafe { std::ptr::write_bytes(self.bits, 0, (self.width as usize) * (self.height as usize)) }
+    }
+
+    #[cfg(test)]
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    #[cfg(test)]
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mem_dc(&self) -> HDC {
+        self.mem
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bmp_handle(&self) -> HBITMAP {
+        self.bmp
+    }
+
+    #[cfg(test)]
+    pub(crate) fn theme_handle(&self) -> isize {
+        self.theme
+    }
+
     pub fn new(hdc: HDC, width: i32, height: i32) -> Option<Self> {
         if width <= 0 || height <= 0 {
             return None;
@@ -678,6 +733,56 @@ impl Drop for GlassSurface {
     }
 }
 
+/// Reusable `GlassSurface` cache. Reuses the DIB + memory DC + theme handle
+/// across paints at the same size; rebuilds only on size change or when the
+/// theme epoch changed (light/dark flip). `acquire` fully clears pixels
+/// (transparent 0) before returning the surface, so a reused frame can never
+/// inherit alpha/text from the previous paint. The held surface is released
+/// by `Drop` (or explicit `release`) — no handle survives the cache.
+pub struct GlassCache {
+    surface: Option<GlassSurface>,
+    epoch: u32,
+}
+
+impl GlassCache {
+    pub const fn empty() -> Self {
+        Self { surface: None, epoch: 0 }
+    }
+
+    /// Return a cleared surface sized `(width, height)`, reusing the cached
+    /// DC/DIB/theme handle when size and theme epoch still match.
+    pub fn acquire(&mut self, hdc: HDC, width: i32, height: i32) -> Option<&mut GlassSurface> {
+        let epoch = theme_epoch();
+        let reuse = matches!(&self.surface, Some(s) if s.width == width && s.height == height) && self.epoch == epoch;
+        if !reuse {
+            self.surface = GlassSurface::new(hdc, width, height);
+            self.epoch = epoch;
+        }
+        let s = self.surface.as_mut()?;
+        s.clear();
+        Some(s)
+    }
+
+    pub fn release(&mut self) {
+        self.surface = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bmp_handle(&self) -> Option<HBITMAP> {
+        self.surface.as_ref().map(|s| s.bmp_handle())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mem_dc(&self) -> Option<HDC> {
+        self.surface.as_ref().map(|s| s.mem_dc())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn theme_handle(&self) -> Option<isize> {
+        self.surface.as_ref().map(|s| s.theme_handle())
+    }
+}
+
 /// Apply Windows 11 system backdrop (None / Mica / Acrylic) via DWMWA_SYSTEMBACKDROP_TYPE
 /// and DwmExtendFrameIntoClientArea across the top chrome and bottom status bar margins.
 /// Resets frame margins cleanly when Backdrop::None is selected, and gracefully falls back
@@ -865,6 +970,58 @@ mod tests {
             let top_strip = &glass.pixels()[..20 * 120];
             assert!(top_strip.iter().any(|&p| (p >> 24) > 128), "text drawn on glass must have non-zero alpha");
             DeleteObject(f);
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+    }
+
+    #[test]
+    fn glass_cache_reuses_handles_and_clears_pixels_between_frames() {
+        unsafe {
+            let hdc = GetDC(std::ptr::null_mut());
+            let mut cache = GlassCache::empty();
+            let (mem1, bmp1, theme1) = {
+                let g = cache.acquire(hdc, 120, 40).expect("glass cache acquire");
+                assert!(g.pixels().iter().all(|&p| p == 0));
+                g.fill_alpha(&RECT { left: 0, top: 0, right: 120, bottom: 40 }, rgb(31, 31, 31), 255);
+                assert!(g.pixels().iter().all(|&p| p != 0));
+                (cache.mem_dc().unwrap(), cache.bmp_handle().unwrap(), cache.theme_handle().unwrap())
+            };
+            // Same size: identical DC/DIB/theme handles, pixels fully cleared.
+            {
+                let g = cache.acquire(hdc, 120, 40).expect("glass cache reacquire");
+                assert!(g.pixels().iter().all(|&p| p == 0), "reused surface must be cleared before paint");
+            }
+            assert_eq!(cache.mem_dc().unwrap(), mem1);
+            assert_eq!(cache.bmp_handle().unwrap(), bmp1);
+            assert_eq!(cache.theme_handle().unwrap(), theme1);
+            // Resize: rebuild with a new DIB (same DC class handles may differ).
+            let bmp2 = {
+                let g = cache.acquire(hdc, 200, 50).expect("glass cache resize");
+                assert_eq!((g.width(), g.height()), (200, 50));
+                cache.bmp_handle().unwrap()
+            };
+            assert_ne!(bmp2, bmp1, "resize must rebuild the DIB section");
+            // Release frees handles; reacquiring allocates anew.
+            cache.release();
+            assert!(cache.bmp_handle().is_none());
+            assert!(cache.acquire(hdc, 200, 50).is_some());
+            cache.release();
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+    }
+
+    #[test]
+    fn glass_cache_rebuilds_on_theme_epoch_change() {
+        unsafe {
+            let hdc = GetDC(std::ptr::null_mut());
+            let mut cache = GlassCache::empty();
+            let _ = cache.acquire(hdc, 64, 32).expect("acquire");
+            let bmp1 = cache.bmp_handle().unwrap();
+            THEME_EPOCH.fetch_add(1, Ordering::Relaxed);
+            let _ = cache.acquire(hdc, 64, 32).expect("acquire after epoch bump");
+            let bmp2 = cache.bmp_handle().unwrap();
+            assert_ne!(bmp1, bmp2, "theme epoch bump must rebuild the cached surface");
+            cache.release();
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
     }
