@@ -4581,8 +4581,9 @@ pub fn wait_shell_recent() {
 /// Save without ever leaving a half-written file: write the new bytes beside the
 /// old file, flush them to disk, then swap them in. ReplaceFileW keeps the old
 /// file's attributes, ACL and creation time. Falls back to writing in place, like
-/// Notepad, when the folder won't take the temp file or the swap fails (some
-/// network shares). Ceiling: the swap turns a hard-linked file into a separate copy.
+/// Notepad, only when the folder won't take the temp file at all; a failed swap
+/// returns the error and leaves the old file untouched. Ceiling: the swap turns
+/// a hard-linked file into a separate copy.
 /// The EDIT control ends its text at the first U+0000, so a file with a NUL
 /// would show only its start, and a save would cut the file there. A space
 /// keeps the rest of the text and its offsets.
@@ -4627,40 +4628,68 @@ fn save_guard(prev: Option<(std::time::SystemTime, u64)>, now: Option<(std::time
 
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    write_file_with(path, bytes, |t| std::fs::File::create(t), |mut f, bytes| {
-        f.write_all(bytes)?;
-        f.sync_all()
-    })
+    write_file_with(
+        path,
+        bytes,
+        |t| std::fs::File::create(t),
+        |mut f, bytes| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        },
+        |target, staged| {
+            let (target, staged) = (wide(target), wide(staged));
+            let null = std::ptr::null();
+            if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        },
+    )
 }
 
-/// Save through a staged copy and ReplaceFileW, so a failed save leaves the old file.
+/// Save through a staged copy, so a failed save leaves the old file.
 /// The fallback is by cause, not by error kind:
 /// - the staged copy cannot be made (any error: a name too long, a share that
-///   refuses it) or ReplaceFileW fails: write the file in place, as before;
-/// - the copy was made but its write or sync failed (a full disk): keep the old
-///   file and return the error. The write in place would truncate the file
-///   first and then fail the same way.
+///   refuses it): write the file in place, as before;
+/// - the copy was made but its write or sync failed (a full disk), or the swap
+///   into place failed: keep the old file and return the error. Writing in
+///   place would truncate the file first and then fail the same way.
+///
+/// A new file has no old copy to swap over, so its staged copy is renamed into
+/// place instead: even a power loss mid-save never leaves a half-written target.
 fn write_file_with<F>(
     path: &str,
     bytes: &[u8],
     create: impl FnOnce(&str) -> std::io::Result<F>,
     fill: impl FnOnce(F, &[u8]) -> std::io::Result<()>,
+    replace: impl FnOnce(&str, &str) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if !std::path::Path::new(path).exists() {
-        return std::fs::write(path, bytes);
-    }
     let tmp = format!("{path}.{}.tmp", std::process::id());
+    if !std::path::Path::new(path).exists() {
+        let f = create(&tmp)?;
+        // `fill` owns the file and closes it before the rename.
+        if let Err(e) = fill(f, bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        return std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        });
+    }
     if let Ok(f) = create(&tmp) {
         // `fill` owns the file and closes it before the replace.
         if let Err(e) = fill(f, bytes) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        let (target, staged) = (wide(path), wide(&tmp));
-        let null = std::ptr::null();
-        if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
-            return Ok(());
-        }
+        return match replace(path, &tmp) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        };
     }
     let _ = std::fs::remove_file(&tmp);
     std::fs::write(path, bytes)
@@ -6089,7 +6118,7 @@ mod tests {
         std::fs::write(&path, b"precious").unwrap();
         let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
         // The copy was made, then its write failed.
-        let r = super::write_file_with(&path, b"new", |t| std::fs::File::create(t), |_, _| Err(full));
+        let r = super::write_file_with(&path, b"new", |t| std::fs::File::create(t), |_, _| Err(full), |_, _| unreachable!());
         assert!(r.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"precious");
         assert!(!std::path::Path::new(&format!("{path}.{}.tmp", std::process::id())).exists());
@@ -6101,10 +6130,55 @@ mod tests {
         for kind in [std::io::ErrorKind::InvalidFilename, std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other] {
             let path = scratch("nocopy.txt");
             std::fs::write(&path, b"old").unwrap();
-            let r = super::write_file_with(&path, b"new", |_| Err::<std::fs::File, _>(std::io::Error::from(kind)), |_, _| unreachable!());
+            let r = super::write_file_with(&path, b"new", |_| Err::<std::fs::File, _>(std::io::Error::from(kind)), |_, _| unreachable!(), |_, _| unreachable!());
             assert!(r.is_ok(), "{kind:?}");
             assert_eq!(std::fs::read(&path).unwrap(), b"new", "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_new_file_is_saved_through_the_staged_copy_and_leaves_no_temp() {
+        let path = scratch("newfile.txt");
+        let _ = std::fs::remove_file(&path);
+        let tmp = format!("{path}.{}.tmp", std::process::id());
+        let _ = std::fs::remove_file(&tmp);
+        super::write_file(&path, b"exact bytes").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"exact bytes");
+        assert!(!std::path::Path::new(&tmp).exists());
+    }
+
+    #[test]
+    fn a_failed_new_file_write_leaves_no_target_and_no_temp() {
+        let path = scratch("newfile-fail.txt");
+        let _ = std::fs::remove_file(&path);
+        let tmp = format!("{path}.{}.tmp", std::process::id());
+        let _ = std::fs::remove_file(&tmp);
+        let msg = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
+        let r = super::write_file_with(&path, b"new", |t| std::fs::File::create(t), |_, _| Err(msg), |_, _| unreachable!());
+        assert!(r.is_err());
+        assert!(!std::path::Path::new(&path).exists());
+        assert!(!std::path::Path::new(&tmp).exists());
+    }
+
+    #[test]
+    fn a_failed_swap_returns_the_error_and_never_truncates_the_old_file() {
+        let path = scratch("swapfail.txt");
+        std::fs::write(&path, b"precious longer old content").unwrap();
+        let swap = std::io::Error::other("swap failed");
+        let r = super::write_file_with(
+            &path,
+            b"new",
+            |t| std::fs::File::create(t),
+            |mut f, bytes| {
+                use std::io::Write;
+                f.write_all(bytes)?;
+                f.sync_all()
+            },
+            |_, _| Err(swap),
+        );
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious longer old content");
+        assert!(!std::path::Path::new(&format!("{path}.{}.tmp", std::process::id())).exists());
     }
 
     #[test]
