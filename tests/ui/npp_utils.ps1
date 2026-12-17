@@ -166,12 +166,33 @@ try {
   SetContent $e $many
   $idx40 = (Text $e).IndexOf('line_40')
   SetSel $e $idx40 ($idx40 + 7)
+  $idx40saved = $idx40
   $curTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
   $targetTop = 25
   [Q]::SendMessageW($e, $EM_LINESCROLL, [IntPtr]::Zero, [IntPtr]($targetTop - $curTop)) | Out-Null
   Start-Sleep -Milliseconds 200
   $savedTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
   Check 'Scrolled before session save' ($savedTop -ge 20) $true
+
+  # 4b. Tab switch preserves the scrolled viewport (bug #59): caret back on
+  # line 1, scroll down, switch away and back; the top line must not jump
+  # back to the caret.
+  $IDM_NEW = 1; $IDM_NEXT_TAB = 12; $IDM_PREV_TAB = 13
+  SetSel $e 0 0
+  $curTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  [Q]::SendMessageW($e, $EM_LINESCROLL, [IntPtr]::Zero, [IntPtr](40 - $curTop)) | Out-Null
+  Start-Sleep -Milliseconds 200
+  $scrolledTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'Scrolled to line 40 with caret on line 1' ($scrolledTop -ge 35) $true
+  Cmd $main $IDM_NEW
+  Cmd $main $IDM_NEXT_TAB
+  Start-Sleep -Milliseconds 300
+  $eBack = [Q]::VisibleEdit($main)
+  $backTop = [int][Q]::SendMessageW($eBack, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'Tab switch preserves scrolled top line' ($backTop -ge 35) $true
+  Check 'Tab switch keeps caret on line 1' (Sel $eBack) '0-0'
+  [Q]::SendMessageW($eBack, $EM_SETSEL, [IntPtr]$idx40saved, [IntPtr]($idx40saved + 7)) | Out-Null
+  Start-Sleep -Milliseconds 150
 
   # Graceful close triggers flush_session on exit
   [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

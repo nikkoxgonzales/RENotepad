@@ -294,6 +294,9 @@ struct Doc {
     session_id: u64,
     /// Last edit revision flushed to the session recovery buffer.
     saved_session_rev: u64,
+    /// First visible (visual) line when this tab was last left; `None` until
+    /// the tab has been left once. Restored instead of scrolling to the caret.
+    saved_top_line: Option<i32>,
 }
 
 /// Where `capture` puts the change that it found.
@@ -2888,7 +2891,7 @@ impl App {
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0 });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -3018,6 +3021,28 @@ impl App {
         }
     }
 
+    /// Restore the scroll a tab had when it was left, or scroll the caret
+    /// into view when it was never left (new, opened, or restored tab).
+    /// Clamped by the control itself: an out-of-range line scrolls as far as
+    /// the text allows, never past the end.
+    fn restore_top_line(&self, saved_top: Option<i32>) {
+        unsafe {
+            let e = self.edit();
+            match saved_top {
+                Some(want) => {
+                    let cur = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+                    let delta = want - cur;
+                    if delta != 0 {
+                        SendMessageW(e, EM_LINESCROLL, 0, delta as isize);
+                    }
+                }
+                None => {
+                    SendMessageW(e, EM_SCROLLCARET, 0, 0);
+                }
+            }
+        }
+    }
+
     fn switch_to(&mut self, i: usize) {
         self.cancel_smooth_scroll();
         self.span_cache.invalidate();
@@ -3046,6 +3071,18 @@ impl App {
         let md_live = self.view_split.is_markdown_live();
         let multi_panes: Vec<usize> = self.view_split.panes().to_vec();
         self.bracket_rects = [None, None];
+        // Preserve the viewport the user scrolled to: save the outgoing tab's
+        // first visible line, and restore the incoming tab's instead of
+        // unconditionally scrolling to its caret.
+        if prev_cur != i {
+            if let Some(prev) = self.docs.get(prev_cur) {
+                let top = unsafe { SendMessageW(prev.edit, EM_GETFIRSTVISIBLELINE, 0, 0) as i32 };
+                self.docs[prev_cur].saved_top_line = Some(top);
+            }
+        }
+        // A same-tab switch is a refresh (reload, replace, ...): keep the
+        // old scroll-to-caret behaviour there; restore only on a real change.
+        let saved_top = if prev_cur == i { None } else { self.docs[i].saved_top_line };
         unsafe {
             for (k, d) in self.docs.iter().enumerate() {
                 let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
@@ -3080,7 +3117,7 @@ impl App {
                     ShowWindow(self.preview(), SW_SHOW);
                 }
                 self.render_preview(self.cur);
-                SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
+                self.restore_top_line(saved_top);
                 SetFocus(self.edit());
             } else {
                 ShowWindow(self.view(), SW_SHOW);
@@ -3089,11 +3126,12 @@ impl App {
                         ShowWindow(self.docs[tab_idx].edit, SW_SHOW);
                     }
                 }
-                SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
+                self.restore_top_line(saved_top);
                 SetFocus(self.view());
             }
         }
         self.fit_scrollbars();
+        self.restore_top_line(saved_top);
         self.update_title();
         self.invalidate_chrome();
         self.set_message("");
@@ -3593,6 +3631,7 @@ impl App {
             unsafe { SendMessageW(old, EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize) };
             let edit = self.make_edit(&content, (s as usize, e as usize), self.doc_modified(i), self.docs[i].zoom);
             self.docs[i].edit = edit;
+            self.docs[i].saved_top_line = None;
             unsafe { DestroyWindow(old) };
         }
         self.switch_to(self.cur);
