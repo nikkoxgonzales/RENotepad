@@ -155,6 +155,60 @@ pub struct Layout {
     pub pane: Option<RECT>,
 }
 
+/// Reusable offscreen memory DC + bitmap for double-buffered non-glass
+/// painting. Handles are created once per size (rebuilt on resize) and kept
+/// across paints; released on drop / explicit release(). On OOM partial
+/// failure every handle made so far is freed. Modeled on theme::GlassCache.
+pub(crate) struct GdiBackBuffer {
+    dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl GdiBackBuffer {
+    pub(crate) const fn empty() -> Self {
+        Self { dc: std::ptr::null_mut(), bmp: std::ptr::null_mut(), old_bmp: std::ptr::null_mut(), w: 0, h: 0 }
+    }
+
+    /// Memory DC sized (w, h) compatible with hdc, reused at the same size.
+    /// Null on OOM (callers may paint direct as fallback).
+    pub(crate) unsafe fn ensure(&mut self, hdc: HDC, w: i32, h: i32) -> HDC {
+        if self.dc.is_null() || self.w != w || self.h != h {
+            self.release();
+            let dc = CreateCompatibleDC(hdc);
+            if dc.is_null() { return std::ptr::null_mut(); }
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            if bmp.is_null() { DeleteDC(dc); return std::ptr::null_mut(); }
+            let old_bmp = SelectObject(dc, bmp);
+            self.dc = dc; self.bmp = bmp; self.old_bmp = old_bmp; self.w = w; self.h = h;
+        }
+        self.dc
+    }
+
+    pub(crate) unsafe fn release(&mut self) {
+        if !self.dc.is_null() {
+            if !self.old_bmp.is_null() { SelectObject(self.dc, self.old_bmp); self.old_bmp = std::ptr::null_mut(); }
+            if !self.bmp.is_null() { DeleteObject(self.bmp); self.bmp = std::ptr::null_mut(); }
+            DeleteDC(self.dc); self.dc = std::ptr::null_mut();
+        } else if !self.bmp.is_null() {
+            DeleteObject(self.bmp); self.bmp = std::ptr::null_mut();
+        }
+        self.w = 0; self.h = 0;
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool { self.dc.is_null() && self.bmp.is_null() && self.old_bmp.is_null() }
+
+    #[cfg(test)]
+    fn size(&self) -> (i32, i32) { (self.w, self.h) }
+}
+
+impl Drop for GdiBackBuffer {
+    fn drop(&mut self) { unsafe { self.release() }; }
+}
+
 pub struct Chrome {
     dpi: u32,
     menu_font: HFONT,
@@ -189,6 +243,9 @@ pub struct Chrome {
     /// resize/DPI/theme change; released on drop / `release_handles`.
     glass_chrome: theme::GlassCache,
     glass_pane: theme::GlassCache,
+    /// Cached non-glass back buffers (Solid backdrop), reused across paints.
+    back_chrome: GdiBackBuffer,
+    back_pane: GdiBackBuffer,
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
@@ -274,6 +331,8 @@ impl Chrome {
             show_accel: false,
             glass_chrome: theme::GlassCache::empty(),
             glass_pane: theme::GlassCache::empty(),
+            back_chrome: GdiBackBuffer::empty(),
+            back_pane: GdiBackBuffer::empty(),
             update_dot: false,
             first_tab: 0,
         }
@@ -360,6 +419,7 @@ impl Chrome {
         }
         self.glass_chrome.release();
         self.glass_pane.release();
+        unsafe { self.back_chrome.release(); self.back_pane.release(); }
     }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
@@ -496,9 +556,8 @@ impl Chrome {
         let p = theme::palette();
         let h = self.top_height();
         unsafe {
-            let mem = CreateCompatibleDC(hdc);
-            let bmp = CreateCompatibleBitmap(hdc, width, h);
-            let old_bmp = SelectObject(mem, bmp);
+            let mem = self.back_chrome.ensure(hdc, width, h);
+            if mem.is_null() { return; }
             SetBkMode(mem, TRANSPARENT as i32);
 
             let strip_h = self.s(STRIP_H);
@@ -629,9 +688,6 @@ impl Chrome {
             }
 
             BitBlt(hdc, 0, 0, width, h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(mem);
         }
     }
 
@@ -925,9 +981,8 @@ impl Chrome {
                 glass.fill_alpha(&rect(0, h - 1, w, h), p.line, 255);
                 let btns = self.pane_header_buttons(&local);
                 let title_r = rect(self.s(10), 0, (btns[0].1.left - self.s(4)).max(self.s(10)), h - 1);
-                let title = title.to_owned();
                 let tab_font = self.tab_font;
-                glass_text(glass, tab_font, &title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                glass_text(glass, tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                 for (btn, r) in btns {
                     if !self.pane_header_visible(&local, &r) {
                         continue;
@@ -954,9 +1009,8 @@ impl Chrome {
             self.glass_pane = cache;
         }
         unsafe {
-            let mem = CreateCompatibleDC(hdc);
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let old_bmp = SelectObject(mem, bmp);
+            let mem = self.back_pane.ensure(hdc, w, h);
+            if mem.is_null() { return; }
             SetBkMode(mem, TRANSPARENT as i32);
             theme::fill(mem, &local, p.surface);
             theme::fill(mem, &rect(0, h - 1, w, h), p.line);
@@ -985,9 +1039,6 @@ impl Chrome {
             }
 
             BitBlt(hdc, header.left, header.top, w, h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(mem);
         }
     }
 
@@ -1034,10 +1085,32 @@ impl Chrome {
     }
 }
 
+/// Encode s to UTF-16 with a 128-unit stack buffer fast path (normal
+/// tab/menu/header strings allocate nothing); heap is used only beyond 128
+/// units. The returned slice borrows buf or heap, whichever held the result.
+fn encode_text<'a>(s: &str, buf: &'a mut [u16; 128], heap: &'a mut Vec<u16>) -> &'a [u16] {
+    let mut it = s.encode_utf16();
+    let mut n = 0usize;
+    for u in &mut it {
+        if n == buf.len() {
+            heap.clear();
+            heap.extend_from_slice(&buf[..n]);
+            heap.push(u);
+            heap.extend(it);
+            return heap;
+        }
+        buf[n] = u;
+        n += 1;
+    }
+    &buf[..n]
+}
+
 fn text(hdc: HDC, font: HFONT, s: &str, r: &RECT, color: u32, flags: u32) {
-    let t: Vec<u16> = s.encode_utf16().collect();
+    let mut buf = [0u16; 128];
+    let mut heap: Vec<u16> = Vec::new();
+    let t: &[u16] = encode_text(s, &mut buf, &mut heap);
     if t.is_empty() {
-        return; // an empty Vec's pointer is dangling; DrawText may still touch it
+        return; // an empty slice pointer may be dangling; DrawText may still touch it
     }
     unsafe {
         let old = SelectObject(hdc, font);
@@ -1059,8 +1132,10 @@ fn glyph(hdc: HDC, font: HFONT, code: u16, r: &RECT, color: u32) {
 }
 
 fn glass_text(glass: &mut theme::GlassSurface, font: HFONT, s: &str, r: &RECT, color: u32, flags: u32) {
-    let t: Vec<u16> = s.encode_utf16().collect();
-    glass.draw_text(font, &t, r, color, flags);
+    let mut buf = [0u16; 128];
+    let mut heap: Vec<u16> = Vec::new();
+    let t: &[u16] = encode_text(s, &mut buf, &mut heap);
+    glass.draw_text(font, t, r, color, flags);
 }
 
 fn glass_glyph(glass: &mut theme::GlassSurface, font: HFONT, code: u16, r: &RECT, color: u32) {
@@ -1253,4 +1328,54 @@ mod tests {
         let l2 = chrome.layout(narrow_w, 2, 0);
         assert!(l2.preview.is_some(), "preview must not be crowded out by pin");
     }
+
+    #[test]
+    fn gdi_back_buffer_reuses_on_same_size_rebuilds_on_resize_and_releases_clean() {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            assert!(!screen.is_null());
+            let mut buf = GdiBackBuffer::empty();
+            assert!(buf.is_empty());
+            let dc1 = buf.ensure(screen, 64, 32);
+            assert!(!dc1.is_null());
+            assert!(!buf.old_bmp.is_null(), "original stock bitmap must be saved for restore");
+            assert_eq!(GetCurrentObject(dc1, OBJ_BITMAP as u32), buf.bmp);
+            assert_eq!(buf.size(), (64, 32));
+            let bmp1 = buf.bmp;
+            let dc2 = buf.ensure(screen, 64, 32);
+            assert_eq!(dc2, dc1);
+            assert_eq!(buf.bmp, bmp1, "same-size ensure must reuse the bitmap");
+            let dc3 = buf.ensure(screen, 128, 48);
+            assert!(!dc3.is_null());
+            assert_eq!(buf.size(), (128, 48));
+            assert_eq!(GetCurrentObject(dc3, OBJ_BITMAP as u32), buf.bmp);
+            assert_ne!(GetObjectW(buf.bmp, 0, std::ptr::null_mut()), 0, "resized bitmap must be live");
+            buf.release();
+            assert!(buf.is_empty(), "release must clear every handle");
+            assert_eq!(buf.size(), (0, 0));
+            buf.release();
+            assert!(buf.is_empty());
+            ReleaseDC(std::ptr::null_mut(), screen);
+            let screen2 = GetDC(std::ptr::null_mut());
+            assert!(!screen2.is_null());
+            let mut held = GdiBackBuffer::empty();
+            assert!(!held.ensure(screen2, 16, 16).is_null());
+            drop(held);
+            ReleaseDC(std::ptr::null_mut(), screen2);
+        }
+    }
+
+    #[test]
+    fn text_stack_fast_path_matches_encode_utf16() {
+        fn encode_via_stack(s: &str) -> Vec<u16> {
+            let mut buf = [0u16; 128];
+            let mut heap: Vec<u16> = Vec::new();
+            encode_text(s, &mut buf, &mut heap).to_vec()
+        }
+        for s in ["", "File", "a".repeat(127).as_str(), "a".repeat(128).as_str(), "a".repeat(129).as_str(), "ab".repeat(100).as_str()] {
+            let expect: Vec<u16> = s.encode_utf16().collect();
+            assert_eq!(encode_via_stack(s), expect, "stack encode mismatch for len {}", s.chars().count());
+        }
+    }
+
 }
