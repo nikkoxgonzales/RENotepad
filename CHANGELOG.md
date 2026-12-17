@@ -2,6 +2,25 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.22.0:
+  - **New features & improvements since v0.21.0**:
+    - Upgraded Find/Replace with Extended (`\n`, `\r`, `\t`, `\xHH`), Regex (with `. matches newline`), Count, In-Selection, and search/replace history (#57, #77; requested by @dareps in #56).
+    - Added Jump List toolbar pin button, recent history seeding, window opacity slider, and split-pane right-click close menu (#58, #71, #73).
+    - Added Notepad++ power-user utilities: status-bar EOL/encoding switchers, line operations (trim trailing whitespace, remove empty/blank/duplicate lines, sort), smart word highlighting, and scroll-position restore (#59, #70, #75, #81, #82; requested by @dareps in #55).
+    - Added Outline quick-jump palette (`Ctrl+Shift+O`) for Markdown and Org-mode (#60, #78).
+    - Added Helix selection-first modal editing preset (#62 / `1ae1d24`, #79; requested by @dareps in #52).
+    - Added line bookmarks (`Ctrl+F2` / `F2` / `Shift+F2`) and Undo-safe log filtering (#63, #68, #69).
+    - Thank you to @dareps for the feature requests in #52, #55, and #56.
+  - **Reliability, data-loss & crash fixes**:
+    - Capped DOCX XML decompression (64 MiB) and XLSX sheet preallocation, and gated oversized Spreadsheet/DOCX/CSV/RTF files (#83).
+    - Guarded Save and Save All against silently overwriting externally modified files on disk (#84).
+    - Made session writes crash-safe with atomic `ReplaceFileW`, failed-flush retry, `WM_ENDSESSION` flush, per-process multi-window session isolation, and hardened `write_file` fallbacks (#85, #86, #88, #93).
+    - Fixed Win32 GDI/USER/Box handle leaks (#61), print `HGLOBAL` handle cleanup and `AbortDoc` on failed print jobs (#94), Quick Open IME composition guard and narrow-pane header/gate layout fixes (#87, #95), and the File Associations HKLM fallback and Jump List COM lock (#97).
+  - **Performance & localization**:
+    - Reduced the release binary size via OOXML DOCX deduplication and `opt-level = "z"` (#64).
+    - Skipped per-keystroke newline scans when no bookmarks exist; cached word-highlight, status-bar, PDF/image, GlassSurface, non-glass Chrome, and gutter paint buffers, with zero-alloc gutter line numbers (#72, #80, #82, #89, #90, #91, #98).
+    - Made Markdown, Org-mode, and syntax parsing linear-time, eliminating O(n^2) freeze paths (#96, #99, #100).
+    - Completed full Simplified Chinese (`zh-CN`) localization and collision-free menu shortcuts across viewers, Explorer, Quick Open, dialogs, and modal modes, preserving classic Windows Notepad `Alt+R` Wrap around (#74, #76, #92).
 - 2026-12-17 — 0.21.0:
   - **Flexible Multi-Pane Split View & Editable Markdown Live Preview**:
     - Added a 5-layout multi-pane split engine (`Columns`, `Rows`, `Grid (2x2)`, `BSP`, `Main + Stack`) supporting up to 4 panes, a toolbar `Columns2` split-view quick menu button, `View > Split view` submenu, multi-handle vertical/horizontal splitter dragging, Folder Pane `Display in split view >` context submenu, and pane-targeted drag-and-drop.
