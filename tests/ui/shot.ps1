@@ -15,10 +15,12 @@ param(
   [switch]$Light,
   [int]$Tabs = 2,
   [int]$Lines = 1,
-  [ValidateSet('', 'save', 'goto', 'about')][string]$Dialog = '',
+  [ValidateSet('', 'save', 'goto', 'about', 'find', 'replace', 'opacity')][string]$Dialog = '',
   [string]$File,
   [switch]$Preview, # show the Markdown preview of -File (a .md file)
-  [switch]$Pane # show the folder pane on the folder of -File
+  [switch]$Pane, # show the folder pane on the folder of -File
+  [switch]$ZhCn, # switch UI to Simplified Chinese before capture
+  [switch]$Split # open side-by-side split view (Columns) before capture
 )
 . "$PSScriptRoot\lib.ps1"
 
@@ -26,6 +28,7 @@ $args_ = if ($File) { @("`"$((Resolve-Path $File).Path)`"") } else { @() }
 $p = Start-Process $Exe -ArgumentList $args_ -WindowStyle Hidden -PassThru
 $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
 if ($Light) { Cmd $main 44 }
+if ($ZhCn) { Cmd $main 79; Start-Sleep -Milliseconds 200 }
 if ($File) {
   for ($i = 1; $i -lt $Tabs; $i++) { Cmd $main 1; Type-Text ([Q]::VisibleEdit($main)) 'This is RE:Notepad' }
   if ($Tabs -gt 1 -and $Dialog -ne 'save') { Cmd $main 12 } # Ctrl+Tab wraps back to the file (the save prompt needs the modified tab)
@@ -39,6 +42,7 @@ if ($File) {
   Type-Text ([Q]::VisibleEdit($main)) $text
 }
 if ($Preview) { Cmd $main 54 } # View > Markdown preview
+if ($Split) { Cmd $main 83; Start-Sleep -Milliseconds 300 } # View > Split view > Columns
 if ($Pane) {
   Cmd $main 56; Start-Sleep -Milliseconds 800 # View > Folder pane: the root is the file's folder
   Add-Type -Name TV -Namespace Shot -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);'
@@ -58,8 +62,9 @@ Start-Sleep -Milliseconds 300
 if (-not $Dialog) {
   Snap $main $Out
 } else {
-  Cmd $main @{ save = 10; goto = 25; about = 48 }[$Dialog]
-  $dlg = Wait-Top $p.Id 'RENotepadDialog' ([NullString]::Value); Start-Sleep -Milliseconds 300
+  Cmd $main @{ save = 10; goto = 25; about = 48; find = 21; replace = 24; opacity = 92 }[$Dialog]
+  $dlgCls = if ($Dialog -in @('find', 'replace')) { '#32770' } else { 'RENotepadDialog' }
+  $dlg = Wait-Top $p.Id $dlgCls ([NullString]::Value); Start-Sleep -Milliseconds 300
   $back = "$Out.main.png"; $front = "$Out.dialog.png"
   Snap $main $back; Snap $dlg $front
   $mr = New-Object int[] 4; $dr = New-Object int[] 4
