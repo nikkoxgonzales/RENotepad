@@ -3453,10 +3453,21 @@ impl App {
         self.switch_to(idx);
         let Some((path, forced, kind)) = self.doc_mut().pending_gate.take() else { return };
         if forced.is_none() {
-            if let Some(ik) = image_view::detect(&path) {
-                self.clear_image_and_gate();
-                let _ = self.load_image(&path, ik);
-                return;
+            // "Open anyway" on a gated native file re-enters its viewer
+            // (Image, Spreadsheet, Docx, Csv incl. Rtf) instead of text.
+            {
+                match route_doc_kind(&path) {
+                    DocKind::Image(ik) => {
+                        self.clear_image_and_gate();
+                        let _ = self.load_image(&path, ik);
+                        return;
+                    }
+                    DocKind::Spreadsheet => { self.clear_image_and_gate(); let _ = self.load_spreadsheet(&path); return; }
+                    DocKind::Docx => { self.clear_image_and_gate(); let _ = self.load_docx(&path); return; }
+                    DocKind::Csv => { self.clear_image_and_gate(); let _ = self.load_csv(&path); return; }
+                    DocKind::Rtf => { self.clear_image_and_gate(); let _ = self.load_rtf(&path); return; }
+                    _ => {}
+                }
             }
         }
         if self.load_text(&path, forced, true) && matches!(kind, gate::GateKind::Binary { .. }) {

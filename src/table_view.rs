@@ -646,6 +646,25 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
     }
 }
 
+/// Ceilings for sheet preallocation. Calamine dimensions come from the file,
+/// so a crafted header can claim enormous h * w; preallocating from those
+/// numbers unchecked overflows (panic in debug, capacity-overflow abort in
+/// release) before a single real cell is read. Preallocation is only a
+/// performance hint, so it is clamped and the arena still grows on demand.
+const MAX_SHEET_PREALLOC_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SHEET_PREALLOC_CELLS: usize = MAX_SHEET_PREALLOC_BYTES / 4;
+
+/// (arena bytes, cell_ends, row_starts) capacities for a sheet of
+/// data_rows x w, computed with saturating math and clamped to the
+/// ceilings above. Never panics or overflows for any input dimensions.
+fn sheet_prealloc_capacities(data_rows: usize, w: usize) -> (usize, usize, usize) {
+    let cells = data_rows.saturating_mul(w);
+    let arena = cells.saturating_mul(8).min(MAX_SHEET_PREALLOC_BYTES);
+    let cell_ends = cells.min(MAX_SHEET_PREALLOC_CELLS);
+    let row_starts = data_rows.saturating_add(1).min(MAX_SHEET_PREALLOC_CELLS);
+    (arena, cell_ends, row_starts)
+}
+
 fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> SheetData {
     let (h, w) = range.get_size();
     if h == 0 || w == 0 {
@@ -654,7 +673,7 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
 
     let mut rows_iter = range.rows();
     let first_row = rows_iter.next();
-    let mut first_strs: Vec<String> = Vec::with_capacity(w);
+    let mut first_strs: Vec<String> = Vec::with_capacity(w.min(MAX_SHEET_PREALLOC_CELLS));
     if let Some(r0) = first_row {
         for cell in r0 {
             let mut s = String::new();
@@ -665,12 +684,13 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
     let first_has_text = first_strs.iter().any(|c| !c.trim().is_empty() && !is_numeric_cell(c));
 
     let data_rows_est = if first_has_text { h.saturating_sub(1) } else { h };
+    let (arena_cap, cell_cap, row_cap) = sheet_prealloc_capacities(data_rows_est, w);
     let mut sheet = SheetData {
         name,
-        headers: Vec::with_capacity(w),
-        arena: String::with_capacity(data_rows_est * w * 8),
-        cell_ends: Vec::with_capacity(data_rows_est * w),
-        row_starts: Vec::with_capacity(data_rows_est + 1),
+        headers: Vec::with_capacity(w.min(MAX_SHEET_PREALLOC_CELLS)),
+        arena: String::with_capacity(arena_cap),
+        cell_ends: Vec::with_capacity(cell_cap),
+        row_starts: Vec::with_capacity(row_cap),
         right_align: Vec::new(),
         loaded: true,
     };
@@ -2655,6 +2675,21 @@ David,50,Davao
 
         let id = build_filtered_order(sheet, "   ", None);
         assert!(id.is_empty());
+    }
+
+    #[test]
+    fn sheet_prealloc_capacities_never_overflow_or_exceed_ceilings() {
+        for &(rows, w) in &[(usize::MAX, usize::MAX), (usize::MAX / 2, usize::MAX / 2), (1 << 40, 1 << 40), (16_777_216, 16_384)] {
+            let (arena, cells, row_starts) = sheet_prealloc_capacities(rows, w);
+            assert!(arena <= MAX_SHEET_PREALLOC_BYTES);
+            assert!(cells <= MAX_SHEET_PREALLOC_CELLS);
+            assert!(row_starts <= MAX_SHEET_PREALLOC_CELLS);
+        }
+        let (arena, cells, row_starts) = sheet_prealloc_capacities(100, 5);
+        assert_eq!(arena, 100 * 5 * 8);
+        assert_eq!(cells, 500);
+        assert_eq!(row_starts, 101);
+        assert_eq!(sheet_prealloc_capacities(0, 0), (0, 0, 1));
     }
 
     #[test]
