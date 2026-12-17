@@ -36,15 +36,42 @@ impl Backdrop {
     }
 }
 
-pub const OPACITY_MIN: i32 = 70;
+/// Optional modal editing keybinding preset.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ModalMode {
+    #[default]
+    Off = 0,
+    Vim = 1,
+    Helix = 2,
+}
+
+impl ModalMode {
+    pub fn from_dword(v: i32) -> Self {
+        match v {
+            1 => ModalMode::Vim,
+            2 => ModalMode::Helix,
+            _ => ModalMode::Off,
+        }
+    }
+
+    pub fn to_dword(self) -> i32 {
+        self as i32
+    }
+
+    pub fn is_enabled(self) -> bool {
+        self != ModalMode::Off
+    }
+}
+
+pub const OPACITY_MIN: i32 = 40;
 pub const OPACITY_MAX: i32 = 100;
 
-/// Clamp window opacity percentage into [70, 100].
+/// Clamp window opacity percentage into [40, 100].
 pub fn clamp_opacity(v: i32) -> i32 {
     v.clamp(OPACITY_MIN, OPACITY_MAX)
 }
 
-/// Convert clamped opacity percentage (70..=100) into a Win32 alpha byte (0..=255).
+/// Convert clamped opacity percentage (40..=100) into a Win32 alpha byte (0..=255).
 pub fn opacity_to_alpha(pct: i32) -> u8 {
     ((clamp_opacity(pct) as u32 * 255 + 50) / 100) as u8
 }
@@ -116,11 +143,11 @@ pub struct Settings {
     pub autosave: bool,
     /// Interpolate mouse-wheel scrolling smoothly on editor and preview panes.
     pub smooth_scroll: bool,
-    /// Opt-in Vim-style modal editing (Normal / Insert / Visual).
-    pub vim_mode: bool,
+    /// Opt-in modal editing preset (Off / Vim / Helix).
+    pub modal_mode: ModalMode,
     /// Optional Windows 11 backdrop (None / Mica / Acrylic).
     pub backdrop: Backdrop,
-    /// Window opacity percentage (70..=100; 100 = opaque / layered off).
+    /// Window opacity percentage (40..=100; 100 = opaque / layered off).
     pub opacity: i32,
     /// UI language preference (Auto / English / Simplified Chinese).
     pub language: crate::i18n::LangPref,
@@ -157,7 +184,7 @@ impl Default for Settings {
             open_in_existing_window: true,
             autosave: false,
             smooth_scroll: false,
-            vim_mode: false,
+            modal_mode: ModalMode::Off,
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
             language: crate::i18n::LangPref::Auto,
@@ -297,7 +324,13 @@ impl Settings {
         s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
         s.autosave = flag("fAutosave", s.autosave);
         s.smooth_scroll = flag("fSmoothScroll", s.smooth_scroll);
-        s.vim_mode = flag("fVimMode", s.vim_mode);
+        s.modal_mode = if let Some(v) = k.dword("iModalMode") {
+            ModalMode::from_dword(v)
+        } else if flag("fVimMode", false) {
+            ModalMode::Vim
+        } else {
+            ModalMode::Off
+        };
         s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
         s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
         s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
@@ -345,7 +378,8 @@ impl Settings {
         k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
         k.set_dword("fAutosave", self.autosave as i32);
         k.set_dword("fSmoothScroll", self.smooth_scroll as i32);
-        k.set_dword("fVimMode", self.vim_mode as i32);
+        k.set_dword("iModalMode", self.modal_mode.to_dword());
+        k.set_dword("fVimMode", (self.modal_mode == ModalMode::Vim) as i32);
         k.set_dword("iBackdrop", self.backdrop.to_dword());
         k.set_dword("iOpacity", clamp_opacity(self.opacity));
         k.set_dword("iLanguage", self.language.to_dword());
@@ -411,15 +445,17 @@ mod tests {
     #[test]
     fn opacity_clamping_and_alpha_mapping() {
         assert_eq!(clamp_opacity(0), OPACITY_MIN);
-        assert_eq!(clamp_opacity(69), OPACITY_MIN);
+        assert_eq!(clamp_opacity(39), OPACITY_MIN);
+        assert_eq!(clamp_opacity(40), 40);
         assert_eq!(clamp_opacity(70), 70);
         assert_eq!(clamp_opacity(85), 85);
         assert_eq!(clamp_opacity(100), OPACITY_MAX);
         assert_eq!(clamp_opacity(150), OPACITY_MAX);
 
         assert_eq!(opacity_to_alpha(100), 255);
+        assert_eq!(opacity_to_alpha(40), 102);
         assert_eq!(opacity_to_alpha(70), 179);
-        assert_eq!(opacity_to_alpha(10), 179);
+        assert_eq!(opacity_to_alpha(10), 102);
         assert_eq!(opacity_to_alpha(200), 255);
     }
 
@@ -430,6 +466,21 @@ mod tests {
         assert_eq!(Backdrop::from_dword(Backdrop::Acrylic.to_dword()), Backdrop::Acrylic);
         assert_eq!(Backdrop::from_dword(-1), Backdrop::None);
         assert_eq!(Backdrop::from_dword(99), Backdrop::None);
+    }
+
+    #[test]
+    fn opacity_clamp_and_alpha_conversion() {
+        assert_eq!(clamp_opacity(0), OPACITY_MIN);
+        assert_eq!(clamp_opacity(39), OPACITY_MIN);
+        assert_eq!(clamp_opacity(40), 40);
+        assert_eq!(clamp_opacity(73), 73);
+        assert_eq!(clamp_opacity(100), 100);
+        assert_eq!(clamp_opacity(140), OPACITY_MAX);
+        assert_eq!(opacity_to_alpha(40), 102);
+        assert_eq!(opacity_to_alpha(50), 128);
+        assert_eq!(opacity_to_alpha(85), 217);
+        assert_eq!(opacity_to_alpha(100), 255);
+        assert_eq!(opacity_to_alpha(10), opacity_to_alpha(OPACITY_MIN));
     }
 
     #[test]
@@ -461,15 +512,42 @@ mod tests {
     #[test]
     fn vim_mode_setting_roundtrip_defaults_off() {
         let subkey = format!(r"Software\RENotepad.Test.VimMode.{}", std::process::id());
-        let mut s = Settings::default();
-        assert!(!s.vim_mode);
-        s.vim_mode = true;
-        s.save_to(&subkey);
-        let loaded = Settings::load_from(&subkey);
-        assert!(loaded.vim_mode);
-
         let w = wide(&subkey);
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+
+        // Legacy registry key with only fVimMode=1 migrates to ModalMode::Vim.
+        if let Some(k) = Key::open_at(&subkey, true) {
+            k.set_dword("fVimMode", 1);
+        }
+        assert_eq!(Settings::load_from(&subkey).modal_mode, ModalMode::Vim);
+
+        let mut s = Settings::default();
+        assert_eq!(s.modal_mode, ModalMode::Off);
+        s.modal_mode = ModalMode::Helix;
+        s.save_to(&subkey);
+        let loaded = Settings::load_from(&subkey);
+        assert_eq!(loaded.modal_mode, ModalMode::Helix);
+
+        s.modal_mode = ModalMode::Vim;
+        s.save_to(&subkey);
+        assert_eq!(Settings::load_from(&subkey).modal_mode, ModalMode::Vim);
+
+        // Out-of-range iModalMode falls back to Off.
+        if let Some(k) = Key::open_at(&subkey, true) {
+            k.set_dword("iModalMode", 42);
+        }
+        assert_eq!(Settings::load_from(&subkey).modal_mode, ModalMode::Off);
+
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    #[test]
+    fn modal_mode_dword_roundtrip_and_invalid_fallback() {
+        assert_eq!(ModalMode::from_dword(ModalMode::Off.to_dword()), ModalMode::Off);
+        assert_eq!(ModalMode::from_dword(ModalMode::Vim.to_dword()), ModalMode::Vim);
+        assert_eq!(ModalMode::from_dword(ModalMode::Helix.to_dword()), ModalMode::Helix);
+        assert_eq!(ModalMode::from_dword(-1), ModalMode::Off);
+        assert_eq!(ModalMode::from_dword(99), ModalMode::Off);
     }
 
     #[test]

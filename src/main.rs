@@ -28,6 +28,7 @@ mod lines;
 mod markdown;
 mod mdhtml;
 mod org;
+mod outline;
 mod pdf_edit;
 mod pdf_view;
 #[cfg(test)]
