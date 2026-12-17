@@ -1586,10 +1586,19 @@ fn autolinks(t: &str) -> Vec<Seg<'_>> {
 }
 
 fn trim_url(mut s: &str) -> &str {
+    // Count the parens once: recounting per stripped ')' is O(n^2) on a
+    // URL followed by many ')'.
+    let mut opens = s.matches('(').count();
+    let mut closes = s.matches(')').count();
     while let Some(c) = s.chars().last() {
-        let unmatched = c == ')' && s.matches('(').count() < s.matches(')').count();
+        let unmatched = c == ')' && opens < closes;
         if "?!.,:*_~'\"".contains(c) || unmatched {
-            s = &s[..s.len() - 1];
+            if c == ')' {
+                closes -= 1;
+            } else if c == '(' {
+                opens -= 1;
+            }
+            s = &s[..s.len() - c.len_utf8()];
         } else {
             break;
         }
@@ -2372,6 +2381,18 @@ winget install --id Typst.Typst
         let widths = fit_columns(&model, 9000);
         assert_eq!(widths.len(), 200);
         assert!(widths.iter().all(|&w| w > 0));
+    }
+
+    #[test]
+    fn trim_url_strips_many_unmatched_parens_in_linear_time() {
+        let url = "https://example.com/(a)";
+        let mut s = url.to_string();
+        s.push_str(&")".repeat(50_000));
+        let t0 = std::time::Instant::now();
+        assert_eq!(trim_url(&s), url);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        // A balanced trailing paren is part of the URL.
+        assert_eq!(trim_url("https://example.com/(a)"), "https://example.com/(a)");
     }
 }
 
