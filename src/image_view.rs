@@ -1123,9 +1123,8 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         let old_f = SelectObject(mem, font);
         SetBkMode(mem, TRANSPARENT as i32);
         SetTextColor(mem, p.text_secondary);
-        let msg = format!(
-            "Could not render image: {err}\nUse the menu bar button to view raw code or hex."
-        );
+        let t = crate::i18n::tr();
+        let msg = format!("{}{err}{}", t.image_render_failed_prefix, t.image_render_failed_suffix);
         let mw = wide(&msg);
         let mut r = RECT { left: s(32), top: h / 2 - s(40), right: w - s(32), bottom: h / 2 + s(60) };
         DrawTextW(mem, mw.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);

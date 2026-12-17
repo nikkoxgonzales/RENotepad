@@ -434,7 +434,7 @@ impl Explorer {
         }
         n.load = Load::Busy;
         let item = n.item;
-        self.insert(item, Kind::Note, "Loading...", PathBuf::new());
+        self.insert(item, Kind::Note, crate::i18n::tr().explorer_loading, PathBuf::new());
         self.list(id);
     }
 
@@ -491,7 +491,7 @@ impl Explorer {
                     self.delete_item(c);
                 }
                 let why = e.split(" (os error").next().unwrap_or_default().trim_end_matches('.');
-                self.insert(item, Kind::Note, &format!("Can't open this folder: {why}"), PathBuf::new());
+                self.insert(item, Kind::Note, &format!("{}{why}", crate::i18n::tr().explorer_cant_open_prefix), PathBuf::new());
             }
         }
         if let Some(n) = self.nodes.get_mut(&id) {
@@ -547,7 +547,9 @@ impl Explorer {
             }
         }
         if total > entries.len() {
-            self.insert(item, Kind::Note, &format!("{} of {} items shown", crate::app::group(entries.len()), crate::app::group(total)), PathBuf::new());
+            let t = crate::i18n::tr();
+            let shown = t.explorer_items_shown.replace("{shown}", &crate::app::group(entries.len())).replace("{total}", &crate::app::group(total));
+            self.insert(item, Kind::Note, &shown, PathBuf::new());
         }
         self.sort_children(item);
     }
@@ -1104,7 +1106,7 @@ pub fn tooltip_text(kind: Kind, name: &str, path: &Path) -> Option<String> {
         Kind::Note => None,
         Kind::Link => match std::fs::read_link(path) {
             Ok(target) => Some(format!("{} -> {}", path.display(), target.display())),
-            Err(_) => Some(format!("{name} (link)")),
+            Err(_) => Some(format!("{name}{}", crate::i18n::tr().explorer_link_suffix)),
         },
         Kind::Root | Kind::Dir | Kind::File => Some(path.to_string_lossy().into_owned()),
     }
