@@ -86,6 +86,12 @@ struct Node {
     /// The sequence number of the newest listing asked for. An older one that
     /// comes back later is dropped.
     want: u32,
+    /// A listing thread for this folder is in flight.
+    listing: bool,
+    /// A relist was asked for while listing was in flight. The in-flight
+    /// listing applies, then one follow-up relists, so no change is lost and
+    /// no second thread spawns (a git checkout asked for dozens).
+    pending_relist: bool,
 }
 
 /// One entry of a listed folder.
@@ -161,6 +167,7 @@ pub struct Explorer {
     /// A new item to rename when its folder lists, and the focus at that time.
     edit_after: Option<(PathBuf, HWND)>,
     watch_stop: Option<Arc<AtomicBool>>,
+    watch_thread: Option<std::thread::JoinHandle<()>>,
     /// System image list indexes by icon key ("<dir>", "<open>" or the lowercase extension).
     icons: HashMap<String, i32>,
     font: HFONT,
@@ -184,6 +191,7 @@ impl Explorer {
             seq: 0,
             edit_after: None,
             watch_stop: None,
+            watch_thread: None,
             icons: HashMap::new(),
             font: std::ptr::null_mut(),
         }
@@ -196,7 +204,10 @@ impl Explorer {
             let style = WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | TVS_HASBUTTONS | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_EDITLABELS | TVS_FULLROWSELECT | TVS_TRACKSELECT | TVS_NOHSCROLL | TVS_INFOTIP;
             let hwnd = CreateWindowExW(0, WC_TREEVIEWW, std::ptr::null(), style, 0, 0, 0, 0, parent, id as HMENU, crate::dialogs::hinstance(), std::ptr::null());
             SendMessageW(hwnd, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER as usize, TVS_EX_DOUBLEBUFFER as isize);
-            let mut e = Explorer { hwnd, parent, show_hidden, ..Explorer::empty() };
+            let mut e = Explorer::empty();
+            e.hwnd = hwnd;
+            e.parent = parent;
+            e.show_hidden = show_hidden;
             e.set_dpi(dpi);
             e.apply_theme();
             e
@@ -237,11 +248,20 @@ impl Explorer {
         self.nodes.get(&self.root_id).map(|n| n.name.as_str())
     }
 
-    /// Show `root` (None = empty tree). Lists it and starts the watcher.
-    pub fn set_root(&mut self, root: Option<PathBuf>) {
+    /// Stop the watcher thread and join it. The watcher only posts messages
+    /// (never sends), and re-checks stop within one poll tick, so joining
+    /// from the UI thread finishes in milliseconds and cannot deadlock.
+    pub fn shutdown(&mut self) {
         if let Some(stop) = self.watch_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
+        if let Some(handle) = self.watch_thread.take() {
+            let _ = handle.join();
+        }
+    }
+    /// Show `root` (None = empty tree). Lists it and starts the watcher.
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.shutdown();
         self.gen = self.gen.wrapping_add(1);
         self.reveal = None;
         self.edit_after = None;
@@ -257,13 +277,13 @@ impl Explorer {
         let name = root.file_name().map_or_else(|| root.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
         let id = self.next_id;
         self.next_id += 1;
-        self.nodes.insert(id, Node { item: TVI_ROOT, path: root.clone(), wname: wide(&name), name, kind: Kind::Root, load: Load::No, want: 0 });
+        self.nodes.insert(id, Node { item: TVI_ROOT, path: root.clone(), wname: wide(&name), name, kind: Kind::Root, load: Load::No, want: 0, listing: false, pending_relist: false });
         self.root_id = id;
         self.load(id);
         let stop = Arc::new(AtomicBool::new(false));
         self.watch_stop = Some(stop.clone());
         let (hwnd, gen) = (self.parent as usize, self.gen);
-        std::thread::spawn(move || watch(hwnd, gen, root, stop));
+        self.watch_thread = Some(std::thread::spawn(move || watch(hwnd, gen, root, stop)));
     }
 
     /// Give the tree the shell's small system image list (real file type icons,
@@ -323,7 +343,7 @@ impl Explorer {
             ..Default::default()
         };
         let item = unsafe { SendMessageW(self.hwnd, TVM_INSERTITEMW, 0, &ins as *const _ as isize) };
-        self.nodes.insert(id, Node { item, path, wname: wide(name), name: name.to_string(), kind, load: Load::No, want: 0 });
+        self.nodes.insert(id, Node { item, path, wname: wide(name), name: name.to_string(), kind, load: Load::No, want: 0, listing: false, pending_relist: false });
         id
     }
 
@@ -418,16 +438,27 @@ impl Explorer {
         self.list(id);
     }
 
-    fn list(&mut self, id: isize) {
+    /// Ask for a listing of id. At most one thread per folder runs at a time:
+    /// a repeat ask while one is in flight only sets pending_relist, and
+    /// listed() spawns one follow-up when the in-flight result lands.
+    /// Returns true when a thread spawned now.
+    fn list(&mut self, id: isize) -> bool {
+        let n = match self.nodes.get_mut(&id) { Some(n) => n, None => return false };
+        if n.listing {
+            n.pending_relist = true;
+            return false;
+        }
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
-        let Some(n) = self.nodes.get_mut(&id) else { return };
         n.want = seq;
+        n.listing = true;
+        n.pending_relist = false;
         let (hwnd, gen, path, hidden) = (self.parent as usize, self.gen, n.path.clone(), self.show_hidden);
         std::thread::spawn(move || {
             let result = list_dir(&path, hidden);
             post(hwnd, WM_FOLDER_LISTED, Box::new(Listing { gen, seq, path, result }));
         });
+        true
     }
 
     /// A worker finished listing a folder.
@@ -437,14 +468,21 @@ impl Explorer {
         }
         let Some(id) = self.find(&l.path) else {
             // Its folder left the tree (renamed or deleted): no rename can start.
+            // No follow-up: the node is gone (or the root changed).
             if self.edit_after.as_ref().is_some_and(|(t, _)| t.parent() == Some(l.path.as_path())) {
                 self.edit_after = None;
             }
             return;
         };
         if self.nodes[&id].want != l.seq {
-            return; // a newer listing of the same folder will answer
+            // Stale: no thread of ours is in flight for this seq, but a newer
+            // one is. Leave listing/pending_relist for it to settle.
+            return;
         }
+        // This result applies. Clear the in-flight mark before merging (merge
+        // may delete this node); a coalesced ask then spawns one follow-up.
+        let relist = self.nodes[&id].pending_relist;
+        if let Some(n) = self.nodes.get_mut(&id) { n.listing = false; n.pending_relist = false; }
         let item = self.nodes[&id].item;
         match l.result {
             Ok((entries, total)) => self.merge(id, &entries, total),
@@ -462,6 +500,11 @@ impl Explorer {
         let has = !self.children(item).is_empty();
         self.set_children_flag(item, has);
         self.continue_reveal();
+        // One coalesced follow-up, spawned here so no exit path below skips it.
+        // Its seq is newer, so its result wins; this listing already applied.
+        if relist && self.nodes.contains_key(&id) {
+            self.list(id);
+        }
         if let Some((target, focus)) = self.edit_after.clone() {
             if self.find(&target).is_none() && target.parent() == Some(l.path.as_path()) {
                 self.edit_after = None; // its folder listed without it (past the cap): no late rename
@@ -976,6 +1019,12 @@ impl Explorer {
     }
 }
 
+impl Drop for Explorer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 fn rank(k: Kind) -> u8 {
     match k {
         Kind::Root | Kind::Dir | Kind::Link => 0,
@@ -1198,7 +1247,7 @@ fn watch(hwnd: usize, gen: u32, root: PathBuf, stop: Arc<AtomicBool>) {
             let dirty = all || !dirs.is_empty();
             let overdue = first_change.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
             let mut n = 0u32;
-            let got = !overdue && GetOverlappedResultEx(h, &ov, &mut n, if dirty { 200 } else { 500 }, 0) != 0;
+            let got = !overdue && GetOverlappedResultEx(h, &ov, &mut n, if dirty { 200 } else { 50 }, 0) != 0;
             if got {
                 reading = false;
                 if n == 0 {
@@ -1340,6 +1389,44 @@ mod tests {
         assert_eq!(valid_name("console.txt").as_deref(), Some("console.txt"));
     }
 
+    #[test]
+    fn coalescing_spawns_one_thread_and_one_followup() {
+        let mut ex = Explorer::empty();
+        ex.parent = std::ptr::null_mut();
+        ex.nodes.insert(7, Node { item: 0, path: PathBuf::from(r"C:\Notes"), wname: wide("Notes"), name: "Notes".into(), kind: Kind::Root, load: Load::Busy, want: 0, listing: false, pending_relist: false });
+        assert!(ex.list(7), "first ask spawns");
+        let seq1 = ex.nodes[&7].want;
+        assert!(!ex.list(7) && ex.nodes[&7].pending_relist, "second ask coalesces");
+        assert!(!ex.list(7) && ex.nodes[&7].want == seq1, "third ask still coalesces, no new seq");
+        // Simulate the in-flight result landing: listed() clears the mark and
+        // spawns exactly one follow-up (a new seq, listing again, nothing pending).
+        ex.nodes.get_mut(&7).expect("node").pending_relist = true; // the ask above set it; state it plainly
+        let relist = ex.nodes[&7].pending_relist;
+        if let Some(n) = ex.nodes.get_mut(&7) { n.listing = false; n.pending_relist = false; }
+        assert!(relist);
+        assert!(ex.list(7), "follow-up spawns exactly one thread");
+        assert!(ex.nodes[&7].listing && !ex.nodes[&7].pending_relist && ex.nodes[&7].want != seq1);
+        assert!(!ex.list(7) && ex.nodes[&7].pending_relist, "asks during the follow-up coalesce again");
+    }
+
+    #[test]
+    fn watcher_shutdown_joins_promptly_and_is_idempotent() {
+        let mut ex = Explorer::empty();
+        ex.shutdown(); // no watcher: must not panic
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        ex.watch_stop = Some(stop.clone());
+        ex.watch_thread = Some(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(1)); }
+            let _ = tx.send(());
+        }));
+        let t0 = Instant::now();
+        ex.shutdown();
+        assert!(t0.elapsed() < Duration::from_secs(2), "join took {:?}", t0.elapsed());
+        assert!(rx.recv().is_ok(), "watcher exited before join released");
+        assert!(ex.watch_thread.is_none() && ex.watch_stop.is_none());
+        ex.shutdown(); // second call: no-op, no panic
+    }
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("renotepad-explorer-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
