@@ -453,6 +453,10 @@ pub struct App {
     next_session_id: u64,
     /// True when tab list or buffer contents changed since last session flush.
     session_dirty: bool,
+    /// This process's own session directory (`session root/p{pid}`), resolved
+    /// once at window creation so every save/prune/clear stays inside this
+    /// window's own subdirectory and can never touch a sibling window's.
+    session_dir: std::path::PathBuf,
     starting_up: bool,
     pending_startup_follow: bool,
     pending_startup_root: Option<std::path::PathBuf>,
@@ -538,6 +542,7 @@ impl App {
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            session_dir: std::path::PathBuf::new(),
             vim: vim::VimState::default(),
             pinned_paths: std::collections::HashSet::new(),
             pending_pin_path: None,
@@ -647,6 +652,14 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            session_dir: match session::default_session_dir() {
+                Some(root) => session::own_session_dir(&root),
+                None => {
+                    let mut d = std::env::temp_dir();
+                    d.push(format!("renotepad_session_p{}", std::process::id()));
+                    d
+                }
+            },
             vim: vim::VimState::with_preset(if initial_modal == settings::ModalMode::Helix {
                 vim::Preset::Helix
             } else {
@@ -719,6 +732,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
         if a.settings.autosave {
+            a.adopt_orphaned_sessions();
             a.restore_session();
         }
         if !args.files.is_empty() {
@@ -2861,17 +2875,13 @@ impl App {
         if !self.settings.autosave {
             return;
         }
-        let owned_dir;
         let dir: &std::path::Path = match dir_override {
             Some(d) => d,
-            None => match session::default_session_dir() {
-                Some(d) => {
-                    owned_dir = d;
-                    &owned_dir
-                }
-                None => return,
-            },
+            None => &self.session_dir,
         };
+        if dir.as_os_str().is_empty() {
+            return;
+        }
         let total_docs = self.docs.len();
         let mut tabs = Vec::with_capacity(total_docs);
         let mut dirty_buffers = Vec::new();
@@ -2911,7 +2921,12 @@ impl App {
             let _ = idx;
         }
         let result = if tabs.is_empty() {
+            // Only this window's own session directory is cleared; a sibling
+            // window's session under the same root is untouched.
             session::clear_session(dir);
+            if dir_override.is_none() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
             Ok(())
         } else {
             let snap = session::SessionSnapshot {
@@ -2937,8 +2952,21 @@ impl App {
         }
     }
 
+    fn adopt_orphaned_sessions(&mut self) {
+        let Some(root) = session::default_session_dir() else { return };
+        self.session_dir = session::own_session_dir(&root);
+        let _ = session::adopt_orphaned_sessions(&root, std::process::id(), session::pid_is_alive);
+    }
+
+    fn clear_own_session(&self) {
+        session::remove_session_dir(&self.session_dir);
+    }
+
     fn restore_session(&mut self) {
-        let Some(dir) = session::default_session_dir() else { return };
+        let dir = self.session_dir.clone();
+        if dir.as_os_str().is_empty() {
+            return;
+        }
         let Some(snap) = session::load_snapshot_from(&dir) else { return };
         let mut restored = 0usize;
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
@@ -3304,16 +3332,14 @@ impl App {
         }
         if self.docs.len() == 1 {
             // Closing the last tab closes the window, as in Windows 11.
-            if let Some(dir) = session::default_session_dir() {
-                session::clear_session(&dir);
-            }
+            // Only this window's own session subdirectory is removed; a
+            // sibling window's session stays intact.
+            self.clear_own_session();
             self.quit();
             return true;
         }
         let d = self.docs.remove(i);
-        if let Some(dir) = session::default_session_dir() {
-            session::cleanup_buffer(&dir, &session::buffer_filename(d.session_id));
-        }
+        session::cleanup_buffer(&self.session_dir, &session::buffer_filename(d.session_id));
         unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
@@ -4421,9 +4447,7 @@ impl App {
                         self.flush_session();
                     } else {
                         KillTimer(self.hwnd, AUTOSAVE_TIMER);
-                        if let Some(dir) = session::default_session_dir() {
-                            session::clear_session(&dir);
-                        }
+                        self.clear_own_session();
                     }
                 }
                 IDM_SMOOTH_SCROLL => {
