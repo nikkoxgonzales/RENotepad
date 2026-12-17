@@ -2,6 +2,13 @@
 //! Stores a compact manifest (`session.dat`) and per-tab UTF-8 buffer snapshots
 //! (`tab_<id>.utf8`) under `%LOCALAPPDATA%\RENotepad\session\` (or an isolated
 //! folder when running under `RENOTEPAD_KEY`).
+//!
+//! Multi-window isolation: each process writes only inside its own
+//! `session/p{pid}/` subdirectory, so one window's save/prune/clear can never
+//! delete or overwrite another window's recovery buffers. On startup a window
+//! adopts (copies into its own subdir, then removes) the sessions of dead
+//! sibling processes and the legacy flat `session/session.dat`, but never a
+//! live sibling's session.
 
 use crate::encoding::Encoding;
 use std::collections::HashSet;
@@ -45,6 +52,131 @@ pub fn default_session_dir() -> Option<PathBuf> {
         _ => "session".to_string(),
     };
     Some(base.join("RENotepad").join(leaf))
+}
+
+/// Per-process session subdirectory name for `pid` (`p{pid}`).
+pub fn pid_dir_name(pid: u32) -> String {
+    format!("p{pid}")
+}
+
+/// This process's own session directory under `root` (`root/p{pid}`).
+pub fn process_session_dir(root: &Path, pid: u32) -> PathBuf {
+    root.join(pid_dir_name(pid))
+}
+
+/// The current process's own session directory under `root`.
+pub fn own_session_dir(root: &Path) -> PathBuf {
+    process_session_dir(root, std::process::id())
+}
+
+fn parse_pid_dir_name(name: &str) -> Option<u32> {
+    name.strip_prefix('p')?.parse().ok()
+}
+
+/// True when `pid` names a running process. The current process always
+/// counts as alive (its own session is never an orphan candidate).
+fn platform_pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return pid != 0;
+    }
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // STILL_ACTIVE (259): GetExitCodeProcess returns it for a running process.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == 259
+    }
+}
+
+/// True when `pid` is the current process or a running sibling process.
+pub fn pid_is_alive(pid: u32) -> bool {
+    platform_pid_alive(pid)
+}
+
+/// Adopt every orphaned session under `root` into the current process's own
+/// subdirectory and return the merged snapshot to restore (None when there
+/// is nothing to adopt).
+///
+/// Candidates, in name order: `p{pid}` subdirectories whose pid is not
+/// `current_pid` and not alive per `is_alive`, then the legacy flat
+/// `root/session.dat`. Live siblings are never touched. Buffer files are
+/// copied with fresh sequential ids (sibling windows reuse tab ids starting
+/// at 1, so names would collide), and each candidate is removed only after
+/// the merged session is safely written to the own subdirectory. A crash
+/// between that write and the removals can duplicate tabs on the next
+/// launch (the old directories are still there to adopt), never lose them.
+pub fn adopt_orphaned_sessions<F: Fn(u32) -> bool>(root: &Path, current_pid: u32, is_alive: F) -> Option<SessionSnapshot> {
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut named: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let pid = parse_pid_dir_name(&name)?;
+                if pid == 0 || pid == current_pid || is_alive(pid) || !e.path().is_dir() {
+                    return None;
+                }
+                Some((name, e.path()))
+            })
+            .collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        candidate_dirs.extend(named.into_iter().map(|(_, p)| p));
+    }
+    if root.join(MANIFEST_FILE).is_file() {
+        candidate_dirs.push(root.to_path_buf());
+    }
+    let own = process_session_dir(root, current_pid);
+    let mut merged_tabs: Vec<SessionTab> = Vec::new();
+    let mut buffers: Vec<(String, String)> = Vec::new();
+    let mut adopted_dirs: Vec<PathBuf> = Vec::new();
+    let mut active_tab = 0usize;
+    for cand in &candidate_dirs {
+        let Some(snap) = load_snapshot_from(cand) else { continue };
+        let base = merged_tabs.len();
+        for t in &snap.tabs {
+            let id = (merged_tabs.len() + 1) as u64;
+            let buffer_file = match &t.buffer_file {
+                Some(old_name) => {
+                    let new_name = buffer_filename(id);
+                    if let Some(content) = read_buffer(cand, old_name) {
+                        buffers.push((new_name.clone(), content));
+                    }
+                    Some(new_name)
+                }
+                None => None,
+            };
+            merged_tabs.push(SessionTab { buffer_file, id, ..t.clone() });
+        }
+        active_tab = base + snap.active_tab.min(snap.tabs.len().saturating_sub(1));
+        adopted_dirs.push(cand.clone());
+    }
+    if merged_tabs.is_empty() {
+        return None;
+    }
+    let merged = SessionSnapshot { active_tab, tabs: merged_tabs };
+    save_snapshot_to(&own, &merged, &buffers).ok()?;
+    for d in &adopted_dirs {
+        if d.as_path() == root {
+            clear_session(root);
+        } else {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+    Some(merged)
+}
+
+/// Clear a leaf session directory and remove the directory itself. Callers
+/// pass only their own `p{pid}` subdirectory, never the shared root, so a
+/// sibling window's session is never touched.
+pub fn remove_session_dir(dir: &Path) {
+    clear_session(dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 pub fn buffer_filename(id: u64) -> String {
@@ -414,6 +546,111 @@ mod tests {
         clear_session(&dir);
         assert!(load_snapshot_from(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real multi-window regression at the session layer: two windows write
+    /// to their own `p{pid}` subdirs under one root; pruning (save) and
+    /// clearing one window must never touch the other's buffers.
+    #[test]
+    fn sibling_windows_never_touch_each_other_buffers() {
+        let root = temp_dir("multiwindow_isolation");
+        let a = process_session_dir(&root, 41001);
+        let b = process_session_dir(&root, 41002);
+        let snap_a = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![SessionTab {
+                id: 1,
+                path: None,
+                modified: true,
+                encoding: Encoding::Utf8,
+                caret: 3,
+                sel_end: 3,
+                first_visible_line: 0,
+                buffer_file: Some(buffer_filename(1)),
+            }],
+        };
+        let snap_b = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![SessionTab {
+                id: 1,
+                path: None,
+                modified: true,
+                encoding: Encoding::Utf8,
+                caret: 3,
+                sel_end: 3,
+                first_visible_line: 0,
+                buffer_file: Some(buffer_filename(1)),
+            }],
+        };
+        save_snapshot_to(&a, &snap_a, &[(buffer_filename(1), "window A draft".into())]).unwrap();
+        save_snapshot_to(&b, &snap_b, &[(buffer_filename(1), "window B draft".into())]).unwrap();
+
+        // Window A saves a state that no longer references its buffer: the
+        // prune must remove only A's file, leaving B's manifest and buffer.
+        let snap_a2 = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![SessionTab { id: 1, path: Some(r"C:\\work\\a.txt".into()), modified: false, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: None }],
+        };
+        save_snapshot_to(&a, &snap_a2, &[]).unwrap();
+        assert!(!a.join(buffer_filename(1)).exists(), "A's own buffer pruned");
+        assert_eq!(load_snapshot_from(&b), Some(snap_b.clone()));
+        assert_eq!(read_buffer(&b, &buffer_filename(1)).as_deref(), Some("window B draft"));
+
+        // Window A closes cleanly: only its own subdirectory goes away.
+        remove_session_dir(&a);
+        assert!(!a.exists(), "A's subdir removed on clean close");
+        assert_eq!(load_snapshot_from(&b), Some(snap_b));
+        assert_eq!(read_buffer(&b, &buffer_filename(1)).as_deref(), Some("window B draft"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Adoption: a dead sibling's session and the legacy flat session are
+    /// merged into the adopter's own subdir with fresh ids; a live sibling
+    /// is never adopted or removed. Uses a fake liveness predicate.
+    #[test]
+    fn adopt_merges_dead_and_legacy_but_never_live() {
+        let root = temp_dir("adopt_orphans");
+        // Dead sibling p42001: two tabs (one dirty buffer, one clean file).
+        let dead = process_session_dir(&root, 42001);
+        let dead_snap = SessionSnapshot {
+            active_tab: 1,
+            tabs: vec![
+                SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 4, sel_end: 4, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) },
+                SessionTab { id: 2, path: Some(r"C:\\work\\dead.txt".into()), modified: false, encoding: Encoding::Ansi, caret: 1, sel_end: 1, first_visible_line: 0, buffer_file: None },
+            ],
+        };
+        save_snapshot_to(&dead, &dead_snap, &[(buffer_filename(1), "dead window draft".into())]).unwrap();
+        // Live sibling p42002.
+        let live = process_session_dir(&root, 42002);
+        let live_snap = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) }],
+        };
+        save_snapshot_to(&live, &live_snap, &[(buffer_filename(1), "live window draft".into())]).unwrap();
+        // Legacy flat session at the root.
+        let legacy_snap = SessionSnapshot {
+            active_tab: 0,
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) }],
+        };
+        save_snapshot_to(&root, &legacy_snap, &[(buffer_filename(1), "legacy draft".into())]).unwrap();
+
+        let merged = adopt_orphaned_sessions(&root, 42099, |pid| pid == 42002).expect("adopts dead + legacy");
+        assert_eq!(merged.tabs.len(), 3);
+        assert_eq!(merged.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 3], "fresh sequential ids");
+        assert_eq!(merged.active_tab, 2, "active tab of the last adopted candidate");
+        let own = process_session_dir(&root, 42099);
+        assert_eq!(load_snapshot_from(&own), Some(merged.clone()));
+        assert_eq!(read_buffer(&own, &buffer_filename(1)).as_deref(), Some("dead window draft"));
+        assert_eq!(read_buffer(&own, &buffer_filename(3)).as_deref(), Some("legacy draft"));
+        assert!(!dead.exists(), "adopted dead dir removed");
+        assert!(!root.join(MANIFEST_FILE).exists(), "legacy manifest removed once flushed");
+        assert!(!root.join(buffer_filename(1)).exists(), "legacy buffer removed once flushed");
+        // The live sibling is untouched.
+        assert_eq!(load_snapshot_from(&live), Some(live_snap));
+        assert_eq!(read_buffer(&live, &buffer_filename(1)).as_deref(), Some("live window draft"));
+        // A second adoption finds nothing new.
+        assert_eq!(adopt_orphaned_sessions(&root, 42099, |pid| pid == 42002), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
