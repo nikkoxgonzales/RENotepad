@@ -240,10 +240,11 @@ try {
   Cmd $main 1  # New untitled tab
   $ed = [Q]::VisibleEdit($main)
   Type-Text $ed 'unsaved session payload 12345'
+  $autosavePid = $p.Id
   [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Check 'autosave closes without save prompt' ($p.WaitForExit(4000)) $true
   Check 'fAutosave=1 persisted' ((Get-ItemProperty $TestKey).fAutosave) 1
-  Check 'session manifest written' (Test-Path (Join-Path $SessionDir 'session.dat')) $true
+  Check 'session manifest written' (Test-Path (Join-Path (Join-Path $SessionDir ('p' + $autosavePid)) 'session.dat')) $true
 
   # Relaunch with no args: both tabs and unsaved buffer should restore
   $p = Track (Start-Process $Exe -WindowStyle Hidden -PassThru)
