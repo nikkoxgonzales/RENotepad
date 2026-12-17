@@ -4,14 +4,91 @@
 
 use crate::wide;
 use std::cell::Cell;
-use windows_sys::Win32::Foundation::{HGLOBAL, HWND, RECT};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::Storage::Xps::{EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
+use windows_sys::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 thread_local! {
     static DEVMODE: Cell<HGLOBAL> = const { Cell::new(std::ptr::null_mut()) };
     static DEVNAMES: Cell<HGLOBAL> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Stores new in slot, freeing the previous handle when it differs.
+/// The common-print-dialog APIs may return the very handle passed in;
+/// freeing that one too would leave the slot dangling, so an unchanged
+/// handle is kept as is.
+fn replace_global(slot: &Cell<HGLOBAL>, new: HGLOBAL) {
+    replace_global_with(slot, new, |h| unsafe {
+        GlobalFree(h);
+    });
+}
+
+fn replace_global_with(slot: &Cell<HGLOBAL>, new: HGLOBAL, mut free: impl FnMut(HGLOBAL)) {
+    let old = slot.get();
+    slot.set(new);
+    if !old.is_null() && old != new {
+        free(old);
+    }
+}
+
+/// Frees a handle a dialog returned that the caller does not keep (the
+/// silent /P path preserves the saved Page Setup handles). A returned
+/// handle equal to the saved one stays owned by the slot, so it is kept.
+fn discard_returned_global(saved: HGLOBAL, returned: HGLOBAL) {
+    discard_returned_global_with(saved, returned, |h| unsafe {
+        GlobalFree(h);
+    });
+}
+
+fn discard_returned_global_with(saved: HGLOBAL, returned: HGLOBAL, mut free: impl FnMut(HGLOBAL)) {
+    if !returned.is_null() && returned != saved {
+        free(returned);
+    }
+}
+
+/// Adopts the handles a successful dialog returned. With ask the dialog's
+/// choices become the saved ones; without it (/P) newly returned handles
+/// are freed and the saved Page Setup handles are preserved, as in
+/// Windows 10 Notepad.
+fn adopt_handles(ask: bool, dev_mode: HGLOBAL, dev_names: HGLOBAL) {
+    if ask {
+        DEVMODE.with(|s| replace_global(s, dev_mode));
+        DEVNAMES.with(|s| replace_global(s, dev_names));
+    } else {
+        DEVMODE.with(|s| discard_returned_global(s.get(), dev_mode));
+        DEVNAMES.with(|s| discard_returned_global(s.get(), dev_names));
+    }
+}
+
+/// Frees handles left in a dialog struct by a failed or cancelled dialog,
+/// but only ones it allocated; handles passed in (equal to the saved ones)
+/// stay owned by the slots.
+fn discard_dialog_handles(dev_mode: HGLOBAL, dev_names: HGLOBAL) {
+    DEVMODE.with(|s| discard_returned_global(s.get(), dev_mode));
+    DEVNAMES.with(|s| discard_returned_global(s.get(), dev_names));
+}
+
+/// How to close a started print job: commit it only when every page
+/// succeeded, otherwise abort it so no partial or blank page spools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobEnd {
+    Commit,
+    Abort,
+}
+
+fn job_end_decision(ok: bool) -> JobEnd {
+    if ok { JobEnd::Commit } else { JobEnd::Abort }
+}
+
+unsafe fn end_job(hdc: HDC, ok: bool) -> bool {
+    match job_end_decision(ok) {
+        JobEnd::Commit => EndDoc(hdc) > 0,
+        JobEnd::Abort => {
+            AbortDoc(hdc);
+            false
+        }
+    }
 }
 
 /// Returns new margins [left, top, right, bottom] if the user pressed OK.
@@ -25,10 +102,10 @@ pub fn page_setup(owner: HWND, margins: [i32; 4]) -> Option<[i32; 4]> {
         psd.Flags = PSD_INTHOUSANDTHSOFINCHES | PSD_MARGINS;
         psd.rtMargin = RECT { left: margins[0], top: margins[1], right: margins[2], bottom: margins[3] };
         if PageSetupDlgW(&mut psd) == 0 {
+            discard_dialog_handles(psd.hDevMode, psd.hDevNames);
             return None;
         }
-        DEVMODE.set(psd.hDevMode);
-        DEVNAMES.set(psd.hDevNames);
+        adopt_handles(true, psd.hDevMode, psd.hDevNames);
         let m = psd.rtMargin;
         Some([m.left, m.top, m.right, m.bottom])
     }
@@ -54,17 +131,21 @@ pub fn print(owner: HWND, job: &Job, ask: bool) -> Result<(), String> {
         pd.hDevNames = DEVNAMES.get();
         pd.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
         if !ask {
+            // Silent /P print: no dialog, default printer. MSDN requires
+            // hDevMode and hDevNames to be NULL when PD_RETURNDEFAULT is
+            // set, or PrintDlgW fails with PDERR_RETDEFFAILURE. The saved
+            // Page Setup handles therefore stay out of the dialog; handles
+            // PrintDlgW allocates for the default printer are freed by
+            // adopt_handles/discard_dialog_handles below.
             pd.Flags |= PD_RETURNDEFAULT;
             pd.hDevMode = std::ptr::null_mut();
             pd.hDevNames = std::ptr::null_mut();
         }
         if PrintDlgW(&mut pd) == 0 {
+            discard_dialog_handles(pd.hDevMode, pd.hDevNames);
             return if CommDlgExtendedError() == 0 { Ok(()) } else { Err("No printer is available.".into()) };
         }
-        if ask {
-            DEVMODE.set(pd.hDevMode);
-            DEVNAMES.set(pd.hDevNames);
-        }
+        adopt_handles(ask, pd.hDevMode, pd.hDevNames);
         let hdc = pd.hDC;
         if hdc.is_null() {
             return Err("Could not open the printer.".into());
@@ -155,7 +236,9 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
             rest = &rest[drawn..];
             n += 1;
         }
-        EndDoc(hdc);
+        if !end_job(hdc, result.is_ok()) && result.is_ok() {
+            result = Err("Printing failed.".into());
+        }
     }
     SelectObject(hdc, old);
     DeleteObject(font);
@@ -282,21 +365,25 @@ where
             pd.nToPage = max_p;
         }
         if !ask {
+            // Silent /P print: no dialog, default printer. MSDN requires
+            // hDevMode and hDevNames to be NULL when PD_RETURNDEFAULT is
+            // set, or PrintDlgW fails with PDERR_RETDEFFAILURE. The saved
+            // Page Setup handles therefore stay out of the dialog; handles
+            // PrintDlgW allocates for the default printer are freed by
+            // adopt_handles/discard_dialog_handles below.
             pd.Flags |= PD_RETURNDEFAULT;
             pd.hDevMode = std::ptr::null_mut();
             pd.hDevNames = std::ptr::null_mut();
         }
         if PrintDlgW(&mut pd) == 0 {
+            discard_dialog_handles(pd.hDevMode, pd.hDevNames);
             return if CommDlgExtendedError() == 0 {
                 Ok(())
             } else {
                 Err("No printer is available.".into())
             };
         }
-        if ask {
-            DEVMODE.set(pd.hDevMode);
-            DEVNAMES.set(pd.hDevNames);
-        }
+        adopt_handles(ask, pd.hDevMode, pd.hDevNames);
         let hdc = pd.hDC;
         if hdc.is_null() {
             return Err("Could not open the printer.".into());
@@ -336,7 +423,8 @@ where
                     break;
                 }
                 if let Err(e) = render_page(p - 1, dpi_x, dpi_y, hdc, page_rect) {
-                    let _ = EndPage(hdc);
+                    // No EndPage: end_job aborts the job, so the partial
+                    // page never reaches the printer.
                     result = Err(e);
                     break;
                 }
@@ -345,7 +433,9 @@ where
                     break;
                 }
             }
-            EndDoc(hdc);
+            if !end_job(hdc, result.is_ok()) && result.is_ok() {
+                result = Err("Printing failed.".into());
+            }
         }
         DeleteDC(hdc);
         result
@@ -355,6 +445,55 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    fn fake_handle(n: usize) -> HGLOBAL {
+        n as HGLOBAL
+    }
+
+    #[test]
+    fn replace_global_frees_only_the_replaced_handle() {
+        let freed: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+        let mut free = |h: HGLOBAL| freed.borrow_mut().push(h as usize);
+        let slot = Cell::new(std::ptr::null_mut());
+        // null to h1: nothing to free.
+        replace_global_with(&slot, fake_handle(1), &mut free);
+        assert_eq!(slot.get(), fake_handle(1));
+        assert!(freed.borrow().is_empty());
+        // h1 to h1 (dialog returned the handle passed in): no double free.
+        replace_global_with(&slot, fake_handle(1), &mut free);
+        assert_eq!(slot.get(), fake_handle(1));
+        assert!(freed.borrow().is_empty());
+        // h1 to h2: the old handle is freed.
+        replace_global_with(&slot, fake_handle(2), &mut free);
+        assert_eq!(slot.get(), fake_handle(2));
+        assert_eq!(&*freed.borrow(), &[1]);
+        // h2 to null: the old handle is freed.
+        replace_global_with(&slot, std::ptr::null_mut(), &mut free);
+        assert!(slot.get().is_null());
+        assert_eq!(&*freed.borrow(), &[1, 2]);
+    }
+
+    #[test]
+    fn discard_returned_global_keeps_the_saved_handle() {
+        let freed: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+        let mut free = |h: HGLOBAL| freed.borrow_mut().push(h as usize);
+        // Same handle back: kept, not freed.
+        discard_returned_global_with(fake_handle(1), fake_handle(1), &mut free);
+        assert!(freed.borrow().is_empty());
+        // A newly allocated handle on the /P path: freed, saved one kept.
+        discard_returned_global_with(fake_handle(1), fake_handle(2), &mut free);
+        assert_eq!(&*freed.borrow(), &[2]);
+        // No handle returned: nothing freed.
+        discard_returned_global_with(fake_handle(1), std::ptr::null_mut(), &mut free);
+        assert_eq!(&*freed.borrow(), &[2]);
+    }
+
+    #[test]
+    fn job_end_aborts_unfinished_jobs() {
+        assert_eq!(job_end_decision(true), JobEnd::Commit);
+        assert_eq!(job_end_decision(false), JobEnd::Abort);
+    }
 
     #[test]
     fn fit_rect_preserves_aspect_and_centers() {
