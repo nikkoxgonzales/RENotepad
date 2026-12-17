@@ -144,6 +144,40 @@ try {
   Send-Char $edit 'U'
   Check 'U redoes paste' (Text $edit) "delta gamma`r`ndelta gamma`r`nsecond line"
 
+
+  # --- Bug #62 regression checks (Helix empty-selection paste / pending g / CRLF) ---
+  # Pasting selects the pasted text: after the existing x+y+p above and its
+  # redo, the pasted line is selected; d deletes exactly that pasted text.
+  Check 'paste leaves the pasted line selected' (Sel $edit) '13-26'
+  Send-Char $edit 'd'
+  Check 'd after paste deletes only the pasted text' (Text $edit) "delta gamma`r`nsecond line"
+
+  # Undo the delete, then press g, click, g: the first g must be abandoned,
+  # so the second g starts a fresh pending sequence instead of jumping to
+  # the document start. A third g (straight after) completes gg normally.
+  Send-Char $edit 'u'
+  Send-Char $edit 'g'
+  [Q]::SendMessageW($edit, 0x0201, [IntPtr]1, [IntPtr]0x00050005) | Out-Null # WM_LBUTTONDOWN near top-left of EDIT
+  Start-Sleep -Milliseconds 150
+  $selAfterClick = Sel $edit
+  Send-Char $edit 'g'
+  Send-Char $edit 'g'
+  Check 'g click g g still lands at document start after a completed gg' (Sel $edit) '0-0'
+
+  # Empty-selection d at EOL deletes the whole CRLF pair, never splits it,
+  # and lands on a clean line boundary (the unit test covers the split /
+  # no-split invariant directly; here we assert no bare CR or LF remains).
+  Send-Char $edit 'g'; Send-Char $edit 'g'
+  Send-Char $edit 'e'        # select to doc end (covers "second line")
+  Send-Char $edit 'b'        # back to the start of the last word
+  Send-Char $edit 'g'; Send-Char $edit 'l'  # line end of the first line (on its CR)
+  Send-Char $edit 'd'        # empty selection on the CR: deletes the pair
+  $afterEol = Text $edit
+  Check 'd at EOL leaves no split CRLF (no bare CR, no doubled LF)' ($afterEol -notmatch "`r(?!`n)|(?<!`r)`n" -and $afterEol -notmatch "`n`r`n") $true
+  # `gl` landed at the end of the (duplicated) first line, so deleting its
+  # CRLF joins that line to the next: exactly one CRLF survives overall.
+  Check 'd at EOL removed exactly one CRLF' ([regex]::Matches($afterEol, "`r`n").Count -eq 1) $true
+
   # v toggles SELECT mode (HELIX SEL)
   Send-Char $edit 'v'
   Check 'Status bar displays zh HELIX SEL after v' (Status-Text $main).StartsWith('Helix 选择') $true

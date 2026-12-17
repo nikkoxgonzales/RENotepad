@@ -2912,8 +2912,17 @@ impl App {
             },
             vim::VimAction::Replace { start, end, text, caret } => {
                 self.put_text(Some((start, end)), &text, Route::Record);
+                // A Helix paste leaves a selection (the pasted text), but
+                // Replace carries only a caret: re-apply the tracked Helix
+                // selection so the paste stays selected in the control.
+                let sel_after = if self.settings.modal_mode == settings::ModalMode::Helix {
+                    self.vim.helix_selection()
+                } else {
+                    None
+                };
+                let (sel_s, sel_e) = sel_after.unwrap_or((caret, caret));
                 unsafe {
-                    SendMessageW(e, EM_SETSEL, caret, caret as isize);
+                    SendMessageW(e, EM_SETSEL, sel_s, sel_e as isize);
                     SendMessageW(e, EM_SCROLLCARET, 0, 0);
                 }
             }
@@ -5163,6 +5172,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if tab_idx != a.cur {
                             if let Some(pane_idx) = a.view_split.panes().iter().position(|&t| t == tab_idx) {
                                 a.cur = tab_idx;
+                                // Same reset switch_to does on a tab switch:
+                                // a pending g/d/y (and Helix anchor/head) from
+                                // the other pane must not survive the focus move.
+                                if a.settings.modal_mode.is_enabled() {
+                                    a.vim.reset_to_normal();
+                                }
                                 a.view_split.set_active_pane(pane_idx);
                                 a.layout();
                                 a.fit_scrollbars();
@@ -5769,6 +5784,19 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 a.show_split_pane_context_menu(hwnd, pane, lparam);
                 return 0;
             }
+        }
+        // A mouse click or focus loss abandons any pending multi-key modal
+        // sequence (g, dd, yy): g <click> g must not jump to the doc start.
+        // WM_LBUTTONDOWN reaches the EDIT subclass (the main window handler
+        // only sees clicks on the chrome); WM_KILLFOCUS covers focus moving
+        // to another control or pane. Done before DefSubclassProc moves the
+        // caret, and only in a non-Insert mode, where pending can be set.
+        if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit))
+            && a.settings.modal_mode.is_enabled()
+            && a.vim.mode() != vim::Mode::Insert
+            && matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_KILLFOCUS)
+        {
+            a.vim.clear_pending();
         }
         if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && a.preview().is_null() {
             if msg == WM_KEYDOWN {
