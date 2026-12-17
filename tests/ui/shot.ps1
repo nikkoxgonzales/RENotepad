@@ -44,9 +44,15 @@ if ($File) {
 if ($Preview) { Cmd $main 54 } # View > Markdown preview
 if ($Split) { Cmd $main 83; Start-Sleep -Milliseconds 300 } # View > Split view > Columns
 if ($Pane) {
-  Cmd $main 56; Start-Sleep -Milliseconds 800 # View > Folder pane: the root is the file's folder
   Add-Type -Name TV -Namespace Shot -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);'
   $tree = [Shot.TV]::FindWindowExW($main, [IntPtr]::Zero, 'SysTreeView32', $null)
+  # The pane is on by default since 0.14.0 and already roots at -File's folder:
+  # View > Folder pane would hide it. Send it only when the tree is not shown.
+  $treeShown = $tree -ne [IntPtr]::Zero -and ([Q]::GetWindowLongPtrW($tree, -16).ToInt64() -band 0x10000000) -ne 0
+  if (-not $treeShown) {
+    Cmd $main 56; Start-Sleep -Milliseconds 800 # View > Folder pane: the root is the file's folder
+    $tree = [Shot.TV]::FindWindowExW($main, [IntPtr]::Zero, 'SysTreeView32', $null)
+  }
   # Expand each folder under the root: select it (TVM_SELECTITEM), then a posted Right arrow lists it.
   $root = [Q]::SendMessageW($tree, 0x110A, [IntPtr]0, [IntPtr]::Zero)  # TVM_GETNEXTITEM, TVGN_ROOT
   $c = [Q]::SendMessageW($tree, 0x110A, [IntPtr]4, $root)              # TVGN_CHILD
