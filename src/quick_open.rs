@@ -11,6 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::Ime::{ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
 };
@@ -180,6 +181,7 @@ struct State {
     edit_frame: RECT,
     list_frame: RECT,
     orig_edit_proc: WNDPROC,
+    composing: bool,
 }
 
 static mut STATE: *mut State = std::ptr::null_mut();
@@ -241,6 +243,7 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
             edit_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             list_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             orig_edit_proc: None,
+            composing: false,
         });
         STATE = &mut *st;
 
@@ -356,30 +359,51 @@ unsafe fn accept(st: &mut State) {
     st.done = true;
 }
 
+/// Whether Quick Open grabs vk instead of leaving it to the EDIT
+/// control. While an IME composition is active, Return/Up/Down (and
+/// Escape, which cancels the composition) belong to the IME: Enter
+/// commits a candidate, the arrows move in the candidate window.
+fn intercepts_key(vk: u16, composing: bool) -> bool {
+    if composing { return false; }
+    matches!(vk, x if x == VK_ESCAPE || x == VK_RETURN || x == VK_DOWN || x == VK_UP)
+}
+
+/// True while the IME reports an in-progress composition string for
+/// hwnd. Fallback when the proc misses an IME_START/END message.
+unsafe fn ime_composing(hwnd: HWND) -> bool {
+    let himc = ImmGetContext(hwnd);
+    if himc.is_null() { return false; }
+    let len = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+    ImmReleaseContext(hwnd, himc);
+    len > 0
+}
+
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if STATE.is_null() {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     let st = &mut *STATE;
-    if msg == WM_KEYDOWN {
-        let vk = wp as u16;
-        if vk == VK_ESCAPE {
-            st.done = true;
-            return 0;
-        }
-        if vk == VK_RETURN {
-            accept(st);
-            return 0;
-        }
-        if vk == VK_DOWN || vk == VK_UP {
-            let cur = SendMessageW(st.list, 0x0188u32, 0, 0);
-            let count = st.shown.len() as isize;
-            if count > 0 {
-                let next = if vk == VK_DOWN { (cur + 1).min(count - 1) } else { (cur - 1).max(0) };
-                SendMessageW(st.list, 0x0186u32, next as WPARAM, 0);
+    match msg {
+        WM_IME_STARTCOMPOSITION => { st.composing = true; }
+        WM_IME_ENDCOMPOSITION => { st.composing = false; }
+        WM_KILLFOCUS => { st.composing = false; }
+        WM_KEYDOWN => {
+            let vk = wp as u16;
+            let composing = st.composing || ime_composing(hwnd);
+            st.composing = composing;
+            if intercepts_key(vk, composing) {
+                if vk == VK_ESCAPE { st.done = true; return 0; }
+                if vk == VK_RETURN { accept(st); return 0; }
+                let cur = SendMessageW(st.list, 0x0188u32, 0, 0);
+                let count = st.shown.len() as isize;
+                if count > 0 {
+                    let next = if vk == VK_DOWN { (cur + 1).min(count - 1) } else { (cur - 1).max(0) };
+                    SendMessageW(st.list, 0x0186u32, next as WPARAM, 0);
+                }
+                return 0;
             }
-            return 0;
         }
+        _ => {}
     }
     CallWindowProcW(st.orig_edit_proc, hwnd, msg, wp, lp)
 }
@@ -485,6 +509,18 @@ mod tests {
         assert_eq!(res2, vec!["tests/ui/smoke.ps1"]);
 
         assert!(filter_files(&files, "zzzz", 10).is_empty());
+    }
+
+    #[test]
+    fn intercepts_key_defers_to_ime_while_composing() {
+        for vk in [VK_RETURN, VK_DOWN, VK_UP, VK_ESCAPE] {
+            assert!(intercepts_key(vk, false));
+            assert!(!intercepts_key(vk, true));
+        }
+        for vk in [0x41u16, 0x20, 0x08] {
+            assert!(!intercepts_key(vk, false));
+            assert!(!intercepts_key(vk, true));
+        }
     }
 
     #[test]
