@@ -2851,6 +2851,12 @@ impl App {
                     let d = self.doc_mut();
                     d.session_id = t.id;
                     d.path = t.path.clone();
+                    // Stamp the file as it is now, so an external edit after
+                    // this restore is detected (and a save never replaces one
+                    // silently). The stamp is not stored in the session, so
+                    // an edit made while RENotepad was closed stays unseen
+                    // until the next save asks about it by its own check.
+                    d.disk_stamp = t.path.as_deref().and_then(file_stamp);
                     d.encoding = t.encoding;
                     d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
                     d.shadow = utf16;
@@ -4592,6 +4598,33 @@ fn file_stamp(path: &str) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// What a save to the tab's own path must do about what is on disk now,
+/// decided from the stamp remembered at load/last save (`prev`) and the
+/// stamp read just before writing (`now`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveGuard {
+    /// Disk matches what the tab last loaded or saved: write.
+    Unchanged,
+    /// Disk changed since then: ask before overwriting.
+    Changed(
+        /// The file is gone (deleted or moved): there is nothing to reload.
+        bool,
+    ),
+}
+
+fn save_guard(prev: Option<(std::time::SystemTime, u64)>, now: Option<(std::time::SystemTime, u64)>) -> SaveGuard {
+    match prev {
+        // Never recognised this file on disk (Save As target, or no stamp):
+        // the caller picks the path, so there is nothing to protect.
+        None => SaveGuard::Unchanged,
+        Some(prev) => match now {
+            Some(now) if now == prev => SaveGuard::Unchanged,
+            Some(_) => SaveGuard::Changed(false),
+            None => SaveGuard::Changed(true),
+        },
+    }
+}
+
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     write_file_with(path, bytes, |t| std::fs::File::create(t), |mut f, bytes| {
@@ -5977,7 +6010,7 @@ unsafe extern "system" fn font_hook(dlg: HWND, msg: u32, wparam: WPARAM, _: LPAR
 
 #[cfg(test)]
 mod tests {
-    use super::{bookmark_key_command, nav_key_target, MenuNav, MENU_COUNT, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_TOGGLE};
+    use super::{bookmark_key_command, nav_key_target, save_guard, SaveGuard, MenuNav, MENU_COUNT, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_TOGGLE};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F3, VK_LEFT, VK_RIGHT};
 
     #[test]
@@ -6118,6 +6151,22 @@ mod tests {
         assert_eq!(unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) }, 0);
         assert!(!hist.modified());
         unsafe { DestroyWindow(e) };
+    }
+
+    #[test]
+    fn save_guard_asks_only_when_the_disk_moved() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let before = Some((t0, 10u64));
+        assert_eq!(save_guard(before, before), SaveGuard::Unchanged);
+        // Another program rewrote the file: a later time, or a new length.
+        assert_eq!(save_guard(before, Some((t0 + Duration::from_secs(1), 10))), SaveGuard::Changed(false));
+        assert_eq!(save_guard(before, Some((t0, 11))), SaveGuard::Changed(false));
+        // Deleted or moved away: prompt, but there is nothing to reload.
+        assert_eq!(save_guard(before, None), SaveGuard::Changed(true));
+        // No stamp remembered: a chosen Save As path is never second-guessed.
+        assert_eq!(save_guard(None, before), SaveGuard::Unchanged);
+        assert_eq!(save_guard(None, None), SaveGuard::Unchanged);
     }
 
     #[test]
