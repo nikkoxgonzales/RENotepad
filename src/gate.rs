@@ -42,6 +42,14 @@ pub fn threshold() -> u64 {
         .unwrap_or(DEFAULT_THRESHOLD)
 }
 
+fn body_text(kind: GateKind) -> &'static str {
+    match kind {
+        GateKind::Large => "This file is very large and may take a moment to load. Syntax highlighting and JSON auto-formatting will be turned off to keep editing responsive.",
+        GateKind::Binary { also_large: false } => "This file is binary or uses an unsupported text encoding, so it will not display cleanly as text. Opening it as text is read-only to prevent corrupting the file.",
+        GateKind::Binary { also_large: true } => "This file is binary and very large. You can inspect it safely in hex, or open it as read-only text with syntax highlighting turned off.",
+    }
+}
+
 pub fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -268,6 +276,85 @@ pub fn create(parent: HWND, path: &str, size: u64, kind: GateKind) -> HWND {
     }
 }
 
+/// Pure gate geometry, so narrow-pane layout is unit-testable without a window.
+struct GateLayout {
+    card: RECT,
+    body_rect: RECT,
+    open_rect: RECT,
+    hex_rect: RECT,
+    close_rect: RECT,
+}
+
+fn gate_layout(w: i32, h: i32, dpi: i32, kind: GateKind) -> GateLayout {
+    let is_binary = matches!(kind, GateKind::Binary { .. });
+    let s = |v: i32| muldiv(v, dpi, 96);
+    let base_w = if is_binary { 480 } else { 440 };
+    let pad = s(24);
+    let gap = s(10);
+    let btn_h = s(34);
+    let open_w = s(if is_binary { 116 } else { 108 });
+    let hex_w = if is_binary { s(96) } else { 0 };
+    let close_w = s(100);
+    // The minimum width must never defeat the window clamp: cap by the
+    // pane last, so card_w <= w and cx >= 0 at every width and DPI.
+    let avail_w = (w - s(32)).max(0);
+    let card_w = s(base_w).min(avail_w).max(s(280)).min(w.max(0));
+    let pad = pad.min((card_w / 2).max(0));
+    let n_buttons = if is_binary { 3 } else { 2 };
+    let one_row_w = open_w + close_w + gap * (n_buttons - 1) + hex_w;
+    let inner_w = (card_w - pad * 2).max(0);
+    let stacked = inner_w < one_row_w;
+    let buttons_h = if stacked { btn_h * n_buttons + gap * (n_buttons - 1) } else { btn_h };
+    // At narrow widths the body wraps to more lines than the fixed card
+    // holds. Grow only the stacked card so every line fits above the
+    // buttons; wide geometry stays byte-identical to the original.
+    let est_lines = if stacked {
+        let chars_per_line = (inner_w / s(6)).max(1);
+        let len = body_text(kind).chars().count() as i32;
+        (len + chars_per_line - 1) / chars_per_line
+    } else { 0 };
+    let body_need_h = if stacked { (est_lines * s(17)).min(s(160)) + s(8) } else { 0 };
+    let fixed_body_h = s(76);
+    let stacked_extra = if stacked { buttons_h - btn_h } else { 0 };
+    let body_extra = (body_need_h - fixed_body_h).max(0);
+    let card_h = s(if is_binary { 206 } else { 196 }) + stacked_extra + body_extra;
+    let cx = ((w - card_w) / 2).max(0);
+    let cy = ((h - card_h) / 2).max(s(16));
+    let card = RECT { left: cx, top: cy, right: cx + card_w, bottom: cy + card_h };
+    let zero = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let by = card.bottom - s(22) - buttons_h;
+    // Body text ends above the button block in both layouts.
+    let body_rect = RECT {
+        left: card.left + pad,
+        top: card.top + s(58),
+        right: card.right - pad,
+        bottom: by - s(8),
+    };
+    let (open_rect, hex_rect, close_rect) = if stacked {
+        let bw = inner_w;
+        let open = RECT { left: card.left + pad, top: by, right: card.left + pad + bw, bottom: by + btn_h };
+        let hex = if is_binary {
+            let top = by + btn_h + gap;
+            RECT { left: card.left + pad, top, right: card.left + pad + bw, bottom: top + btn_h }
+        } else { zero };
+        let close_top = if is_binary { by + (btn_h + gap) * 2 } else { by + btn_h + gap };
+        let close = RECT { left: card.left + pad, top: close_top, right: card.left + pad + bw, bottom: close_top + btn_h };
+        (open, hex, close)
+    } else {
+        let open = RECT { left: card.left + pad, top: by, right: card.left + pad + open_w, bottom: by + btn_h };
+        let (hex, close) = if is_binary {
+            let hex = RECT { left: open.right + gap, top: by, right: open.right + gap + hex_w, bottom: by + btn_h };
+            let close = RECT { left: hex.right + gap, top: by, right: hex.right + gap + close_w, bottom: by + btn_h };
+            (hex, close)
+        } else {
+            let close = RECT { left: open.right + gap, top: by, right: open.right + gap + close_w, bottom: by + btn_h };
+            (zero, close)
+        };
+        (open, hex, close)
+    };
+    GateLayout { card, body_rect, open_rect, hex_rect, close_rect }
+}
+
 fn contains(r: &RECT, x: i32, y: i32) -> bool {
     r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -341,12 +428,12 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     theme::fill(mem, &rc, bg);
 
     let is_binary = matches!(st.kind, GateKind::Binary { .. });
-    let base_w = if is_binary { 480 } else { 440 };
-    let card_w = s(base_w).min(w - s(32)).max(s(280));
-    let card_h = s(if is_binary { 206 } else { 196 });
-    let cx = (w - card_w) / 2;
-    let cy = ((h - card_h) / 2).max(s(16));
-    let card = RECT { left: cx, top: cy, right: cx + card_w, bottom: cy + card_h };
+    let layout = gate_layout(w, h, dpi as i32, st.kind);
+    let card = layout.card;
+    let mut r_body = layout.body_rect;
+    st.open_rect = layout.open_rect;
+    st.hex_rect = layout.hex_rect;
+    st.close_rect = layout.close_rect;
 
     theme::round_rect(mem, card, s(8), false, border, bg);
     let inner = RECT { left: card.left + 1, top: card.top + 1, right: card.right - 1, bottom: card.bottom - 1 };
@@ -373,41 +460,11 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
 
     SelectObject(mem, body_font);
     SetTextColor(mem, p.text_secondary);
-    let mut r_body = RECT {
-        left: card.left + s(24),
-        top: card.top + s(58),
-        right: card.right - s(24),
-        bottom: card.top + s(134),
-    };
-    let body = match st.kind {
-        GateKind::Large => {
-            "This file is very large and may take a moment to load. Syntax highlighting and JSON auto-formatting will be turned off to keep editing responsive."
-        }
-        GateKind::Binary { also_large: false } => {
-            "This file is binary or uses an unsupported text encoding, so it will not display cleanly as text. Opening it as text is read-only to prevent corrupting the file."
-        }
-        GateKind::Binary { also_large: true } => {
-            "This file is binary and very large. You can inspect it safely in hex, or open it as read-only text with syntax highlighting turned off."
-        }
-    };
+    let body = body_text(st.kind);
     let bw = wide(body);
     DrawTextW(mem, bw.as_ptr(), -1, &mut r_body, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-    let btn_h = s(34);
-    let gap = s(10);
-    let by = card.bottom - s(22) - btn_h;
     let open_label = if is_binary { "Open as text" } else { "Open file" };
-    let open_w = s(if is_binary { 116 } else { 108 });
-    let close_w = s(100);
-    st.open_rect = RECT { left: card.left + s(24), top: by, right: card.left + s(24) + open_w, bottom: by + btn_h };
-    if is_binary {
-        let hex_w = s(96);
-        st.hex_rect = RECT { left: st.open_rect.right + gap, top: by, right: st.open_rect.right + gap + hex_w, bottom: by + btn_h };
-        st.close_rect = RECT { left: st.hex_rect.right + gap, top: by, right: st.hex_rect.right + gap + close_w, bottom: by + btn_h };
-    } else {
-        st.hex_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        st.close_rect = RECT { left: st.open_rect.right + gap, top: by, right: st.open_rect.right + gap + close_w, bottom: by + btn_h };
-    }
 
     let open_bg = match (st.hover == Btn::Open, st.pressed == Btn::Open, dark) {
         (_, true, true) => theme::rgb(78, 178, 224),
@@ -546,6 +603,45 @@ mod tests {
         assert_eq!(format_size(2048), "2.0 KB");
         assert_eq!(format_size(15 * 1024 * 1024), "15.0 MB");
         assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+
+    #[test]
+    fn narrow_pane_gate_layout_stays_inside_client_rect() {
+        // Scaled pane widths at each DPI: 160/220/280 logic points.
+        for dpi in [96, 144, 192] {
+            for pts_w in [160, 220, 280, 320, 500, 900] {
+                let w = muldiv(pts_w, dpi, 96);
+                let h = muldiv(600, dpi, 96);
+                for (is_binary, kind) in [(true, GateKind::Binary { also_large: false }), (true, GateKind::Binary { also_large: true }), (false, GateKind::Large)] {
+                    let l = gate_layout(w, h, dpi, kind);
+                    assert!(l.card.left >= 0, "card left {} dpi={dpi} w={w} binary={is_binary}", l.card.left);
+                    assert!(l.card.right <= w, "card right {} > w={w} dpi={dpi} binary={is_binary}", l.card.right);
+                    assert!(l.card.right - l.card.left <= w);
+                    assert!(l.card.top >= 0 && l.card.bottom <= h, "card ({},{})-({},{}) outside h={h} dpi={dpi}", l.card.left, l.card.top, l.card.right, l.card.bottom);
+                    assert!(l.body_rect.bottom <= l.open_rect.top, "body bottom {} overlaps buttons top {} dpi={dpi} binary={is_binary}", l.body_rect.bottom, l.open_rect.top);
+                    for (name, r) in [("open", &l.open_rect), ("hex", &l.hex_rect), ("close", &l.close_rect)] {
+                        if r.right <= r.left { continue; }
+                        assert!(r.left >= 0 && r.right <= w, "{name} ({},{})-({},{}) outside 0..{w} dpi={dpi} binary={is_binary}", r.left, r.top, r.right, r.bottom);
+                        assert!(r.left >= l.card.left && r.right <= l.card.right, "{name} ({},{})-({},{}) outside card ({},{})-({},{})", r.left, r.top, r.right, r.bottom, l.card.left, l.card.top, l.card.right, l.card.bottom);
+                        assert!(r.top >= l.card.top && r.bottom <= l.card.bottom, "{name} ({},{})-({},{}) outside card vertically ({},{})-({},{})", r.left, r.top, r.right, r.bottom, l.card.left, l.card.top, l.card.right, l.card.bottom);
+                    }
+                }
+            }
+        }
+        // Wide panes keep the original one-row geometry at 96 DPI.
+        let bin = gate_layout(900, 600, 96, GateKind::Binary { also_large: false });
+        assert_eq!((bin.card.right - bin.card.left, bin.card.bottom - bin.card.top), (480, 206));
+        assert_eq!(bin.open_rect.top, bin.hex_rect.top);
+        assert_eq!(bin.hex_rect.top, bin.close_rect.top);
+        let large = gate_layout(900, 600, 96, GateKind::Large);
+        assert_eq!((large.card.right - large.card.left, large.card.bottom - large.card.top), (440, 196));
+        assert_eq!(large.open_rect.top, large.close_rect.top);
+        assert_eq!((large.hex_rect.left, large.hex_rect.right), (0, 0));
+        // Narrow binary panes stack instead of overflowing.
+        let narrow = gate_layout(260, 600, 96, GateKind::Binary { also_large: false });
+        assert!(narrow.body_rect.bottom - narrow.body_rect.top >= 90, "narrow body rect must fit wrapped lines: ({},{})-({},{})", narrow.body_rect.left, narrow.body_rect.top, narrow.body_rect.right, narrow.body_rect.bottom);
+        assert!(narrow.open_rect.bottom <= narrow.hex_rect.top);
+        assert!(narrow.hex_rect.bottom <= narrow.close_rect.top);
     }
 
     #[test]

@@ -248,6 +248,7 @@ struct State {
     slider_hover: Cell<bool>,
     slider_dragging: Cell<bool>,
     slider_thumb_r: i32,
+    slider_hit_pad: i32,
     slider_track_h: i32,
     /// Type-erased callback pointer valid for the duration of `show()`.
     slider_cb: Option<SliderCallback>,
@@ -429,6 +430,7 @@ impl State {
             slider_hover: Cell::new(false),
             slider_dragging: Cell::new(false),
             slider_thumb_r,
+            slider_hit_pad: slider_thumb_r + s(4),
             slider_track_h,
             slider_cb,
             buttons,
@@ -467,7 +469,7 @@ impl State {
 
     fn slider_hit(&self, x: i32, y: i32) -> bool {
         self.slider_track_rc.is_some_and(|trc| {
-            let pad = self.slider_thumb_r + 4;
+            let pad = self.slider_hit_pad;
             let cy = (trc.top + trc.bottom) / 2;
             x >= trc.left - pad && x <= trc.right + pad && (y - cy).abs() <= pad
         })

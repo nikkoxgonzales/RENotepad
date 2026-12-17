@@ -177,6 +177,7 @@ struct State {
     ctrl_color: COLORREF,
     fg_color: COLORREF,
     pad_x: i32,
+    bar_inset: i32,
     accent_w: i32,
     edit_frame: RECT,
     list_frame: RECT,
@@ -239,6 +240,7 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
             ctrl_color: pal.surface,
             fg_color: pal.text,
             pad_x: s(10),
+            bar_inset: s(3).max(1),
             accent_w: s(3).max(2),
             edit_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             list_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
@@ -437,9 +439,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if selected {
                 let bar = RECT {
                     left: dis.rcItem.left,
-                    top: dis.rcItem.top + 3,
+                    top: dis.rcItem.top + st.bar_inset,
                     right: dis.rcItem.left + st.accent_w,
-                    bottom: dis.rcItem.bottom - 3,
+                    bottom: dis.rcItem.bottom - st.bar_inset,
                 };
                 FillRect(dis.hDC, &bar, st.accent_brush);
             }
