@@ -489,6 +489,10 @@ impl GlassSurface {
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
+                // Free the DIB too: on this path it may exist with bits null.
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
                 DeleteDC(mem);
                 return None;
             }

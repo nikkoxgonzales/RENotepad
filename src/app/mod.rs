@@ -425,6 +425,8 @@ pub struct App {
     syn_key: (usize, i32, i32),
     /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
     paint_buf: paint::PaintBuf,
+    /// The cached 1x1 alpha-blend surface of the word highlights.
+    word_hl_surf: paint::WordHlSurface,
     /// The editor in which an IME composition runs: it paints plain meanwhile.
     /// An editor, not a flag: a tab switch during a composition must not
     /// leave the other tabs plain.
@@ -543,6 +545,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
             paint_buf: paint::PaintBuf::empty(),
+            word_hl_surf: paint::WordHlSurface::empty(),
             composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
@@ -2536,13 +2539,10 @@ impl App {
         }) else {
             return;
         };
-        let (start_line, at_start) = bookmarks::line_and_col_at(&d.shadow, c.pos);
-        let removed_lines = bookmarks::count_newlines(&c.removed);
-        let inserted_lines = bookmarks::count_newlines(&c.inserted);
+        // Adjust against the old text, then apply. With no bookmarks the
+        // adjustment returns at once and no newline scan runs.
+        d.bookmarks.adjust_for_edit_at(&d.shadow, c.pos, &c.removed, &c.inserted);
         undo::apply(&mut d.shadow, &c);
-        if removed_lines != 0 || inserted_lines != 0 {
-            d.bookmarks.adjust_for_edit(start_line, at_start, removed_lines, inserted_lines);
-        }
         match route {
             Route::Record => d.hist.record(c),
             Route::Undone => d.hist.undone(c),
@@ -5304,6 +5304,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 KillTimer(hwnd, id);
             }
             a.paint_buf.release();
+            a.word_hl_surf.release();
             if !a.syn_font.is_null() {
                 DeleteObject(a.syn_font);
                 a.syn_font = std::ptr::null_mut();

@@ -70,6 +70,119 @@ impl Drop for PaintBuf {
     }
 }
 
+/// Cached 1x1 premultiplied-alpha DIB + DC + border brush for smart word
+/// highlights. Building these per paint cost three GDI allocations on every
+/// frame; the surface is rebuilt only when the highlight color changes.
+/// On OOM partial failure every handle made so far is freed.
+pub(super) struct WordHlSurface {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_bmp: HGDIOBJ,
+    bits: *mut u32,
+    pixel: u32,
+    has_pixel: bool,
+    border: HBRUSH,
+    border_col: u32,
+}
+
+impl WordHlSurface {
+    pub(super) const fn empty() -> Self {
+        Self {
+            mem_dc: std::ptr::null_mut(),
+            dib: std::ptr::null_mut(),
+            old_bmp: std::ptr::null_mut(),
+            bits: std::ptr::null_mut(),
+            pixel: 0,
+            has_pixel: false,
+            border: std::ptr::null_mut(),
+            border_col: 0,
+        }
+    }
+
+    /// Make the 1x1 source pixel `pixel` and the border brush `border_col`
+    /// ready. True when the memory DC can be painted from.
+    pub(super) unsafe fn ensure(&mut self, dc: HDC, pixel: u32, border_col: u32) -> bool {
+        if self.mem_dc.is_null() {
+            let mem_dc = CreateCompatibleDC(dc);
+            if mem_dc.is_null() {
+                return false;
+            }
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 1,
+                    biHeight: 1,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..std::mem::zeroed()
+                },
+                ..std::mem::zeroed()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if dib.is_null() || bits.is_null() {
+                // Free the DIB too: on this path it may exist with bits null.
+                if !dib.is_null() {
+                    DeleteObject(dib);
+                }
+                DeleteDC(mem_dc);
+                return false;
+            }
+            self.old_bmp = SelectObject(mem_dc, dib);
+            self.mem_dc = mem_dc;
+            self.dib = dib;
+            self.bits = bits as *mut u32;
+        }
+        if !self.has_pixel || self.pixel != pixel {
+            *self.bits = pixel;
+            self.pixel = pixel;
+            self.has_pixel = true;
+        }
+        if self.border.is_null() || self.border_col != border_col {
+            if !self.border.is_null() {
+                DeleteObject(self.border);
+                self.border = std::ptr::null_mut();
+            }
+            self.border = CreateSolidBrush(border_col);
+            self.border_col = border_col;
+        }
+        true
+    }
+
+    pub(super) unsafe fn release(&mut self) {
+        if !self.border.is_null() {
+            DeleteObject(self.border);
+            self.border = std::ptr::null_mut();
+        }
+        self.border_col = 0;
+        self.has_pixel = false;
+        self.pixel = 0;
+        if !self.mem_dc.is_null() {
+            if !self.old_bmp.is_null() {
+                SelectObject(self.mem_dc, self.old_bmp);
+                self.old_bmp = std::ptr::null_mut();
+            }
+            if !self.dib.is_null() {
+                DeleteObject(self.dib);
+                self.dib = std::ptr::null_mut();
+            }
+            DeleteDC(self.mem_dc);
+            self.mem_dc = std::ptr::null_mut();
+        } else if !self.dib.is_null() {
+            DeleteObject(self.dib);
+            self.dib = std::ptr::null_mut();
+        }
+        self.bits = std::ptr::null_mut();
+    }
+}
+
+impl Drop for WordHlSurface {
+    fn drop(&mut self) {
+        unsafe { self.release() };
+    }
+}
+
 impl App {
     // ------------------------------------------------------------ brackets
 
@@ -334,43 +447,22 @@ impl App {
         let pg = ((g_ch as u16 * alpha as u16) / 255) as u32;
         let pb = ((b_ch as u16 * alpha as u16) / 255) as u32;
         let pixel: u32 = ((alpha as u32) << 24) | (pr << 16) | (pg << 8) | pb;
-        let bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: 1,
-                biHeight: 1,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..std::mem::zeroed()
-            },
-            ..std::mem::zeroed()
-        };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let mem_dc = CreateCompatibleDC(dc);
-        let dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         let border_col = if dark { 0x00C89B48 } else { 0x00C06700 };
-        let border_brush = CreateSolidBrush(border_col);
-        if !dib.is_null() && !bits.is_null() {
-            *(bits as *mut u32) = pixel;
-            let old_bmp = SelectObject(mem_dc, dib as _);
-            let bf = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            for r in &self.word_hl_rects {
-                if r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom {
-                    GdiAlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem_dc, 0, 0, 1, 1, bf);
-                    FrameRect(dc, r, border_brush);
-                }
-            }
-            SelectObject(mem_dc, old_bmp);
-            DeleteObject(dib as _);
+        if !self.word_hl_surf.ensure(dc, pixel, border_col) {
+            return;
         }
-        DeleteObject(border_brush as _);
-        DeleteDC(mem_dc);
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        for r in &self.word_hl_rects {
+            if r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom {
+                GdiAlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, self.word_hl_surf.mem_dc, 0, 0, 1, 1, bf);
+                FrameRect(dc, r, self.word_hl_surf.border);
+            }
+        }
     }
 
     // ------------------------------------------------------------ syntax colors
@@ -715,6 +807,35 @@ mod tests {
 
             buf.release();
             assert!(buf.dc.is_null() && buf.bmp.is_null() && buf.old_bmp.is_null());
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
+
+    #[test]
+    fn word_hl_surface_reuses_handles_and_updates_only_on_color_change() {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            assert!(!screen.is_null());
+            let mut surf = WordHlSurface::empty();
+            assert!(surf.ensure(screen, 0x3A_6069FF, 0x00C89B48));
+            let (dc1, dib1, brush1) = (surf.mem_dc, surf.dib, surf.border);
+            assert!(!dc1.is_null() && !dib1.is_null() && !brush1.is_null());
+            assert_eq!(GetCurrentObject(dc1, OBJ_BITMAP as u32), dib1);
+            assert_eq!(*surf.bits, 0x3A_6069FF);
+
+            // Same colors: no new GDI objects.
+            assert!(surf.ensure(screen, 0x3A_6069FF, 0x00C89B48));
+            assert_eq!((surf.mem_dc, surf.dib, surf.border), (dc1, dib1, brush1));
+
+            // New colors: pixel rewritten and brush rebuilt, DC and DIB kept.
+            assert!(surf.ensure(screen, 0x2E0067C0, 0x00C06700));
+            assert_eq!(surf.mem_dc, dc1);
+            assert_eq!(surf.dib, dib1);
+            assert_eq!(surf.border_col, 0x00C06700);
+            assert_eq!(*surf.bits, 0x2E0067C0);
+
+            surf.release();
+            assert!(surf.mem_dc.is_null() && surf.dib.is_null() && surf.border.is_null());
             ReleaseDC(std::ptr::null_mut(), screen);
         }
     }
