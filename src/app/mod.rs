@@ -467,6 +467,89 @@ pub struct App {
 
 static mut APP: *mut App = std::ptr::null_mut();
 
+#[cfg(test)]
+impl App {
+    fn from_raw_parts_for_test(docs: Vec<Doc>) -> Self {
+        let mut a = App {
+            hwnd: std::ptr::null_mut(),
+            docs,
+            cur: 0,
+            status: Status::empty(),
+            find_dlg: std::ptr::null_mut(),
+            find_is_replace: false,
+            search_mode: text::SearchMode::Normal,
+            dot_matches_newline: false,
+            in_selection: false,
+            find_history: Vec::new(),
+            replace_history: Vec::new(),
+            font: std::ptr::null_mut(),
+            dpi: 96,
+            settings: Settings::default(),
+            chrome: Chrome::empty(),
+            menus: [std::ptr::null_mut(); MENU_COUNT],
+            recent_menu: std::ptr::null_mut(),
+            window_active: true,
+            tracking_mouse: false,
+            bars: (true, true),
+            shown_title: String::new(),
+            hook: std::ptr::null_mut(),
+            accel: std::ptr::null_mut(),
+            global_accel: std::ptr::null_mut(),
+            bracket_rects: [None, None],
+            bracket_scroll: (0, 0),
+            word_hl_hits: Vec::new(),
+            word_hl_rects: Vec::new(),
+            word_hl_key: None,
+            word_hl_count: 0,
+            word_hl_msg_active: false,
+            gutter: Gutter::empty(),
+            explorer: Explorer::empty(),
+            split_drag: None,
+            split_hover: false,
+            view_split: split::SplitState::default(),
+            view_split_drag: None,
+            view_split_hover: None,
+            split_clone_edit: std::ptr::null_mut(),
+            split_syncing: false,
+            pane_hdr_hover: None,
+            pane_hdr_pressed: None,
+            drag_file: None,
+            drag_target_pane: None,
+            revealed: None,
+            tree_had_focus: false,
+            syn_font: std::ptr::null_mut(),
+            syn_key: (0, 0, 0),
+            paint_buf: paint::PaintBuf::empty(),
+            word_hl_surf: paint::WordHlSurface::empty(),
+            composing: std::ptr::null_mut(),
+            colored_painted: false,
+            paint_line: (16, 0),
+            prompting_reload: false,
+            span_cache: syntax::SpanCache::default(),
+            paint_vs: Vec::new(),
+            paint_xs: Vec::new(),
+            paint_dx: Vec::new(),
+            update_available: false,
+            update_dot_bmp: std::ptr::null_mut(),
+            next_session_id: 1,
+            session_dirty: false,
+            starting_up: false,
+            pending_startup_follow: false,
+            pending_startup_root: None,
+            pending_shell_recent: Vec::new(),
+            smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            vim: vim::VimState::default(),
+            pinned_paths: std::collections::HashSet::new(),
+            pending_pin_path: None,
+        };
+        if !a.settings.autosave {
+            a.settings.autosave = true;
+        }
+        let _ = &mut a;
+        a
+    }
+}
+
 /// The single UI-thread app state (one main window per process).
 pub fn app() -> &'static mut App {
     unsafe { &mut *APP }
@@ -2771,13 +2854,28 @@ impl App {
     }
 
     fn flush_session(&mut self) {
+        self.flush_session_inner(None);
+    }
+
+    fn flush_session_inner(&mut self, dir_override: Option<&std::path::Path>) {
         if !self.settings.autosave {
             return;
         }
-        let Some(dir) = session::default_session_dir() else { return };
+        let owned_dir;
+        let dir: &std::path::Path = match dir_override {
+            Some(d) => d,
+            None => match session::default_session_dir() {
+                Some(d) => {
+                    owned_dir = d;
+                    &owned_dir
+                }
+                None => return,
+            },
+        };
         let total_docs = self.docs.len();
         let mut tabs = Vec::with_capacity(total_docs);
         let mut dirty_buffers = Vec::new();
+        let mut pending: Vec<(usize, u64)> = Vec::new();
         for (idx, d) in self.docs.iter_mut().enumerate() {
             let modified = unsafe { SendMessageW(d.edit, EM_GETMODIFY, 0, 0) != 0 };
             let has_unsaved = d.kind == DocKind::Text || d.kind == DocKind::Markdown;
@@ -2791,7 +2889,7 @@ impl App {
                 let fname = session::buffer_filename(d.session_id);
                 if d.saved_session_rev != d.rev || !dir.join(&fname).exists() {
                     dirty_buffers.push((fname.clone(), String::from_utf16_lossy(&d.shadow)));
-                    d.saved_session_rev = d.rev;
+                    pending.push((idx, d.rev));
                 }
                 Some(fname)
             } else {
@@ -2812,16 +2910,31 @@ impl App {
             }
             let _ = idx;
         }
-        if tabs.is_empty() {
-            session::clear_session(&dir);
+        let result = if tabs.is_empty() {
+            session::clear_session(dir);
+            Ok(())
         } else {
             let snap = session::SessionSnapshot {
                 active_tab: self.cur.min(tabs.len().saturating_sub(1)),
                 tabs,
             };
-            let _ = session::save_snapshot_to(&dir, &snap, &dirty_buffers);
+            session::save_snapshot_to(dir, &snap, &dirty_buffers)
+        };
+        if result.is_ok() {
+            for (doc_idx, rev) in &pending {
+                if let Some(d) = self.docs.get_mut(*doc_idx) {
+                    if d.rev == *rev {
+                        d.saved_session_rev = *rev;
+                    }
+                }
+            }
+            self.session_dirty = false;
+        } else {
+            self.session_dirty = true;
+            if !self.hwnd.is_null() {
+                unsafe { SetTimer(self.hwnd, AUTOSAVE_TIMER, 2000, None) };
+            }
         }
-        self.session_dirty = false;
     }
 
     fn restore_session(&mut self) {
@@ -5458,6 +5571,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_QUERYENDSESSION => a.confirm_close_all() as isize,
         WM_ENDSESSION => {
             if wparam != 0 {
+                if a.settings.autosave {
+                    KillTimer(hwnd, AUTOSAVE_TIMER);
+                    a.flush_session();
+                }
                 a.save_placement();
                 a.settings.save();
             }
@@ -6167,6 +6284,43 @@ mod tests {
         // No stamp remembered: a chosen Save As path is never second-guessed.
         assert_eq!(save_guard(None, before), SaveGuard::Unchanged);
         assert_eq!(save_guard(None, None), SaveGuard::Unchanged);
+    fn failed_flush_keeps_dirty_state_and_successful_flush_commits_it() {
+        // Exercises the real flush_session path against a hidden EDIT control.
+        // A read-only session dir makes save_snapshot_to fail: the rev must not
+        // advance and the session must stay dirty so the timer retries. After
+        // the dir is writable again, the same flush commits both fields.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, ES_MULTILINE, WS_POPUP};
+        const EM_GETMODIFY: u32 = 0x00B8;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let class = super::wide("Edit");
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP | ES_MULTILINE as u32, 0, 0, 100, 100, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert!(!e.is_null());
+        let mut hist = super::undo::History::default();
+        hist.reset();
+        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None };
+        super::set_edit_text(e, &"unsaved draft".encode_utf16().collect::<Vec<u16>>());
+        unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) };
+        let mut app = super::App::from_raw_parts_for_test(vec![doc]);
+        app.session_dirty = true;
+        let base = std::env::temp_dir().join(format!("renotepad_flush_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let ro = base.join("ro");
+        std::fs::create_dir_all(&ro).unwrap();
+        // A file where the session dir should be makes create_dir_all fail.
+        let blocked = base.join("blocked");
+        std::fs::write(&blocked, b"x").unwrap();
+        app.flush_session_inner(Some(&blocked));
+        assert_eq!(app.docs[0].saved_session_rev, 3, "failed flush must not advance saved_session_rev");
+        assert!(app.session_dirty, "failed flush must keep session_dirty for retry");
+        app.flush_session_inner(Some(&ro));
+        assert_eq!(app.docs[0].saved_session_rev, 7, "successful flush advances saved_session_rev");
+        assert!(!app.session_dirty, "successful flush clears session_dirty");
+        let loaded = super::session::load_snapshot_from(&ro).expect("manifest saved");
+        assert_eq!(loaded.tabs.len(), 1);
+        assert_eq!(super::session::read_buffer(&ro, &super::session::buffer_filename(424242)).as_deref(), Some("unsaved draft"));
+        let _ = std::fs::remove_dir_all(&base);
+        unsafe { DestroyWindow(e) };
     }
 
     #[test]

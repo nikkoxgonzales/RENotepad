@@ -5,7 +5,9 @@
 
 use crate::encoding::Encoding;
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
 
 const HEADER: &str = "RENOTEPAD_SESSION_V1";
 const MANIFEST_FILE: &str = "session.dat";
@@ -176,13 +178,42 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
     Some(SessionSnapshot { active_tab, tabs })
 }
 
+/// Crash-safe atomic write: stage and sync the new bytes beside the target,
+/// then swap them in without ever removing the target first. ReplaceFileW
+/// (same pattern as app::write_file_with) keeps the old file's attributes
+/// and ACLs; a plain rename is used when the target does not exist yet. A
+/// failure while staging leaves the old file untouched, and a failed swap
+/// returns Err with the old file still in place, so a crash can never destroy
+/// the previous manifest or buffer in a remove-then-rename window.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, bytes, |tmp, data| {
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(data)?;
+        f.sync_all()
+    })
+}
+
+fn write_atomic_with<F>(path: &Path, bytes: &[u8], stage: F) -> std::io::Result<()>
+where
+    F: FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+{
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    if let Err(e) = stage(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, path)
+    if !path.exists() {
+        return std::fs::rename(&tmp, path);
+    }
+    let target = crate::wide(&path.to_string_lossy());
+    let staged = crate::wide(&tmp.to_string_lossy());
+    let null = std::ptr::null();
+    if unsafe { ReplaceFileW(target.as_ptr(), staged.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null, null) } != 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    let _ = std::fs::remove_file(&tmp);
+    Err(err)
 }
 
 /// Save the session manifest and only the dirty buffer snapshots into `dir`,
@@ -451,6 +482,39 @@ mod tests {
         assert!(!dir.join(buffer_filename(1)).exists());
         assert!(!dir.join("session.dat.tmp").exists());
         assert!(dir.join("keep.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_creates_new_file() {
+        let dir = temp_dir("atomic_new");
+        let target = dir.join("session.dat");
+        write_atomic(&target, b"fresh manifest").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh manifest");
+        assert!(!dir.join("session.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_replaces_existing_file() {
+        let dir = temp_dir("atomic_replace");
+        let target = dir.join("session.dat");
+        std::fs::write(&target, b"old manifest content").unwrap();
+        write_atomic(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!dir.join("session.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_preserves_old_content_on_write_failure() {
+        let dir = temp_dir("atomic_fail");
+        let target = dir.join("session.dat");
+        std::fs::write(&target, b"precious old manifest").unwrap();
+        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
+        let r = write_atomic_with(&target, b"new", |_, _| Err(full));
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious old manifest");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
