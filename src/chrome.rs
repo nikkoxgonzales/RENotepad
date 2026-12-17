@@ -184,6 +184,11 @@ pub struct Chrome {
     pub open_menu: Option<usize>,
     /// Underline menu mnemonics (menu opened from the keyboard).
     pub show_accel: bool,
+    /// Cached glass surfaces for the chrome band and pane header (Mica /
+    /// Acrylic paints). Reused across paints at the same size; rebuilt on
+    /// resize/DPI/theme change; released on drop / `release_handles`.
+    glass_chrome: theme::GlassCache,
+    glass_pane: theme::GlassCache,
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
@@ -267,6 +272,8 @@ impl Chrome {
             pressed: Hit::Nothing,
             open_menu: None,
             show_accel: false,
+            glass_chrome: theme::GlassCache::empty(),
+            glass_pane: theme::GlassCache::empty(),
             update_dot: false,
             first_tab: 0,
         }
@@ -285,6 +292,8 @@ impl Chrome {
 
     pub fn set_dpi(&mut self, dpi: u32) {
         self.dpi = dpi;
+        self.glass_chrome.release();
+        self.glass_pane.release();
         unsafe {
             for f in [self.menu_font, self.tab_font, self.glyph_10, self.glyph_12, self.glyph_16] {
                 if !f.is_null() {
@@ -349,6 +358,8 @@ impl Chrome {
                 self.icon = std::ptr::null_mut();
             }
         }
+        self.glass_chrome.release();
+        self.glass_pane.release();
     }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
@@ -478,7 +489,7 @@ impl Chrome {
 
     /// Paint the whole chrome band (strip + menu bar + seam), double-buffered.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&self, hdc: HDC, l: &Layout, width: i32, tabs: &[TabView], active: usize, window_active: bool, maximized: bool) {
+    pub fn paint(&mut self, hdc: HDC, l: &Layout, width: i32, tabs: &[TabView], active: usize, window_active: bool, maximized: bool) {
         if theme::has_backdrop() && self.paint_glass(hdc, l, width, tabs, active, window_active, maximized) {
             return;
         }
@@ -629,7 +640,7 @@ impl Chrome {
     /// and subtly through the menu bar while keeping all text and glyphs crisp.
     #[allow(clippy::too_many_arguments)]
     fn paint_glass(
-        &self,
+        &mut self,
         hdc: HDC,
         l: &Layout,
         width: i32,
@@ -639,11 +650,17 @@ impl Chrome {
         maximized: bool,
     ) -> bool {
         let h = self.top_height();
-        let Some(mut glass) = theme::GlassSurface::new(hdc, width, h) else {
+        // Split-borrow: render needs &self (fonts/hover) while the cached
+        // surface is borrowed &mut from self.glass_chrome. Take the cache
+        // out, render against a restored &self, then put it back.
+        let mut cache = std::mem::replace(&mut self.glass_chrome, theme::GlassCache::empty());
+        let Some(glass) = cache.acquire(hdc, width, h) else {
+            self.glass_chrome = cache;
             return false;
         };
-        self.render_glass(&mut glass, l, width, tabs, active, window_active, maximized);
+        self.render_glass(glass, l, width, tabs, active, window_active, maximized);
         glass.blit_to(hdc, 0, 0);
+        self.glass_chrome = cache;
         true
     }
 
@@ -891,7 +908,7 @@ impl Chrome {
             .map(|(b, _)| b)
     }
 
-    pub fn paint_pane_header(&self, hdc: HDC, header: &RECT, title: &str, hover: Option<PaneHeaderBtn>, pressed: Option<PaneHeaderBtn>) {
+    pub fn paint_pane_header(&mut self, hdc: HDC, header: &RECT, title: &str, hover: Option<PaneHeaderBtn>, pressed: Option<PaneHeaderBtn>) {
         let w = header.right - header.left;
         let h = header.bottom - header.top;
         if w <= 0 || h <= 0 {
@@ -900,12 +917,17 @@ impl Chrome {
         let p = theme::palette();
         let local = rect(0, 0, w, h);
         if theme::has_backdrop() {
-            if let Some(mut glass) = theme::GlassSurface::new(hdc, w, h) {
+            // Split-borrow via take-out: painting reads &self (buttons,
+            // fonts) while the cached surface is &mut glass_pane.
+            let mut cache = std::mem::replace(&mut self.glass_pane, theme::GlassCache::empty());
+            if let Some(glass) = cache.acquire(hdc, w, h) {
                 glass.fill_alpha(&local, p.surface, 255);
                 glass.fill_alpha(&rect(0, h - 1, w, h), p.line, 255);
                 let btns = self.pane_header_buttons(&local);
                 let title_r = rect(self.s(10), 0, (btns[0].1.left - self.s(4)).max(self.s(10)), h - 1);
-                glass_text(&mut glass, self.tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                let title = title.to_owned();
+                let tab_font = self.tab_font;
+                glass_text(glass, tab_font, &title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                 for (btn, r) in btns {
                     if !self.pane_header_visible(&local, &r) {
                         continue;
@@ -922,11 +944,14 @@ impl Chrome {
                         PaneHeaderBtn::More => GLYPH_MORE,
                     };
                     let fg = if hover == Some(btn) || pressed == Some(btn) { p.text } else { p.text_secondary };
-                    glass_glyph(&mut glass, self.glyph_12, g, &r, fg);
+                    let glyph_font = self.glyph_12;
+                    glass_glyph(glass, glyph_font, g, &r, fg);
                 }
                 glass.blit_to(hdc, header.left, header.top);
+                self.glass_pane = cache;
                 return;
             }
+            self.glass_pane = cache;
         }
         unsafe {
             let mem = CreateCompatibleDC(hdc);
