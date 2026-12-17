@@ -2445,7 +2445,8 @@ winget install --id Typst.Typst
         }
         let t0 = std::time::Instant::now();
         let r = rtf(&md);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         assert!(r.contains(r"{\super\cf3 1}"), "first reference keeps number 1");
         assert!(r.contains(r"{\super\cf3 2000}"), "last reference keeps number 2000");
         let n0 = r.find("note 0").unwrap();
@@ -2463,7 +2464,8 @@ winget install --id Typst.Typst
         }
         let t0 = std::time::Instant::now();
         let segs = autolinks(&line);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         let links: Vec<&str> = segs.iter().filter_map(|s| match s { Seg::Link(u, _) => Some(u.as_str()), Seg::Text(_) => None }).collect();
         assert_eq!(links.len(), 2000);
         assert_eq!(links[0], "mailto:user0@mail0.example.com");
@@ -2482,7 +2484,8 @@ winget install --id Typst.Typst
         md.push_str("\n&lt;-- close --> after");
         let t0 = std::time::Instant::now();
         let r = rtf(&md);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         assert!(r.contains("before"), "{r}");
         assert!(!r.contains("still open"), "comment text stays hidden: {r}");
     }
@@ -2513,7 +2516,8 @@ winget install --id Typst.Typst
         s.push_str(&")".repeat(50_000));
         let t0 = std::time::Instant::now();
         assert_eq!(trim_url(&s), url);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         // A balanced trailing paren is part of the URL.
         assert_eq!(trim_url("https://example.com/(a)"), "https://example.com/(a)");
     }

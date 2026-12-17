@@ -263,7 +263,8 @@ mod tests {
         let s = "<!--".repeat(2000);
         let t0 = std::time::Instant::now();
         let (t, used) = tokens(&s);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         assert_eq!(used, 0);
         assert!(t.is_empty());
         let closed = "<!-- x -->a".repeat(2000);

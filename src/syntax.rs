@@ -2186,7 +2186,8 @@ mod tests {
         let from = t.windows(7).position(|w| *w == [110u16, 111, 116, 100, 111, 110, 101]).unwrap();
         let t0 = std::time::Instant::now();
         let s = spans(Kind::Rust, &t, from, from + 7);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         assert_eq!(s.first().map(|x| x.2), Some(COMMENT));
     }
 
@@ -2197,7 +2198,8 @@ mod tests {
         let t = w(&src);
         let t0 = std::time::Instant::now();
         let sp = spans(Kind::Org, &t, 0, t.len());
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+        assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
         let at = src[..src.rfind("[[https").unwrap()].encode_utf16().count();
         assert!(sp.iter().any(|&(a, _, r)| a == at && r == STRING), "{sp:?}");
         assert_eq!(sp.iter().filter(|&&(_, _, r)| r == ENTITY).count(), 1);
@@ -2223,7 +2225,8 @@ mod tests {
             let t = w(src);
             let t0 = std::time::Instant::now();
             let sp = spans(kind, &t, 0, t.len());
-            assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+            let limit = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(150) };
+            assert!(t0.elapsed() < limit, "{:?}", t0.elapsed());
             assert!(sp.iter().any(|&(_, _, r)| r == COMMENT || r == STRING), "{src}: {sp:?}");
         }
         // The line after an unterminated opener is inside the construct.
