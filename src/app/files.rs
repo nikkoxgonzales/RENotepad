@@ -416,7 +416,45 @@ impl App {
         }
     }
 
-    pub(super) fn write(&mut self, path: &str, enc: Encoding) -> bool {
+    /// Write the active tab to `path`. `own_path` is true only for Save
+    /// (and Save All through it): the tab's own file, where an external
+    /// change must be asked about first. Save As passes false: the file
+    /// dialog already confirmed overwriting the path the user picked,
+    /// even when that is this tab's own file.
+    pub(super) fn write(&mut self, path: &str, enc: Encoding, own_path: bool) -> bool {
+        // Never silently replace changes another program made since the
+        // tab loaded or last saved. The activate-time check only covers
+        // the active tab while the window is being reactivated, so a
+        // background tab (Save All switches to it here) or an edit made
+        // while RENotepad kept focus would be clobbered.
+        if own_path {
+            match save_guard(self.doc().disk_stamp, file_stamp(path)) {
+                SaveGuard::Unchanged => {}
+                SaveGuard::Changed(deleted) => {
+                    let tr = crate::i18n::tr();
+                    let body = if deleted { tr.prompt_overwrite_deleted_body } else { tr.prompt_overwrite_body };
+                    let msg = format!("{path}\n\n{body}");
+                    let mut buttons: Vec<(&str, i32)> = Vec::new();
+                    if !deleted {
+                        buttons.push((tr.dlg_reload, IDYES));
+                    }
+                    buttons.push((tr.dlg_keep_mine, IDNO));
+                    buttons.push((tr.dlg_cancel, IDCANCEL));
+                    self.prompting_reload = true;
+                    let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &buttons);
+                    self.prompting_reload = false;
+                    match ans {
+                        x if x == IDYES => {
+                            let enc = self.doc().encoding;
+                            self.load(path, Some(enc));
+                            return false; // reloaded: nothing of ours is saved
+                        }
+                        x if x == IDNO => {} // overwrite, on purpose
+                        _ => return false,    // cancelled: keep our edits, write nothing
+                    }
+                }
+            }
+        }
         let content = get_edit_text(self.edit());
         let bytes = match encoding::encode(&content, enc, false) {
             Ok(b) => b,
@@ -465,7 +503,7 @@ impl App {
             return false;
         }
         match self.doc().path.clone() {
-            Some(p) => self.write(&p, self.doc().encoding),
+            Some(p) => self.write(&p, self.doc().encoding, true),
             None => self.save_as(),
         }
     }
@@ -495,7 +533,7 @@ impl App {
             };
         }
         match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
-            Some(picked) => self.write(&picked.path, picked.encoding.unwrap_or(self.doc().encoding)),
+            Some(picked) => self.write(&picked.path, picked.encoding.unwrap_or(self.doc().encoding), false),
             None => false,
         }
     }
