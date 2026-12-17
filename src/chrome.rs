@@ -873,11 +873,22 @@ impl Chrome {
         out
     }
 
+    /// A header button is drawn only when its left edge clears the title
+    /// margin, so at narrow pane widths the leftmost buttons are not
+    /// rendered. Hit-testing and hover must use this same rule, or an
+    /// invisible button would still consume clicks over the title area.
+    fn pane_header_visible(&self, header: &RECT, r: &RECT) -> bool {
+        r.left >= header.left + self.s(10)
+    }
+
     pub fn pane_header_hit(&self, header: &RECT, x: i32, y: i32) -> Option<PaneHeaderBtn> {
         if !contains(header, x, y) {
             return None;
         }
-        self.pane_header_buttons(header).into_iter().find(|(_, r)| contains(r, x, y)).map(|(b, _)| b)
+        self.pane_header_buttons(header)
+            .into_iter()
+            .find(|(_, r)| self.pane_header_visible(header, r) && contains(r, x, y))
+            .map(|(b, _)| b)
     }
 
     pub fn paint_pane_header(&self, hdc: HDC, header: &RECT, title: &str, hover: Option<PaneHeaderBtn>, pressed: Option<PaneHeaderBtn>) {
@@ -896,7 +907,7 @@ impl Chrome {
                 let title_r = rect(self.s(10), 0, (btns[0].1.left - self.s(4)).max(self.s(10)), h - 1);
                 glass_text(&mut glass, self.tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                 for (btn, r) in btns {
-                    if r.left < self.s(10) {
+                    if !self.pane_header_visible(&local, &r) {
                         continue;
                     }
                     if pressed == Some(btn) {
@@ -930,7 +941,7 @@ impl Chrome {
             text(mem, self.tab_font, title, &title_r, p.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
             for (btn, r) in btns {
-                if r.left < self.s(10) {
+                if !self.pane_header_visible(&local, &r) {
                     continue;
                 }
                 if pressed == Some(btn) {
@@ -1064,6 +1075,46 @@ mod tests {
         }
         assert_eq!(c.pane_header_hit(&hdr, 10, 88), None);
         assert_eq!(c.pane_header_hit(&hdr, 200, 10), None);
+    }
+
+    #[test]
+    fn narrow_pane_header_hides_leftmost_buttons_and_hit_test() {
+        let c = Chrome::new(96);
+        // Buttons are laid out from the right edge: NewFile, NewFolder,
+        // CollapseAll, More. A button shows only when its left edge clears
+        // s(10) (10 px at 96 DPI); paint and hit-testing share that rule.
+        for width in [60, 80, 100, 107, 108, 240] {
+            let hdr = rect(0, 74, width, 74 + c.pane_header_height());
+            let y = (hdr.top + hdr.bottom) / 2;
+            for (btn, r) in c.pane_header_buttons(&hdr) {
+                let visible = c.pane_header_visible(&hdr, &r);
+                // Centre of the button rect (clamped into the header so the
+                // point is inside the header even when the rect hangs off
+                // the left edge at very narrow widths).
+                let x = ((r.left + r.right) / 2).clamp(hdr.left, hdr.right - 1);
+                let hit = c.pane_header_hit(&hdr, x, y);
+                if visible {
+                    assert_eq!(hit, Some(btn), "width {width}: {btn:?} is visible and must hit at its centre");
+                } else {
+                    assert_ne!(hit, Some(btn), "width {width}: hidden {btn:?} must never hit");
+                }
+            }
+        }
+        // Boundary at 96 DPI: NewFile (leftmost) left edge is width - 98,
+        // so it shows from width 108 and hides at 107; centre must miss.
+        let hdr107 = rect(0, 74, 107, 74 + c.pane_header_height());
+        let nf = c.pane_header_buttons(&hdr107)[0].1;
+        let y = (nf.top + nf.bottom) / 2;
+        assert_eq!(c.pane_header_hit(&hdr107, (nf.left + nf.right) / 2, y), None);
+        let hdr108 = rect(0, 74, 108, 74 + c.pane_header_height());
+        let nf108 = c.pane_header_buttons(&hdr108)[0].1;
+        let y108 = (nf108.top + nf108.bottom) / 2;
+        assert_eq!(c.pane_header_hit(&hdr108, (nf108.left + nf108.right) / 2, y108), Some(PaneHeaderBtn::NewFile));
+        // A hidden button overlapping the title area must not swallow a
+        // click at a point inside the header (width 60: NewFile spans
+        // x -38..-16 and NewFolder -14..8, both hidden; x=4 hits nothing).
+        let hdr60 = rect(0, 74, 60, 74 + c.pane_header_height());
+        assert_eq!(c.pane_header_hit(&hdr60, 4, (hdr60.top + hdr60.bottom) / 2), None);
     }
 
     #[test]
