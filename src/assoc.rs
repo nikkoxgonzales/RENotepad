@@ -155,24 +155,61 @@ pub fn is_default_txt() -> bool {
     is_default_for("txt")
 }
 
+/// True when a registry key exists (even with no values).
+fn reg_key_exists(root: HKEY, subkey: &str) -> bool {
+    let sk = wide(subkey);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    unsafe {
+        if RegOpenKeyExW(root, sk.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
+            RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Creates a registry key if absent; never deletes it or its values.
+fn reg_ensure_key(root: HKEY, subkey: &str) {
+    let sk = wide(subkey);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    unsafe {
+        if RegCreateKeyExW(root, sk.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut hkey, std::ptr::null_mut()) == 0 {
+            RegCloseKey(hkey);
+        }
+    }
+}
+
+fn normalize_exts(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut exts: Vec<String> = names.into_iter().filter_map(|n| normalize_ext(&n)).collect();
+    exts.sort();
+    exts.dedup();
+    exts
+}
+
+/// Picks the registered extensions. An existing HKCU FileAssociations key is
+/// authoritative even when empty (the user unchecked every type); only an
+/// absent HKCU key falls back to HKLM (all-users installs).
+fn pick_registered_exts(hkcu_key_exists: bool, hkcu: Vec<String>, hklm: Vec<String>) -> Vec<String> {
+    if hkcu_key_exists {
+        normalize_exts(hkcu)
+    } else {
+        normalize_exts(hklm)
+    }
+}
+
 /// Lists all extensions currently registered under RENotepad Capabilities\FileAssociations.
 pub fn registered_exts() -> Vec<String> {
     let prefix = root_prefix();
     let key = format!(r"{prefix}\{CAP_SUBKEY}\FileAssociations");
-    let mut exts: Vec<String> = reg_enum_value_names(HKEY_CURRENT_USER, &key)
-        .into_iter()
-        .filter_map(|n| normalize_ext(&n))
-        .collect();
-    if exts.is_empty() && prefix == "Software" {
-        // Check HKLM for all-users installs.
-        exts = reg_enum_value_names(HKEY_LOCAL_MACHINE, &key)
-            .into_iter()
-            .filter_map(|n| normalize_ext(&n))
-            .collect();
-    }
-    exts.sort();
-    exts.dedup();
-    exts
+    let hkcu_exists = reg_key_exists(HKEY_CURRENT_USER, &key);
+    let hkcu = reg_enum_value_names(HKEY_CURRENT_USER, &key);
+    let hklm = if !hkcu_exists && prefix == "Software" {
+        reg_enum_value_names(HKEY_LOCAL_MACHINE, &key)
+    } else {
+        Vec::new()
+    };
+    pick_registered_exts(hkcu_exists, hkcu, hklm)
 }
 
 /// Ensures the HKCU ProgID and RegisteredApplications entries exist.
@@ -211,6 +248,10 @@ pub fn set_registered_exts(exts: &[String]) {
         reg_set_string(HKEY_CURRENT_USER, &fa_key, &format!(".{ext}"), PROG_ID);
         reg_set_string(HKEY_CURRENT_USER, &format!(r"{prefix}\Classes\.{ext}\OpenWithProgids"), PROG_ID, "");
     }
+    // Keep the HKCU key present even when every type was unchecked, so
+    // registered_exts treats the empty list as authoritative and does not
+    // resurrect HKLM types.
+    reg_ensure_key(HKEY_CURRENT_USER, &fa_key);
     if prefix == "Software" {
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
     }
@@ -524,7 +565,48 @@ mod tests {
     }
 
     #[test]
+    fn absent_hkcu_key_falls_back_to_hklm() {
+        assert_eq!(
+            pick_registered_exts(false, Vec::new(), vec![".txt".into(), ".log".into()]),
+            vec!["log".to_string(), "txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn existing_empty_hkcu_key_is_authoritative_over_hklm() {
+        assert_eq!(
+            pick_registered_exts(true, Vec::new(), vec![".txt".into(), ".log".into()]),
+            Vec::<String>::new()
+        );
+    }
+
+    // Registry tests share the RENOTEPAD_ASSOC_ROOT env var; serialize them.
+    static REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn empty_set_creates_fa_key_and_reads_empty() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = r"Software\RENotepad.Test.AssocEmpty";
+        unsafe { std::env::set_var("RENOTEPAD_ASSOC_ROOT", root); }
+        set_registered_exts(&["txt".into()]);
+        let fa_key = format!(r"{root}\{CAP_SUBKEY}\FileAssociations");
+        assert!(reg_key_exists(HKEY_CURRENT_USER, &fa_key));
+        set_registered_exts(&[]);
+        assert!(reg_key_exists(HKEY_CURRENT_USER, &fa_key), "empty set must keep the HKCU FileAssociations key");
+        assert_eq!(registered_exts(), Vec::<String>::new());
+        unsafe {
+            std::env::remove_var("RENOTEPAD_ASSOC_ROOT");
+            let w = wide(root);
+            let _ = windows_sys::Win32::System::Registry::RegDeleteTreeW(
+                windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+                w.as_ptr(),
+            );
+        }
+    }
+
+    #[test]
     fn isolated_registry_roundtrip() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = r"Software\RENotepad.Test.Assoc";
         unsafe { std::env::set_var("RENOTEPAD_ASSOC_ROOT", root); }
         set_registered_exts(&["txt".into(), "rs".into(), "env".into()]);
