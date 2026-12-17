@@ -550,6 +550,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "renotepad"
 version = "0.21.0"
 dependencies = [
@@ -558,6 +564,7 @@ dependencies = [
  "lopdf",
  "pulldown-cmark",
  "quick-xml",
+ "regex-lite",
  "windows",
  "windows-core",
  "windows-sys",

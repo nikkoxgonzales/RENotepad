@@ -10,6 +10,7 @@ impl App {
         if e.is_null() || !self.preview().is_null() {
             return;
         }
+        self.update_word_highlights();
         let (s, end) = self.sel();
         let pair = if s == end { lines::match_bracket(&self.doc().shadow, s) } else { None };
         self.doc_mut().brackets = pair;
@@ -81,7 +82,7 @@ impl App {
         let cells = self.bracket_cells(e);
         self.bracket_rects = cells;
         self.bracket_scroll = unsafe { (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ)) };
-        if cells.iter().all(Option::is_none) {
+        if cells.iter().all(Option::is_none) && self.word_hl_rects.is_empty() {
             return;
         }
         unsafe {
@@ -95,6 +96,7 @@ impl App {
             };
             let saved = SaveDC(dc);
             IntersectClipRect(dc, view.left, view.top, view.right, view.bottom);
+            self.paint_word_highlights(e, dc, &view);
             let brush = CreateSolidBrush(theme::palette().text_secondary);
             for r in cells.iter().flatten() {
                 FrameRect(dc, r, brush);
@@ -106,6 +108,199 @@ impl App {
                 ShowCaret(e);
             }
         }
+    }
+
+    // ------------------------------------------------------------ smart word highlighting
+
+    /// Update Smart Word Highlighting rects and status-bar match count when a
+    /// single whole word (len >= 2) is selected. Zero-allocation steady state on
+    /// visible viewport lines only.
+    pub(super) fn update_word_highlights(&mut self) {
+        let e = self.edit();
+        if e.is_null() || self.overlay_active() || self.doc().large_mode {
+            return;
+        }
+        let (s, end) = self.sel();
+        let scroll = unsafe { (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ)) };
+        let shadow = &self.doc().shadow;
+        let word = lines::selected_smart_word(shadow, s, end);
+        if word.is_none() {
+            let had_rects = !self.word_hl_rects.is_empty();
+            if had_rects {
+                unsafe {
+                    for r in &self.word_hl_rects {
+                        InvalidateRect(e, r, 0);
+                    }
+                }
+                self.word_hl_rects.clear();
+                self.word_hl_hits.clear();
+            }
+            self.word_hl_sel = (s, end);
+            self.word_hl_scroll = scroll;
+            self.word_hl_count = 0;
+            if self.word_hl_msg_active {
+                self.word_hl_msg_active = false;
+                if !self.status.link {
+                    self.status.set(status::MESSAGE, "");
+                }
+            }
+            return;
+        }
+        let word = word.unwrap();
+        let same_sel = self.word_hl_sel == (s, end);
+        if same_sel && self.word_hl_scroll == scroll {
+            return;
+        }
+        if !same_sel {
+            let count = if shadow.len() <= 200_000 {
+                lines::count_word_occurrences(shadow, word)
+            } else {
+                0
+            };
+            self.word_hl_count = count;
+            if count > 0 && !self.status.link {
+                let tr = i18n::tr();
+                let msg = if count == 1 {
+                    tr.status_word_match_one.to_string()
+                } else {
+                    format!("{count} {}", tr.status_word_match_many_suffix)
+                };
+                self.status.set(status::MESSAGE, &msg);
+                self.word_hl_msg_active = true;
+            }
+        }
+        unsafe {
+            for r in &self.word_hl_rects {
+                InvalidateRect(e, r, 0);
+            }
+        }
+        self.compute_visible_word_rects(e, s, end);
+        self.word_hl_sel = (s, end);
+        self.word_hl_scroll = scroll;
+        unsafe {
+            for r in &self.word_hl_rects {
+                InvalidateRect(e, r, 0);
+            }
+        }
+    }
+
+    fn compute_visible_word_rects(&mut self, e: HWND, sel_start: usize, sel_end: usize) {
+        self.word_hl_rects.clear();
+        let shadow = &self.doc().shadow;
+        let Some(word) = lines::selected_smart_word(shadow, sel_start, sel_end) else { return };
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let dc = GetDC(e);
+            let old = SelectObject(dc, self.font as _);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            SelectObject(dc, old);
+            ReleaseDC(e, dc);
+            let zoom = self.doc().zoom.max(1);
+            let line_h = (tm.tmHeight * zoom / 100).max(1);
+            let vis_lines = ((view.bottom - view.top) / line_h + 2).max(1) as usize;
+            let first_line = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+            let total_lines = SendMessageW(e, EM_GETLINECOUNT, 0, 0).max(1) as usize;
+            let start_char = SendMessageW(e, EM_LINEINDEX, first_line.min(total_lines - 1), 0).max(0) as usize;
+            let end_line = (first_line + vis_lines).min(total_lines);
+            let end_char = if end_line >= total_lines {
+                shadow.len()
+            } else {
+                SendMessageW(e, EM_LINEINDEX, end_line, 0).max(start_char as isize) as usize
+            };
+            let shadow_ptr = shadow.as_ptr();
+            let shadow_len = shadow.len();
+            let word_ptr = word.as_ptr();
+            let word_len = word.len();
+            let shadow_slice = std::slice::from_raw_parts(shadow_ptr, shadow_len);
+            let word_slice = std::slice::from_raw_parts(word_ptr, word_len);
+            lines::find_word_occurrences_in_range(
+                shadow_slice,
+                word_slice,
+                start_char,
+                end_char,
+                (sel_start, sel_end),
+                256,
+                &mut self.word_hl_hits,
+            );
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r != -1).then_some(((r & 0xFFFF) as i16 as i32, ((r >> 16) & 0xFFFF) as i16 as i32))
+            };
+            let avg_w = (tm.tmAveCharWidth * zoom / 100).max(1);
+            for &(hs, he) in &self.word_hl_hits {
+                let Some((x1, y1)) = pos(hs) else { continue };
+                let x2 = match pos(he) {
+                    Some((rx, ry)) if ry == y1 && rx > x1 => rx,
+                    _ => x1 + (he - hs) as i32 * avg_w,
+                };
+                let r = RECT { left: x1, top: y1, right: x2, bottom: y1 + line_h };
+                if r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom {
+                    self.word_hl_rects.push(r);
+                }
+            }
+        }
+    }
+
+    unsafe fn paint_word_highlights(&mut self, e: HWND, dc: HDC, view: &RECT) {
+        let (s, end) = self.sel();
+        let scroll = (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ));
+        if self.word_hl_sel != (s, end) || self.word_hl_scroll != scroll {
+            self.compute_visible_word_rects(e, s, end);
+            self.word_hl_sel = (s, end);
+            self.word_hl_scroll = scroll;
+        }
+        if self.word_hl_rects.is_empty() {
+            return;
+        }
+        let dark = theme::is_dark();
+        let (r_ch, g_ch, b_ch, alpha): (u8, u8, u8, u8) = if dark {
+            (96, 205, 255, 58)
+        } else {
+            (0, 103, 192, 46)
+        };
+        let pr = ((r_ch as u16 * alpha as u16) / 255) as u32;
+        let pg = ((g_ch as u16 * alpha as u16) / 255) as u32;
+        let pb = ((b_ch as u16 * alpha as u16) / 255) as u32;
+        let pixel: u32 = ((alpha as u32) << 24) | (pr << 16) | (pg << 8) | pb;
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 1,
+                biHeight: 1,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            },
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mem_dc = CreateCompatibleDC(dc);
+        let dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let border_col = if dark { 0x00C89B48 } else { 0x00C06700 };
+        let border_brush = CreateSolidBrush(border_col);
+        if !dib.is_null() && !bits.is_null() {
+            *(bits as *mut u32) = pixel;
+            let old_bmp = SelectObject(mem_dc, dib as _);
+            let bf = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            for r in &self.word_hl_rects {
+                if r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom {
+                    GdiAlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem_dc, 0, 0, 1, 1, bf);
+                    FrameRect(dc, r, border_brush);
+                }
+            }
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(dib as _);
+        }
+        DeleteObject(border_brush as _);
+        DeleteDC(mem_dc);
     }
 
     // ------------------------------------------------------------ syntax colors
