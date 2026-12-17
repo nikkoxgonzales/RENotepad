@@ -376,6 +376,90 @@ struct PendingText {
     font_size: f32,
 }
 
+/// Cached full-window double-buffer for PDF painting: memory DC + top-down
+/// 32bpp DIB section, rebuilt only when the client size changes. Rebuilding
+/// per WM_PAINT zeroed a whole-window bitmap on every mouse-move scroll.
+/// On OOM partial failure every handle made so far is freed.
+struct PdfBackBuffer {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_bmp: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+impl PdfBackBuffer {
+    const fn empty() -> Self {
+        Self {
+            mem_dc: std::ptr::null_mut(),
+            dib: std::ptr::null_mut(),
+            old_bmp: std::ptr::null_mut(),
+            bits: std::ptr::null_mut(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    /// Return the memory DC for a w x h surface, (re)allocating only when the
+    /// cached size differs. Null on OOM (callers skip the paint).
+    unsafe fn ensure(&mut self, hdc: HDC, w: i32, h: i32) -> HDC {
+        if self.mem_dc.is_null() || self.w != w || self.h != h {
+            self.release();
+            let mem = CreateCompatibleDC(hdc);
+            if mem.is_null() {
+                return std::ptr::null_mut();
+            }
+            let (dib, bits) = create_dib_32(mem, w, h);
+            if dib.is_null() || bits.is_null() {
+                // create_dib_32 already freed any partial DIB; only the DC remains.
+                DeleteDC(mem);
+                return std::ptr::null_mut();
+            }
+            let old_bmp = SelectObject(mem, dib);
+            self.mem_dc = mem;
+            self.dib = dib;
+            self.old_bmp = old_bmp;
+            self.bits = bits;
+            self.w = w;
+            self.h = h;
+        }
+        self.mem_dc
+    }
+
+    unsafe fn release(&mut self) {
+        if !self.mem_dc.is_null() {
+            if !self.old_bmp.is_null() {
+                SelectObject(self.mem_dc, self.old_bmp);
+                self.old_bmp = std::ptr::null_mut();
+            }
+            if !self.dib.is_null() {
+                DeleteObject(self.dib);
+                self.dib = std::ptr::null_mut();
+            }
+            DeleteDC(self.mem_dc);
+            self.mem_dc = std::ptr::null_mut();
+        } else if !self.dib.is_null() {
+            DeleteObject(self.dib);
+            self.dib = std::ptr::null_mut();
+        }
+        self.bits = std::ptr::null_mut();
+        self.w = 0;
+        self.h = 0;
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.mem_dc.is_null() && self.dib.is_null()
+    }
+}
+
+impl Drop for PdfBackBuffer {
+    fn drop(&mut self) {
+        unsafe { self.release() };
+    }
+}
+
 struct PdfState {
     path: String,
     doc: Option<PdfDocument>,
@@ -395,6 +479,7 @@ struct PdfState {
     cache: VecDeque<CachedPage>,
     cache_bytes: usize,
     font: HFONT,
+    back_buf: PdfBackBuffer,
     // Editing state
     tool: PdfTool,
     color_idx: usize,
@@ -424,6 +509,7 @@ impl PdfState {
 impl Drop for PdfState {
     fn drop(&mut self) {
         self.release_font();
+        unsafe { self.back_buf.release() };
     }
 }
 
@@ -1084,13 +1170,11 @@ impl PdfState {
             let vp_w = rc.right.max(1);
             let vp_h = rc.bottom.max(1);
 
-            let mem = CreateCompatibleDC(hdc);
-            let (bmp, bits_ptr) = create_dib_32(mem, vp_w, vp_h);
-            if bmp.is_null() || bits_ptr.is_null() {
-                DeleteDC(mem);
+            let mem = self.back_buf.ensure(hdc, vp_w, vp_h);
+            if mem.is_null() {
                 return;
             }
-            let old_bmp = SelectObject(mem, bmp);
+            let bits_ptr = self.back_buf.bits;
 
             let p = theme::palette();
             let canvas_bg = if theme::is_dark() {
@@ -1110,9 +1194,6 @@ impl PdfState {
                 DrawTextW(mem, wmsg.as_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
                 SelectObject(mem, old_f);
                 BitBlt(hdc, 0, 0, vp_w, vp_h, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, old_bmp);
-                DeleteObject(bmp);
-                DeleteDC(mem);
                 return;
             }
 
@@ -1231,9 +1312,6 @@ impl PdfState {
             self.paint_toolbar(mem, vp_w);
 
             BitBlt(hdc, 0, 0, vp_w, vp_h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(mem);
         }
     }
 }
@@ -1882,6 +1960,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             cache: VecDeque::new(),
             cache_bytes: 0,
             font,
+            back_buf: PdfBackBuffer::empty(),
             tool: PdfTool::Pan,
             color_idx: 0,
             hover_btn: None,
@@ -2634,6 +2713,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 DeleteObject(st.font);
                 st.font = std::ptr::null_mut();
             }
+            st.back_buf.release();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
             0
@@ -2750,6 +2830,7 @@ mod tests {
             cache: VecDeque::new(),
             cache_bytes: 0,
             font,
+            back_buf: PdfBackBuffer::empty(),
             tool: PdfTool::Pan,
             color_idx: 0,
             hover_btn: None,
@@ -2763,5 +2844,33 @@ mod tests {
         assert!(state.release_font(), "PdfState::release_font must DeleteObject its font");
         assert!(state.font.is_null(), "PdfState::release_font must clear font handle");
         assert!(!state.release_font(), "second release_font must be a no-op");
+    }
+    #[test]
+    fn pdf_back_buffer_reuses_on_same_size_and_releases_clean() {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            assert!(!screen.is_null());
+            let mut buf = PdfBackBuffer::empty();
+            assert!(buf.is_empty());
+            let mem1 = buf.ensure(screen, 64, 32);
+            assert!(!mem1.is_null() && !buf.dib.is_null() && !buf.bits.is_null());
+            assert!(!buf.old_bmp.is_null(), "stock bitmap must be saved for restore");
+            assert_eq!(GetCurrentObject(mem1, OBJ_BITMAP as u32), buf.dib);
+            assert_ne!(GetObjectW(buf.dib, 0, std::ptr::null_mut()), 0, "first DIB must be live");
+            let (dib1, bits1) = (buf.dib, buf.bits);
+            assert_eq!(buf.ensure(screen, 64, 32), mem1);
+            assert_eq!((buf.dib, buf.bits), (dib1, bits1));
+            let mem2 = buf.ensure(screen, 128, 64);
+            assert!(!mem2.is_null());
+            assert_eq!((buf.w, buf.h), (128, 64));
+            assert_eq!(GetCurrentObject(mem2, OBJ_BITMAP as u32), buf.dib);
+            assert_ne!(GetObjectW(buf.dib, 0, std::ptr::null_mut()), 0, "resized DIB must be live");
+            buf.release();
+            assert!(buf.is_empty() && buf.bits.is_null() && buf.old_bmp.is_null());
+            assert_eq!((buf.w, buf.h), (0, 0));
+            buf.release();
+            assert!(buf.is_empty());
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
     }
 }

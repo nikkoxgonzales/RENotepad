@@ -675,6 +675,83 @@ pub fn format_hex_with_total(bytes: &[u8], total_len: u64, max_bytes: usize) -> 
 
 // ------------------------------------------------------------ Win32 child view
 
+/// Cached full-window double-buffer for image painting: memory DC +
+/// compatible bitmap, rebuilt only when the client size changes. The frame
+/// brush is cached by border color like checker_brush. On OOM partial
+/// failure every handle made so far is freed.
+struct ImageBackBuffer {
+    mem_dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl ImageBackBuffer {
+    const fn empty() -> Self {
+        Self {
+            mem_dc: std::ptr::null_mut(),
+            bmp: std::ptr::null_mut(),
+            old_bmp: std::ptr::null_mut(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    unsafe fn ensure(&mut self, dc: HDC, w: i32, h: i32) -> HDC {
+        if self.mem_dc.is_null() || self.w != w || self.h != h {
+            self.release();
+            let mem = CreateCompatibleDC(dc);
+            if mem.is_null() {
+                return std::ptr::null_mut();
+            }
+            let bmp = CreateCompatibleBitmap(dc, w, h);
+            if bmp.is_null() {
+                DeleteDC(mem);
+                return std::ptr::null_mut();
+            }
+            let old_bmp = SelectObject(mem, bmp);
+            self.mem_dc = mem;
+            self.bmp = bmp;
+            self.old_bmp = old_bmp;
+            self.w = w;
+            self.h = h;
+        }
+        self.mem_dc
+    }
+
+    unsafe fn release(&mut self) {
+        if !self.mem_dc.is_null() {
+            if !self.old_bmp.is_null() {
+                SelectObject(self.mem_dc, self.old_bmp);
+                self.old_bmp = std::ptr::null_mut();
+            }
+            if !self.bmp.is_null() {
+                DeleteObject(self.bmp);
+                self.bmp = std::ptr::null_mut();
+            }
+            DeleteDC(self.mem_dc);
+            self.mem_dc = std::ptr::null_mut();
+        } else if !self.bmp.is_null() {
+            DeleteObject(self.bmp);
+            self.bmp = std::ptr::null_mut();
+        }
+        self.w = 0;
+        self.h = 0;
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.mem_dc.is_null() && self.bmp.is_null()
+    }
+}
+
+impl Drop for ImageBackBuffer {
+    fn drop(&mut self) {
+        unsafe { self.release() };
+    }
+}
+
 struct State {
     parent: HWND,
     bitmap: HBITMAP,
@@ -693,6 +770,9 @@ struct State {
     checker_brush: HBRUSH,
     checker_dark: bool,
     checker_dpi: u32,
+    back_buf: ImageBackBuffer,
+    frame_brush: HBRUSH,
+    frame_brush_color: u32,
 }
 
 unsafe fn create_pbgra_dib(img: &DecodedImage) -> HBITMAP {
@@ -812,6 +892,9 @@ pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
         checker_brush: std::ptr::null_mut(),
         checker_dark: false,
         checker_dpi: 0,
+        back_buf: ImageBackBuffer::empty(),
+        frame_brush: std::ptr::null_mut(),
+        frame_brush_color: 0,
     });
     let cls = wide(CLASS);
     unsafe {
@@ -905,6 +988,11 @@ pub fn retheme(hwnd: HWND) {
                 DeleteObject(st.checker_brush);
                 st.checker_brush = std::ptr::null_mut();
             }
+            if !st.frame_brush.is_null() {
+                DeleteObject(st.frame_brush);
+                st.frame_brush = std::ptr::null_mut();
+            }
+            st.frame_brush_color = 0;
             InvalidateRect(hwnd, std::ptr::null(), 0);
         }
     }
@@ -960,9 +1048,11 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     let dark = theme::is_dark();
     let p = theme::palette();
 
-    let mem = CreateCompatibleDC(dc);
-    let bmp = CreateCompatibleBitmap(dc, w, h);
-    let old_bmp = SelectObject(mem, bmp);
+    let mem = st.back_buf.ensure(dc, w, h);
+    if mem.is_null() {
+        EndPaint(hwnd, &ps);
+        return;
+    }
 
     let bg = if dark { theme::EDIT_BG } else { theme::rgb(248, 248, 248) };
     theme::fill(mem, &rc, bg);
@@ -1010,16 +1100,24 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         SelectObject(src_dc, old_src);
         DeleteDC(src_dc);
 
-        // Thin 1px frame around image.
-        let frame_br = CreateSolidBrush(p.separator);
+        // Thin 1px frame around image (brush cached by color, like checker_brush).
+        if st.frame_brush.is_null() || st.frame_brush_color != p.separator {
+            if !st.frame_brush.is_null() {
+                DeleteObject(st.frame_brush);
+                st.frame_brush = std::ptr::null_mut();
+            }
+            st.frame_brush = CreateSolidBrush(p.separator);
+            st.frame_brush_color = p.separator;
+        }
         let frame_rc = RECT {
             left: dst.left - 1,
             top: dst.top - 1,
             right: dst.right + 1,
             bottom: dst.bottom + 1,
         };
-        FrameRect(mem, &frame_rc, frame_br);
-        DeleteObject(frame_br);
+        if !st.frame_brush.is_null() {
+            FrameRect(mem, &frame_rc, st.frame_brush);
+        }
     } else if let Some(err) = &st.error {
         let font = theme::font(theme::ui_face(), 14, dpi);
         let old_f = SelectObject(mem, font);
@@ -1036,9 +1134,6 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     }
 
     BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, old_bmp);
-    DeleteObject(bmp);
-    DeleteDC(mem);
     EndPaint(hwnd, &ps);
 }
 
@@ -1150,6 +1245,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !st.checker_brush.is_null() {
                 DeleteObject(st.checker_brush);
             }
+            if !st.frame_brush.is_null() {
+                DeleteObject(st.frame_brush);
+            }
+            st.back_buf.release();
             drop(Box::from_raw(ptr));
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1313,5 +1412,32 @@ mod tests {
         let css_quotes = r#"<svg><style>.a { font-family: "Arial"; fill: red; }</style><rect class="a"/></svg>"#;
         let out_q = inline_svg_styles(css_quotes);
         assert!(out_q.contains(r#"style="font-family: 'Arial'; fill: red;""#), "{out_q}");
+    }
+    #[test]
+    fn image_back_buffer_reuses_on_same_size_and_releases_clean() {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            assert!(!screen.is_null());
+            let mut buf = ImageBackBuffer::empty();
+            assert!(buf.is_empty());
+            let mem1 = buf.ensure(screen, 64, 32);
+            assert!(!mem1.is_null() && !buf.bmp.is_null());
+            assert!(!buf.old_bmp.is_null(), "stock bitmap must be saved for restore");
+            assert_eq!(GetCurrentObject(mem1, OBJ_BITMAP as u32), buf.bmp);
+            let bmp1 = buf.bmp;
+            assert_eq!(buf.ensure(screen, 64, 32), mem1, "same size must reuse DC+bitmap");
+            assert_eq!(buf.bmp, bmp1);
+            let mem2 = buf.ensure(screen, 32, 128);
+            assert!(!mem2.is_null());
+            assert_eq!((buf.w, buf.h), (32, 128));
+            assert_eq!(GetCurrentObject(mem2, OBJ_BITMAP as u32), buf.bmp);
+            assert_ne!(GetObjectW(buf.bmp, 0, std::ptr::null_mut()), 0, "resized bitmap must be live");
+            buf.release();
+            assert!(buf.is_empty() && buf.old_bmp.is_null());
+            assert_eq!((buf.w, buf.h), (0, 0));
+            buf.release();
+            assert!(buf.is_empty());
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
     }
 }
