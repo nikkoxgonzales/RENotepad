@@ -416,9 +416,12 @@ fn convert_inline(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 16);
     let mut i = 0;
+    // Once no `]]` remains at or after `no_link_from`, no later `[[` on
+    // this line can close either: searching to EOL per `[[` is O(n^2).
+    let mut no_link_from: Option<usize> = None;
     while i < b.len() {
         // Links: [[url][desc]] or [[url]]
-        if b[i] == b'[' && b.get(i + 1) == Some(&b'[') {
+        if b[i] == b'[' && b.get(i + 1) == Some(&b'[') && no_link_from.is_none_or(|from| i + 2 < from) {
             if let Some(rel_end) = s[i + 2..].find("]]") {
                 let inner = &s[i + 2..i + 2 + rel_end];
                 if let Some(sep) = inner.find("][") {
@@ -439,6 +442,7 @@ fn convert_inline(s: &str) -> String {
                 i += rel_end + 4;
                 continue;
             }
+            no_link_from = Some(i + 2);
         }
 
         // Active / inactive timestamps: <YYYY-MM-DD ...> or [YYYY-MM-DD ...]
@@ -616,5 +620,16 @@ mod tests {
         assert!(rtf.contains("Project Plan"));
         assert!(rtf.contains("Ship v2"));
         assert!(rtf.contains("Docs"));
+    }
+
+    #[test]
+    fn unterminated_org_links_do_not_rescan_to_eol() {
+        let mut src = "[[".repeat(5_000);
+        src.push_str("\n[[https://example.com][Docs]]\n");
+        let t0 = std::time::Instant::now();
+        let md = to_markdown(&src);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert!(md.contains("[Docs](https://example.com)"), "{md}");
+        assert_eq!(md.matches("[[").count(), 5_000);
     }
 }

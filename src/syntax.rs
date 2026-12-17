@@ -58,6 +58,10 @@ pub const MAX_LINE: usize = 65_535;
 /// that shows is found; one that opens higher colors its tail as code.
 const LOOKBACK_LINES: usize = 200;
 
+/// Byte budget for the lookback above: 200 lines of a minified file can be
+/// hundreds of MB, and rescanning them at each paint freezes the UI thread.
+const LOOKBACK_UNITS: usize = 65_536;
+
 /// The colored file type of a path, by its name. None: the file stays plain.
 pub fn kind(path: &str) -> Option<Kind> {
     if is_json_family(path) {
@@ -282,7 +286,7 @@ fn drive<S: Copy>(t: &[u16], from: usize, to: usize, init: S, opener: impl Fn(&[
     let mut state = init;
     let mut ls = first;
     for _ in 0..LOOKBACK_LINES {
-        if ls == 0 {
+        if ls == 0 || first - ls >= LOOKBACK_UNITS {
             break;
         }
         ls = prev_line(t, ls);
@@ -727,9 +731,12 @@ fn org_post_ok(t: &[u16], end: usize, le: usize) -> bool {
 
 fn org_inline(o: &mut Out, t: &[u16], ls: usize, le: usize) {
     let mut i = ls;
+    // Once a `[[` scan reaches EOL without `]]`, no later `[[` on this line
+    // can close either; rescanning to EOL per `[[` is O(n^2).
+    let mut no_link_close = false;
     while i < le {
         let c = t[i];
-        if c == ch(b'[') && i + 1 < le && t[i + 1] == ch(b'[') {
+        if !no_link_close && c == ch(b'[') && i + 1 < le && t[i + 1] == ch(b'[') {
             let mut j = i + 2;
             let mut mid = None;
             while j + 1 < le {
@@ -752,6 +759,9 @@ fn org_inline(o: &mut Out, t: &[u16], ls: usize, le: usize) {
             }
             if j + 1 < le && i == j + 2 {
                 continue;
+            }
+            if j + 1 >= le {
+                no_link_close = true;
             }
         }
         if (c == ch(b'<') || c == ch(b'[')) && org_is_ts(t, i + 1, le) {
@@ -2160,5 +2170,66 @@ mod tests {
         assert_eq!(fr("#+BEGIN_SRC"), Some(KEYWORD));
         assert_eq!(fr("fn main() {}"), Some(STRING));
         assert_eq!(fr("#+END_SRC"), Some(KEYWORD));
+    }
+
+    #[test]
+    fn drive_lookback_stays_within_the_unit_budget_on_minified_lines() {
+        // 200 lines of 10k units above the viewport: the lookback must stop
+        // at LOOKBACK_UNITS, not walk all 200 lines at each paint.
+        let mut src = String::new();
+        for _ in 0..200 {
+            src.push_str(&"x".repeat(10_000));
+            src.push(char::from(10u8));
+        }
+        src.push_str("/*"); src.push(char::from(10u8)); src.push_str("notdone"); src.push(char::from(10u8));
+        let t = w(&src);
+        let from = t.windows(7).position(|w| *w == [110u16, 111, 116, 100, 111, 110, 101]).unwrap();
+        let t0 = std::time::Instant::now();
+        let s = spans(Kind::Rust, &t, from, from + 7);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert_eq!(s.first().map(|x| x.2), Some(COMMENT));
+    }
+
+    #[test]
+    fn unterminated_org_links_do_not_rescan_to_eol() {
+        let mut src = "[[".repeat(5_000);
+        src.push_str("\n[[https://example.com][Docs]]\n");
+        let t = w(&src);
+        let t0 = std::time::Instant::now();
+        let sp = spans(Kind::Org, &t, 0, t.len());
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let at = src[..src.rfind("[[https").unwrap()].encode_utf16().count();
+        assert!(sp.iter().any(|&(a, _, r)| a == at && r == STRING), "{sp:?}");
+        assert_eq!(sp.iter().filter(|&&(_, _, r)| r == ENTITY).count(), 1);
+        assert_eq!(sp.iter().filter(|&&(_, _, r)| r == STRING).count(), 1);
+        // Behavior on valid links is unchanged.
+        let src2 = "See [[https://example.com][Docs]] and [[plain]] here.";
+        let t2 = w(src2);
+        let sp2 = spans(Kind::Org, &t2, 0, t2.len());
+        assert!(sp2.iter().any(|&(a, _, r)| a == 4 && r == STRING));
+        assert!(sp2.iter().any(|&(a, _, r)| a == src2.find("[[plain]]").unwrap() && r == ENTITY));
+    }
+
+    #[test]
+    fn unterminated_block_openers_consume_the_line_once() {
+        // The first unterminated opener already consumes to EOL and sets the
+        // multi-line state; later openers on the line must not rescan.
+        for (kind, src) in [
+            (Kind::Xml, "<!-- a <!-- b <!-- c\nrest --> tail"),
+            (Kind::Xml, "<![CDATA[ a <![CDATA[ b\nrest ]]> tail"),
+            (Kind::Rust, "/* a /* b /* c\nrest */ tail"),
+            (Kind::Json, "/* a /* b\n\"k\": 1 */ \"after\": 2"),
+        ] {
+            let t = w(src);
+            let t0 = std::time::Instant::now();
+            let sp = spans(kind, &t, 0, t.len());
+            assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+            assert!(sp.iter().any(|&(_, _, r)| r == COMMENT || r == STRING), "{src}: {sp:?}");
+        }
+        // The line after an unterminated opener is inside the construct.
+        let src = "<!-- a\ninside\n-->tail";
+        let t = w(src);
+        let sp = spans(Kind::Xml, &t, 0, t.len());
+        assert!(sp.iter().any(|&(a, _, r)| a == src.find("inside").unwrap() && r == COMMENT));
     }
 }
