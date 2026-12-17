@@ -144,6 +144,22 @@ impl Bookmarks {
         self.lines = updated;
     }
 
+    /// Adjust for one captured edit: `text_before` is the text before the
+    /// edit, `pos` the offset the edit starts at. With no bookmarks this
+    /// returns before the O(prefix) newline scan, so a keystroke near the
+    /// end of a large file costs nothing here.
+    pub fn adjust_for_edit_at(&mut self, text_before: &[u16], pos: usize, removed: &[u16], inserted: &[u16]) {
+        if self.is_empty() {
+            return;
+        }
+        let (start_line, at_start) = line_and_col_at(text_before, pos);
+        let removed_lines = count_newlines(removed);
+        let inserted_lines = count_newlines(inserted);
+        if removed_lines != 0 || inserted_lines != 0 {
+            self.adjust_for_edit(start_line, at_start, removed_lines, inserted_lines);
+        }
+    }
+
     /// Drop any bookmarks past `line_count - 1`.
     #[cfg(test)]
     pub fn clamp(&mut self, line_count: usize) {
@@ -422,6 +438,24 @@ mod tests {
         assert_eq!(bm.len(), 1);
         assert!(bm.contains(2));
         assert!(!bm.contains(1));
+    }
+
+    #[test]
+    fn adjust_for_edit_at_skips_empty_and_adjusts_non_empty() {
+        let text = u16s("a\nb\nc\nd\ne");
+        // Empty: deleting line 1 leaves nothing to adjust.
+        let mut bm = Bookmarks::default();
+        bm.adjust_for_edit_at(&text, 2, &u16s("b\n"), &[]);
+        assert!(bm.is_empty());
+
+        // Non-empty: the bookmark on line 3 shifts to line 2.
+        bm.toggle(3);
+        bm.adjust_for_edit_at(&text, 2, &u16s("b\n"), &[]);
+        assert!(bm.contains(2) && !bm.contains(3));
+
+        // Typing a plain character (no line break either side) leaves it put.
+        bm.adjust_for_edit_at(&text, 4, &u16s("c"), &u16s("x"));
+        assert!(bm.contains(2));
     }
 
     #[test]
