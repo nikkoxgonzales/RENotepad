@@ -695,9 +695,9 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'Y' as u16, IDM_REDO),
             (c, b'D' as u16, IDM_DUPLICATE),
             (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
-            (c, VK_F2, IDM_BOOKMARK_TOGGLE),
-            (FVIRTKEY, VK_F2, IDM_BOOKMARK_NEXT),
-            (FVIRTKEY | FSHIFT, VK_F2, IDM_BOOKMARK_PREV),
+            // No F2 entries here: a table accelerator swallows F2 before the
+            // focused control sees it, which broke the folder tree's rename.
+            // The editor subclass handles F2 (see bookmark_key_command).
             (FVIRTKEY | FSHIFT | FALT, b'S' as u16, IDM_LINE_TRIM_TRAILING),
             (FVIRTKEY, VK_F5, IDM_TIME_DATE),
             (c, VK_OEM_PLUS, IDM_ZOOM_IN),
@@ -5598,6 +5598,17 @@ unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, 
     }
 }
 
+/// F2 with Ctrl toggles a bookmark, plain F2 jumps to the next and Shift+F2
+/// to the previous. Alt+anything is left alone. Handled in the editor only:
+/// the folder tree needs its own F2 for rename, and dialogs keep theirs.
+fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u16> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F2;
+    if vk != VK_F2 || alt {
+        return None;
+    }
+    Some(if ctrl { IDM_BOOKMARK_TOGGLE } else if shift { IDM_BOOKMARK_PREV } else { IDM_BOOKMARK_NEXT })
+}
+
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
     if let Some(a) = try_app() {
         if msg == WM_IME_ENDCOMPOSITION_ && a.composing == hwnd {
@@ -5649,7 +5660,14 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 return 0;
             }
         }
-        if hwnd == a.edit() && a.preview().is_null() {
+        if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && a.preview().is_null() {
+            if msg == WM_KEYDOWN {
+                // GetKeyState: < 0 means the key is down.
+                if let Some(cmd) = bookmark_key_command(wparam as u16, GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) < 0, GetKeyState(VK_MENU as i32) < 0) {
+                    PostMessageW(a.hwnd, WM_COMMAND, cmd as usize, 0);
+                    return 0;
+                }
+            }
             if a.settings.modal_mode.is_enabled() && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {
                     WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
@@ -5791,8 +5809,23 @@ unsafe extern "system" fn font_hook(dlg: HWND, msg: u32, wparam: WPARAM, _: LPAR
 
 #[cfg(test)]
 mod tests {
-    use super::{nav_key_target, MenuNav, MENU_COUNT};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
+    use super::{bookmark_key_command, nav_key_target, MenuNav, MENU_COUNT, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_TOGGLE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F3, VK_LEFT, VK_RIGHT};
+
+    #[test]
+    fn f2_maps_to_bookmark_commands_in_the_editor() {
+        assert_eq!(bookmark_key_command(VK_F2, false, false, false), Some(IDM_BOOKMARK_NEXT));
+        assert_eq!(bookmark_key_command(VK_F2, false, true, false), Some(IDM_BOOKMARK_PREV));
+        assert_eq!(bookmark_key_command(VK_F2, true, false, false), Some(IDM_BOOKMARK_TOGGLE));
+        assert_eq!(bookmark_key_command(VK_F2, true, true, false), Some(IDM_BOOKMARK_TOGGLE));
+    }
+
+    #[test]
+    fn f2_with_alt_and_other_keys_are_not_bookmark_commands() {
+        assert_eq!(bookmark_key_command(VK_F2, false, false, true), None);
+        assert_eq!(bookmark_key_command(VK_F2, true, false, true), None);
+        assert_eq!(bookmark_key_command(VK_F3, false, false, false), None);
+    }
 
     #[test]
     fn a_second_quick_left_steps_from_the_popup_that_opens_next() {
