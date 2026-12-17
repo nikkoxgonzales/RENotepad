@@ -2526,7 +2526,7 @@ impl App {
         let Some(c) = with_edit_text(e, |t| {
             if let Some((s, end, len, ch)) = typed {
                 if len == d.shadow.len() && s <= end && end <= len && t.len() == len - (end - s) + 1 && t.get(s) == Some(&ch) {
-                    return Some(undo::Change { pos: s, removed: d.shadow[s..end].to_vec(), inserted: vec![ch] });
+                    return Some(undo::Change { pos: s, removed: d.shadow[s..end].to_vec(), inserted: vec![ch], bm_before: None, bm_after: None });
                 }
             }
             undo::diff(&d.shadow, t)
@@ -2579,6 +2579,21 @@ impl App {
             self.capture(route);
         } else {
             self.put_text(Some((c.pos, c.pos + c.inserted.len())), &c.removed, route);
+        }
+        // A log-filter step carries its before/after bookmarks: undoing it
+        // restores the set from before the filter, redoing the set after.
+        // Retag the step just pushed so the opposite direction keeps them.
+        if let Some(lines) = undo::filter_bookmarks_for(&c, redo) {
+            self.doc_mut().bookmarks = bookmarks::Bookmarks::from_line_numbers(&lines);
+            self.gutter.invalidate();
+        }
+        if let (Some(before), Some(after)) = (&c.bm_before, &c.bm_after) {
+            let hist = &mut self.doc_mut().hist;
+            if redo {
+                undo::tag_undo_top(hist, before.clone(), after.clone());
+            } else {
+                undo::tag_redo_top(hist, before.clone(), after.clone());
+            }
         }
         unsafe {
             // The text that came back is selected, like the control's own undo.
@@ -4300,12 +4315,16 @@ impl App {
         }
         let res = bookmarks::filter_lines(&self.doc().shadow, &self.doc().bookmarks, keep_bookmarked);
         if let Some((ed, kept_count)) = res {
+            // Snapshot the bookmarks now: apply_edit's capture adjusts them
+            // for the text change, and the filter then sets the after set.
+            // The undo step carries both, so Undo restores this set and
+            // Redo the after set (see undo()).
+            let bm_before = self.doc().bookmarks.line_numbers();
             self.apply_edit(ed);
-            if keep_bookmarked {
-                self.doc_mut().bookmarks.set_range(kept_count);
-            } else {
-                self.doc_mut().bookmarks.clear();
-            }
+            let after_bm = bookmarks::Bookmarks::after_filter(keep_bookmarked, kept_count);
+            let bm_after = after_bm.line_numbers();
+            self.doc_mut().bookmarks = after_bm;
+            undo::tag_undo_top(&mut self.doc_mut().hist, bm_before, bm_after);
             self.update_status();
             self.update_brackets();
             self.gutter.invalidate();

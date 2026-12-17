@@ -192,6 +192,33 @@ try {
   Start-Sleep -Milliseconds 200
   Check 'Undo restores deleted bookmarked line' (Text $edit) $logText
 
+
+# EOL switch (CRLF -> LF via the status bar path): bookmarks must survive.
+$IDM_EOL_LF = 121
+Cmd $main $IDM_BOOKMARK_CLEAR
+Start-Sleep -Milliseconds 150
+Set-Line $edit 2
+Cmd $main $IDM_BOOKMARK_TOGGLE
+Start-Sleep -Milliseconds 150
+Set-Line $edit 4
+Cmd $main $IDM_BOOKMARK_TOGGLE
+Start-Sleep -Milliseconds 150
+Cmd $main $IDM_EOL_LF
+Start-Sleep -Milliseconds 300
+$eolText = Text $edit
+Check 'CRLF -> LF switch leaves LF text' ($eolText.Contains("`n") -and -not $eolText.Contains("`r`n")) $true
+Set-Line $edit 1
+Cmd $main $IDM_BOOKMARK_NEXT
+Check 'bookmark on line 2 survives CRLF -> LF' (Caret-Line $edit) 2
+Cmd $main $IDM_BOOKMARK_NEXT
+Check 'bookmark on line 4 survives CRLF -> LF' (Caret-Line $edit) 4
+Cmd $main $IDM_BOOKMARK_NEXT
+Check 'F2 wraps to line 2 after EOL switch' (Caret-Line $edit) 2
+Cmd $main 120
+Start-Sleep -Milliseconds 300
+Set-Line $edit 1
+Cmd $main $IDM_BOOKMARK_NEXT
+Check 'bookmark on line 2 survives LF -> CRLF' (Caret-Line $edit) 2
   # Verify zh-CN Edit > Bookmarks submenu labels
   Cmd $main $IDM_LANG_ZH_CN
   Start-Sleep -Milliseconds 250
