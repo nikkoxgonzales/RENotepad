@@ -35,13 +35,46 @@ pub struct Status {
     font: HFONT,
     dpi: u32,
     texts: [Vec<u16>; 7],
+    /// Cached message hit-test bounds, measured once per text/font/DPI/width.
+    msg_hit: Option<MessageHit>,
     /// The message part is clickable (hand cursor, WM_COMMAND MESSAGE_CLICKED).
     pub link: bool,
 }
 
+/// Pixel bounds of the clickable message text, with the inputs it was
+/// measured from. A hit test that matches every input needs no DC.
+#[derive(Clone, PartialEq, Eq)]
+struct MessageHit {
+    width: i32,
+    dpi: u32,
+    font: usize,
+    mode: Vec<u16>,
+    pos: Vec<u16>,
+    chars: Vec<u16>,
+    message: Vec<u16>,
+    start: i32,
+    end: i32,
+}
+
+impl MessageHit {
+    fn new(width: i32, dpi: u32, font: usize, texts: &[Vec<u16>; 7], start: i32, end: i32) -> MessageHit {
+        MessageHit { width, dpi, font, mode: texts[MODE].clone(), pos: texts[POS].clone(), chars: texts[CHARS].clone(), message: texts[MESSAGE].clone(), start, end }
+    }
+
+    fn matches(&self, width: i32, dpi: u32, font: usize, texts: &[Vec<u16>; 7]) -> bool {
+        self.width == width && self.dpi == dpi && self.font == font && self.mode == texts[MODE] && self.pos == texts[POS] && self.chars == texts[CHARS] && self.message == texts[MESSAGE]
+    }
+}
+
+/// True when new encodes to exactly the cached units, with no allocation:
+/// the unchanged parts of a caret move pay only a comparison.
+fn text_unchanged(cached: &[u16], new: &str) -> bool {
+    cached.iter().copied().eq(new.encode_utf16())
+}
+
 impl Status {
     pub fn empty() -> Status {
-        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), link: false }
+        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), msg_hit: None, link: false }
     }
 
     pub fn create(parent: HWND, dpi: u32) -> Status {
@@ -59,7 +92,7 @@ impl Status {
             };
             RegisterClassExW(&wc);
             let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD, 0, 0, 0, 0, parent, std::ptr::null_mut(), wc.hInstance, std::ptr::null());
-            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), link: false };
+            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), msg_hit: None, link: false };
             s.set_dpi(dpi);
             s
         }
@@ -81,14 +114,36 @@ impl Status {
             }
         }
         self.font = theme::font(theme::ui_face(), 12, dpi);
-    }
-
-    pub fn set(&mut self, part: usize, text: &str) {
-        let w: Vec<u16> = text.encode_utf16().collect();
-        if self.texts[part] != w {
-            self.texts[part] = w;
+        self.invalidate_caches();
+        // Text is unchanged but its metrics are not: repaint with the new font.
+        if !self.hwnd.is_null() {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
+    }
+
+    /// Drop measurements derived from the current font and DPI. A theme flip
+    /// needs no hook: paint reads the palette live and the UI face never
+    /// changes after first use.
+    fn invalidate_caches(&mut self) {
+        self.msg_hit = None;
+    }
+
+    /// Store text for part, returning true when it changed. An unchanged
+    /// part allocates nothing and invalidates nothing; a forced repaint (a
+    /// resize or an explicit InvalidateRect) still paints the cached text,
+    /// because paint reads texts directly.
+    pub fn set(&mut self, part: usize, text: &str) -> bool {
+        if text_unchanged(&self.texts[part], text) {
+            return false;
+        }
+        self.texts[part] = text.encode_utf16().collect();
+        if part == MESSAGE {
+            self.invalidate_caches();
+        }
+        if !self.hwnd.is_null() {
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+        true
     }
 
     /// Screen-space anchor (left, top) for a right-aligned status part (EOL / ENCODING).
@@ -103,24 +158,37 @@ impl Status {
         }
     }
 
-    /// Is client x inside the message text (not just its slot)?
-    fn over_message(&self, x: i32) -> bool {
-        let t = &self.texts[MESSAGE];
-        if t.is_empty() {
+    /// Is client x inside the message text (not just its slot)? Repeated
+    /// mouse moves reuse msg_hit and make no GDI calls; the DC work runs only
+    /// when the message, a left part, the font, the DPI or the width changed
+    /// since the last measurement.
+    fn over_message(&mut self, x: i32) -> bool {
+        if self.texts[MESSAGE].is_empty() || self.font.is_null() {
             return false;
         }
         unsafe {
-            let hdc = GetDC(self.hwnd);
-            let old = SelectObject(hdc, self.font);
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rc);
+            if let Some(hit) = &self.msg_hit {
+                if hit.matches(rc.right, self.dpi, self.font as usize, &self.texts) {
+                    return x >= hit.start && x < hit.end;
+                }
+            }
+            let hdc = GetDC(self.hwnd);
+            if hdc.is_null() {
+                return false;
+            }
+            let old = SelectObject(hdc, self.font);
             let (l, r) = self.parts(hdc, rc.right)[MESSAGE];
             let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let t = &self.texts[MESSAGE];
             DrawTextW(hdc, t.as_ptr(), t.len() as i32, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, old);
             ReleaseDC(self.hwnd, hdc);
             let start = l + self.s(PAD);
-            x >= start && x < (start + tr.right).min(r)
+            let end = (start + tr.right).min(r);
+            self.msg_hit = Some(MessageHit::new(rc.right, self.dpi, self.font as usize, &self.texts, start, end));
+            x >= start && x < end
         }
     }
 
@@ -352,5 +420,69 @@ mod tests {
         assert_eq!(hit_test_right_part(995, 1200, 144), Some(EOL));
         assert_eq!(hit_test_right_part(743, 1200, 144), Some(ZOOM));
         assert_eq!(hit_test_right_part(640, 1200, 144), None);
+    }
+    #[test]
+    fn set_skips_unchanged_and_updates_changed_parts() {
+        let mut s = Status::empty();
+        assert!(s.set(POS, "Ln 1, Col 1"));
+        assert!(s.set(ENCODING, "UTF-8"));
+        assert!(!s.set(POS, "Ln 1, Col 1"));
+        assert!(!s.set(ENCODING, "UTF-8"));
+        assert!(s.set(POS, "Ln 1, Col 2"));
+        assert_eq!(s.texts[POS], "Ln 1, Col 2".encode_utf16().collect::<Vec<u16>>());
+        assert_eq!(s.texts[ENCODING], "UTF-8".encode_utf16().collect::<Vec<u16>>());
+        assert!(s.set(POS, ""));
+        assert!(!s.set(POS, ""));
+    }
+
+    #[test]
+    fn text_unchanged_compares_without_allocating_for_surrogates() {
+        let cached: Vec<u16> = "Ln 1 \u{1F600}".encode_utf16().collect();
+        assert!(text_unchanged(&cached, "Ln 1 \u{1F600}"));
+        assert!(!text_unchanged(&cached, "Ln 1 X"));
+        assert!(!text_unchanged(&[], "x"));
+        assert!(text_unchanged(&[], ""));
+    }
+
+    #[test]
+    fn cached_message_hit_survives_repeated_hit_tests() {
+        let mut texts: [Vec<u16>; 7] = Default::default();
+        texts[MESSAGE] = "New version".encode_utf16().collect();
+        let hit = MessageHit::new(1000, 96, 7, &texts, 293, 380);
+        assert!(hit.matches(1000, 96, 7, &texts));
+        assert!(293 >= hit.start && 293 < hit.end);
+        assert!(!(380 >= hit.start && 380 < hit.end));
+    }
+
+    #[test]
+    fn message_hit_invalidates_on_text_font_dpi_and_width() {
+        let mut texts: [Vec<u16>; 7] = Default::default();
+        texts[MESSAGE] = "New version".encode_utf16().collect();
+        texts[POS] = "Ln 1, Col 1".encode_utf16().collect();
+        let hit = MessageHit::new(1000, 96, 7, &texts, 293, 380);
+        let mut changed = texts.clone();
+        changed[MESSAGE] = "Other".encode_utf16().collect();
+        assert!(!hit.matches(1000, 96, 7, &changed));
+        changed = texts.clone();
+        changed[POS] = "Ln 9, Col 9".encode_utf16().collect();
+        assert!(!hit.matches(1000, 96, 7, &changed));
+        assert!(!hit.matches(1000, 96, 8, &texts));
+        assert!(!hit.matches(1000, 144, 7, &texts));
+        assert!(!hit.matches(900, 96, 7, &texts));
+        assert!(hit.matches(1000, 96, 7, &texts));
+    }
+
+    #[test]
+    fn set_message_drops_cached_hit_but_other_parts_keep_it() {
+        let mut s = Status::empty();
+        assert!(s.set(MESSAGE, "New version"));
+        s.msg_hit = Some(MessageHit::new(1000, 96, 7, &s.texts, 10, 20));
+        assert!(!s.set(POS, ""));
+        assert!(s.msg_hit.is_some());
+        assert!(s.set(MESSAGE, "Other"));
+        assert!(s.msg_hit.is_none());
+        s.msg_hit = Some(MessageHit::new(1000, 96, 7, &s.texts, 10, 20));
+        s.invalidate_caches();
+        assert!(s.msg_hit.is_none());
     }
 }
