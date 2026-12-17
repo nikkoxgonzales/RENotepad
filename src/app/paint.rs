@@ -183,6 +183,22 @@ impl Drop for WordHlSurface {
     }
 }
 
+/// Cache key for the smart-word-highlight rects: every input that decides
+/// where the highlight boxes land. A matching key means the cached rects are
+/// reused with zero EM_POSFROMCHAR calls; any change forces a recompute.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct WordHlKey {
+    edit: usize,
+    rev: u64,
+    sel: (usize, usize),
+    scroll: (isize, i32),
+    zoom: i32,
+    font: usize,
+    dpi: u32,
+    wrap: bool,
+    view: (i32, i32, i32, i32),
+}
+
 impl App {
     // ------------------------------------------------------------ brackets
 
@@ -295,6 +311,29 @@ impl App {
 
     // ------------------------------------------------------------ smart word highlighting
 
+    /// The cache key for the rects the compute step would produce now:
+    /// edit, doc revision, selection, scroll (first visible line and
+    /// horizontal position, which matters with wrap off), zoom, font,
+    /// DPI, wrap and the viewport rect. Three cheap queries, no
+    /// EM_POSFROMCHAR.
+    fn word_hl_key(&self, e: HWND, sel: (usize, usize)) -> WordHlKey {
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            WordHlKey {
+                edit: e as usize,
+                rev: self.doc().rev,
+                sel,
+                scroll: (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ)),
+                zoom: self.doc().zoom,
+                font: self.font as usize,
+                dpi: self.dpi,
+                wrap: self.settings.wrap,
+                view: (view.left, view.top, view.right, view.bottom),
+            }
+        }
+    }
+
     /// Update Smart Word Highlighting rects and status-bar match count when a
     /// single whole word (len >= 2) is selected. Zero-allocation steady state on
     /// visible viewport lines only.
@@ -304,9 +343,9 @@ impl App {
             return;
         }
         let (s, end) = self.sel();
-        let scroll = unsafe { (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ)) };
         let shadow = &self.doc().shadow;
         let word = lines::selected_smart_word(shadow, s, end);
+        let key = self.word_hl_key(e, (s, end));
         if word.is_none() {
             let had_rects = !self.word_hl_rects.is_empty();
             if had_rects {
@@ -318,8 +357,7 @@ impl App {
                 self.word_hl_rects.clear();
                 self.word_hl_hits.clear();
             }
-            self.word_hl_sel = (s, end);
-            self.word_hl_scroll = scroll;
+            self.word_hl_key = Some(key);
             self.word_hl_count = 0;
             if self.word_hl_msg_active {
                 self.word_hl_msg_active = false;
@@ -330,11 +368,16 @@ impl App {
             return;
         }
         let word = word.unwrap();
-        let same_sel = self.word_hl_sel == (s, end);
-        if same_sel && self.word_hl_scroll == scroll {
+        if self.word_hl_key == Some(key) {
             return;
         }
-        if !same_sel {
+        // The match count depends on the word only: recount when the edit,
+        // the text or the selection changed, not on scroll, view or zoom.
+        let recount = match self.word_hl_key {
+            None => true,
+            Some(k) => k.edit != key.edit || k.rev != key.rev || k.sel != key.sel,
+        };
+        if recount {
             let count = if shadow.len() <= 200_000 {
                 lines::count_word_occurrences(shadow, word)
             } else {
@@ -358,8 +401,6 @@ impl App {
             }
         }
         self.compute_visible_word_rects(e, s, end);
-        self.word_hl_sel = (s, end);
-        self.word_hl_scroll = scroll;
         unsafe {
             for r in &self.word_hl_rects {
                 InvalidateRect(e, r, 0);
@@ -368,6 +409,7 @@ impl App {
     }
 
     fn compute_visible_word_rects(&mut self, e: HWND, sel_start: usize, sel_end: usize) {
+        self.word_hl_key = Some(self.word_hl_key(e, (sel_start, sel_end)));
         self.word_hl_rects.clear();
         let shadow = &self.doc().shadow;
         let Some(word) = lines::selected_smart_word(shadow, sel_start, sel_end) else { return };
@@ -428,11 +470,8 @@ impl App {
 
     unsafe fn paint_word_highlights(&mut self, e: HWND, dc: HDC, view: &RECT) {
         let (s, end) = self.sel();
-        let scroll = (SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), GetScrollPos(e, SB_HORZ));
-        if self.word_hl_sel != (s, end) || self.word_hl_scroll != scroll {
+        if self.word_hl_key != Some(self.word_hl_key(e, (s, end))) {
             self.compute_visible_word_rects(e, s, end);
-            self.word_hl_sel = (s, end);
-            self.word_hl_scroll = scroll;
         }
         if self.word_hl_rects.is_empty() {
             return;
@@ -837,6 +876,26 @@ mod tests {
             surf.release();
             assert!(surf.mem_dc.is_null() && surf.dib.is_null() && surf.border.is_null());
             ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
+
+    #[test]
+    fn word_hl_key_hits_identical_and_invalidates_on_each_input() {
+        let base = WordHlKey { edit: 0x1000, rev: 7, sel: (10, 15), scroll: (3, 42), zoom: 125, font: 0x2000, dpi: 120, wrap: false, view: (4, 2, 800, 600) };
+        assert_eq!(base, base, "identical key must hit");
+        let mut m = base; m.edit = 0x1008; assert_ne!(base, m, "tab/edit switch");
+        let mut m = base; m.rev += 1; assert_ne!(base, m, "doc edit revision");
+        let mut m = base; m.sel = (10, 16); assert_ne!(base, m, "selection change");
+        let mut m = base; m.scroll.0 += 1; assert_ne!(base, m, "vertical scroll");
+        let mut m = base; m.scroll.1 += 8; assert_ne!(base, m, "horizontal scroll (wrap off)");
+        let mut m = base; m.zoom = 100; assert_ne!(base, m, "zoom change");
+        let mut m = base; m.font = 0x2008; assert_ne!(base, m, "font change");
+        let mut m = base; m.dpi = 96; assert_ne!(base, m, "DPI change");
+        let mut m = base; m.wrap = true; assert_ne!(base, m, "wrap toggle");
+        for i in 0..4 {
+            let mut m = base;
+            match i { 0 => m.view.0 += 1, 1 => m.view.1 += 1, 2 => m.view.2 += 1, _ => m.view.3 += 1 }
+            assert_ne!(base, m, "viewport rect component {i}");
         }
     }
 }
