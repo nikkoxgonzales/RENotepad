@@ -1,10 +1,88 @@
-//! Pure-Rust DOCX viewer: parses Word (.docx) files via docx-lite and streams
-//! paragraphs, headings, bold/italic/underline runs, lists, and tables directly
-//! into RE:Notepad's existing RichEdit preview control (same RTF pipeline as markdown.rs).
+//! Pure-Rust DOCX viewer: parses Word (.docx) OOXML archives directly via the
+//! existing `zip` and `quick-xml` dependencies (avoiding duplicate crate versions)
+//! and streams paragraphs, headings, bold/italic/underline runs, lists, headers,
+//! footnotes, and tables into RE:Notepad's RichEdit preview control.
 
 use crate::markdown::Colors;
-use docx_lite::{Document, ListType, Paragraph, Run, Table};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader;
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek};
+use zip::ZipArchive;
+
+#[derive(Debug, Clone, Default)]
+pub struct Document {
+    pub paragraphs: Vec<Paragraph>,
+    pub tables: Vec<Table>,
+    pub lists: Vec<ListItem>,
+    pub headers: Vec<HeaderFooter>,
+    pub footnotes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Paragraph {
+    pub runs: Vec<Run>,
+    pub style: Option<String>,
+    pub numbering_id: Option<i64>,
+    pub numbering_level: Option<i64>,
+}
+
+impl Paragraph {
+    pub fn to_text(&self) -> String {
+        let mut s = String::new();
+        for r in &self.runs {
+            s.push_str(&r.text);
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Run {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Table {
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TableRow {
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TableCell {
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListItem {
+    pub list_type: ListType,
+    pub number: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListType {
+    Bullet,
+    Numbered,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HeaderFooter {
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Note {
+    pub paragraphs: Vec<Paragraph>,
+}
 
 pub fn is_docx(path: &str) -> bool {
     std::path::Path::new(path)
@@ -14,8 +92,484 @@ pub fn is_docx(path: &str) -> bool {
 }
 
 pub fn load_docx(path: &str) -> Result<Document, String> {
-    docx_lite::parse_document_from_path(path).map_err(|e| format!("Failed to parse DOCX: {e}"))
+    let file = File::open(path).map_err(|e| format!("Failed to open DOCX: {e}"))?;
+    parse_docx_reader(BufReader::new(file))
 }
+
+fn attr_val(e: &BytesStart<'_>, target: &str) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        let key: &str = attr.key.as_ref();
+        if key == target || key.ends_with(target) {
+            return Some(attr.value.into_owned());
+        }
+    }
+    None
+}
+
+fn flag_enabled(e: &BytesStart<'_>) -> bool {
+    match attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "none"),
+        None => true,
+    }
+}
+
+fn push_general_ref(out: &mut String, name: &str) {
+    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        if let Ok(cp) = u32::from_str_radix(hex, 16) {
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                return;
+            }
+        }
+    } else if let Some(dec) = name.strip_prefix('#') {
+        if let Ok(cp) = dec.parse::<u32>() {
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                return;
+            }
+        }
+    }
+    match name {
+        "amp" => out.push('&'),
+        "lt" => out.push('<'),
+        "gt" => out.push('>'),
+        "quot" => out.push('"'),
+        "apos" => out.push('\''),
+        _ => {}
+    }
+}
+
+fn read_zip_entry<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
+    let mut entry = archive.by_name(name).map_err(|e| format!("Missing {name}: {e}"))?;
+    let mut out = String::new();
+    entry
+        .read_to_string(&mut out)
+        .map_err(|e| format!("Failed to read {name}: {e}"))?;
+    Ok(out)
+}
+
+fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
+    let mut reader = Reader::from_str(xml);
+    let mut paragraphs = Vec::new();
+    let mut tables = Vec::new();
+
+    let mut current_para: Option<Paragraph> = None;
+    let mut current_run: Option<Run> = None;
+    let mut current_table: Option<Table> = None;
+    let mut current_row: Option<TableRow> = None;
+    let mut current_cell: Option<TableCell> = None;
+    let mut in_text = false;
+    let mut in_table = false;
+    let mut in_num_pr = false;
+    let mut in_run_pr = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "w:p" => {
+                    current_para = Some(Paragraph::default());
+                    if in_table && current_cell.is_none() {
+                        current_cell = Some(TableCell::default());
+                    }
+                }
+                "w:pStyle" => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            p.style = Some(v);
+                        }
+                    }
+                }
+                "w:numPr" => {
+                    in_num_pr = true;
+                    if let Some(ref mut p) = current_para {
+                        if p.numbering_id.is_none() {
+                            p.numbering_id = Some(1);
+                        }
+                        if p.numbering_level.is_none() {
+                            p.numbering_level = Some(0);
+                        }
+                    }
+                }
+                "w:ilvl" if in_num_pr => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            if let Ok(lvl) = v.parse::<i64>() {
+                                p.numbering_level = Some(lvl);
+                            }
+                        }
+                    }
+                }
+                "w:numId" if in_num_pr => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            if let Ok(id) = v.parse::<i64>() {
+                                p.numbering_id = Some(id);
+                            }
+                        }
+                    }
+                }
+                "w:r" => {
+                    current_run = Some(Run::default());
+                }
+                "w:rPr" => {
+                    in_run_pr = true;
+                }
+                "w:b" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.bold = flag_enabled(e);
+                    }
+                }
+                "w:i" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.italic = flag_enabled(e);
+                    }
+                }
+                "w:u" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.underline = flag_enabled(e);
+                    }
+                }
+                "w:t" => {
+                    in_text = true;
+                }
+                "w:tbl" => {
+                    in_table = true;
+                    current_table = Some(Table::default());
+                }
+                "w:tr" => {
+                    current_row = Some(TableRow::default());
+                }
+                "w:tc" => {
+                    current_cell = Some(TableCell::default());
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+                "w:pStyle" => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            p.style = Some(v);
+                        }
+                    }
+                }
+                "w:ilvl" if in_num_pr => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            if let Ok(lvl) = v.parse::<i64>() {
+                                p.numbering_level = Some(lvl);
+                            }
+                        }
+                    }
+                }
+                "w:numId" if in_num_pr => {
+                    if let Some(ref mut p) = current_para {
+                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            if let Ok(id) = v.parse::<i64>() {
+                                p.numbering_id = Some(id);
+                            }
+                        }
+                    }
+                }
+                "w:b" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.bold = flag_enabled(e);
+                    }
+                }
+                "w:i" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.italic = flag_enabled(e);
+                    }
+                }
+                "w:u" if in_run_pr || current_run.is_some() => {
+                    if let Some(ref mut r) = current_run {
+                        r.underline = flag_enabled(e);
+                    }
+                }
+                "w:br" | "w:cr" => {
+                    if let Some(ref mut r) = current_run {
+                        r.text.push('\n');
+                    }
+                }
+                "w:tab" => {
+                    if let Some(ref mut r) = current_run {
+                        r.text.push('\t');
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Text(e)) => {
+                if in_text {
+                    if let Some(ref mut r) = current_run {
+                        r.text.push_str(e.as_ref());
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_text {
+                    if let Some(ref mut r) = current_run {
+                        push_general_ref(&mut r.text, e.as_ref());
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "w:t" => {
+                    in_text = false;
+                }
+                "w:rPr" => {
+                    in_run_pr = false;
+                }
+                "w:numPr" => {
+                    in_num_pr = false;
+                }
+                "w:r" => {
+                    if let Some(run) = current_run.take() {
+                        if let Some(ref mut p) = current_para {
+                            p.runs.push(run);
+                        }
+                    }
+                }
+                "w:p" => {
+                    if let Some(p) = current_para.take() {
+                        if in_table {
+                            if let Some(ref mut cell) = current_cell {
+                                cell.paragraphs.push(p);
+                            }
+                        } else {
+                            paragraphs.push(p);
+                        }
+                    }
+                }
+                "w:tc" => {
+                    if let Some(cell) = current_cell.take() {
+                        if let Some(ref mut row) = current_row {
+                            row.cells.push(cell);
+                        }
+                    }
+                }
+                "w:tr" => {
+                    if let Some(row) = current_row.take() {
+                        if let Some(ref mut table) = current_table {
+                            table.rows.push(row);
+                        }
+                    }
+                }
+                "w:tbl" => {
+                    in_table = false;
+                    if let Some(table) = current_table.take() {
+                        tables.push(table);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("Failed to parse DOCX XML: {e}")),
+            _ => {}
+        }
+    }
+
+    Ok((paragraphs, tables))
+}
+
+fn parse_numbering(xml: &str) -> HashMap<i64, ListType> {
+    let mut abstract_types: HashMap<i64, ListType> = HashMap::new();
+    let mut num_to_abstract: HashMap<i64, i64> = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+
+    let mut cur_abstract: Option<i64> = None;
+    let mut cur_num: Option<i64> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "w:abstractNum" => {
+                    cur_abstract = attr_val(e, ":abstractNumId")
+                        .or_else(|| attr_val(e, "abstractNumId"))
+                        .and_then(|v| v.parse().ok());
+                }
+                "w:num" => {
+                    cur_num = attr_val(e, ":numId")
+                        .or_else(|| attr_val(e, "numId"))
+                        .and_then(|v| v.parse().ok());
+                }
+                "w:numFmt" => {
+                    if let Some(aid) = cur_abstract {
+                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            abstract_types.entry(aid).or_insert_with(|| {
+                                if fmt.eq_ignore_ascii_case("bullet") {
+                                    ListType::Bullet
+                                } else {
+                                    ListType::Numbered
+                                }
+                            });
+                        }
+                    }
+                }
+                "w:abstractNumId" => {
+                    if let Some(nid) = cur_num {
+                        if let Some(aid) = attr_val(e, ":val")
+                            .or_else(|| attr_val(e, "val"))
+                            .and_then(|v| v.parse().ok())
+                        {
+                            num_to_abstract.insert(nid, aid);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+                "w:numFmt" => {
+                    if let Some(aid) = cur_abstract {
+                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
+                            abstract_types.entry(aid).or_insert_with(|| {
+                                if fmt.eq_ignore_ascii_case("bullet") {
+                                    ListType::Bullet
+                                } else {
+                                    ListType::Numbered
+                                }
+                            });
+                        }
+                    }
+                }
+                "w:abstractNumId" => {
+                    if let Some(nid) = cur_num {
+                        if let Some(aid) = attr_val(e, ":val")
+                            .or_else(|| attr_val(e, "val"))
+                            .and_then(|v| v.parse().ok())
+                        {
+                            num_to_abstract.insert(nid, aid);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "w:abstractNum" => cur_abstract = None,
+                "w:num" => cur_num = None,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+
+    let mut defs = HashMap::new();
+    for (nid, aid) in num_to_abstract {
+        let lt = abstract_types.get(&aid).copied().unwrap_or(ListType::Bullet);
+        defs.insert(nid, lt);
+    }
+    defs
+}
+
+fn parse_footnotes(xml: &str) -> Vec<Note> {
+    let mut notes = Vec::new();
+    let mut reader = Reader::from_str(xml);
+    let mut cur_note: Option<Note> = None;
+    let mut cur_para: Option<Paragraph> = None;
+    let mut cur_run: Option<Run> = None;
+    let mut in_text = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "w:footnote" => {
+                    let kind = attr_val(e, ":type").or_else(|| attr_val(e, "type"));
+                    if !matches!(kind.as_deref(), Some("separator" | "continuationSeparator")) {
+                        cur_note = Some(Note::default());
+                    }
+                }
+                "w:p" if cur_note.is_some() => cur_para = Some(Paragraph::default()),
+                "w:r" if cur_para.is_some() => cur_run = Some(Run::default()),
+                "w:t" if cur_run.is_some() => in_text = true,
+                _ => {}
+            },
+            Ok(Event::Text(e)) => {
+                if in_text {
+                    if let Some(ref mut r) = cur_run {
+                        r.text.push_str(e.as_ref());
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_text {
+                    if let Some(ref mut r) = cur_run {
+                        push_general_ref(&mut r.text, e.as_ref());
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "w:t" => in_text = false,
+                "w:r" => {
+                    if let Some(r) = cur_run.take() {
+                        if let Some(ref mut p) = cur_para {
+                            p.runs.push(r);
+                        }
+                    }
+                }
+                "w:p" => {
+                    if let Some(p) = cur_para.take() {
+                        if let Some(ref mut n) = cur_note {
+                            n.paragraphs.push(p);
+                        }
+                    }
+                }
+                "w:footnote" => {
+                    if let Some(n) = cur_note.take() {
+                        if n.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
+                            notes.push(n);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    notes
+}
+
+pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> {
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Failed to parse DOCX: {e}"))?;
+    let doc_xml = read_zip_entry(&mut archive, "word/document.xml")?;
+    let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml)?;
+
+    let numbering_defs = read_zip_entry(&mut archive, "word/numbering.xml")
+        .map(|xml| parse_numbering(&xml))
+        .unwrap_or_default();
+
+    let mut lists = Vec::new();
+    let mut counters: HashMap<(i64, i64), u32> = HashMap::new();
+    for p in &paragraphs {
+        if let (Some(num_id), Some(lvl)) = (p.numbering_id, p.numbering_level) {
+            let list_type = numbering_defs.get(&num_id).copied().unwrap_or(ListType::Bullet);
+            let number = if list_type == ListType::Numbered {
+                let c = counters.entry((num_id, lvl)).or_insert(0);
+                *c += 1;
+                Some(c.to_string())
+            } else {
+                None
+            };
+            lists.push(ListItem { list_type, number });
+        }
+    }
+
+    let mut headers = Vec::new();
+    for i in 1..=3 {
+        let name = format!("word/header{i}.xml");
+        if let Ok(hdr_xml) = read_zip_entry(&mut archive, &name) {
+            if let Ok((hdr_paras, _)) = parse_paragraphs_and_tables(&hdr_xml) {
+                headers.push(HeaderFooter { paragraphs: hdr_paras });
+            }
+        }
+    }
+
+    let footnotes = read_zip_entry(&mut archive, "word/footnotes.xml")
+        .map(|xml| parse_footnotes(&xml))
+        .unwrap_or_default();
+
+    Ok(Document { paragraphs, tables, lists, headers, footnotes })
+}
+
 
 pub fn status_text(doc: &Document) -> String {
     let paras = doc.paragraphs.iter().filter(|p| !p.to_text().trim().is_empty()).count();
@@ -279,7 +833,7 @@ pub fn to_rtf(doc: &Document, colors: &Colors, width_twips: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use docx_lite::{TableCell, TableRow};
+    use std::io::{Cursor, Write as _};
 
     fn test_colors() -> Colors {
         Colors {
@@ -323,12 +877,7 @@ mod tests {
                     numbering_level: Some(0),
                 },
             ],
-            lists: vec![docx_lite::ListItem {
-                level: 0,
-                list_type: ListType::Bullet,
-                number: None,
-                text: "First item".into(),
-            }],
+            lists: vec![ListItem { list_type: ListType::Bullet, number: None }],
             tables: vec![Table {
                 rows: vec![
                     TableRow {
@@ -361,9 +910,9 @@ mod tests {
     #[test]
     fn docx_table_caps_excessive_columns() {
         let mut doc = Document::default();
-        let mut row = docx_lite::TableRow::default();
+        let mut row = TableRow::default();
         for i in 0..80 {
-            let mut cell = docx_lite::TableCell::default();
+            let mut cell = TableCell::default();
             cell.paragraphs.push(Paragraph {
                 runs: vec![Run { text: format!("c{i}"), ..Default::default() }],
                 ..Default::default()
@@ -376,5 +925,41 @@ mod tests {
         // Should cap at MAX_TABLE_COLS (64)
         assert!(rtf.contains("c63"));
         assert!(!rtf.contains("c64"));
+    }
+
+    #[test]
+    fn parse_docx_zip_round_trip() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Hello &amp; World</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Item One</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>"#).unwrap();
+            zw.start_file("word/numbering.xml", opts).unwrap();
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+  <w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>"#).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.set_position(0);
+        let doc = parse_docx_reader(buf).unwrap();
+        assert_eq!(doc.paragraphs.len(), 2);
+        assert_eq!(doc.paragraphs[0].style.as_deref(), Some("Heading1"));
+        assert_eq!(doc.paragraphs[0].to_text(), "Hello & World");
+        assert!(doc.paragraphs[1].runs[0].bold);
+        assert_eq!(doc.lists.len(), 1);
+        assert_eq!(doc.lists[0].list_type, ListType::Numbered);
+        assert_eq!(doc.lists[0].number.as_deref(), Some("1"));
+        assert_eq!(doc.tables.len(), 1);
+        assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
     }
 }

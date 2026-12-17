@@ -63,15 +63,15 @@ impl ModalMode {
     }
 }
 
-pub const OPACITY_MIN: i32 = 70;
+pub const OPACITY_MIN: i32 = 40;
 pub const OPACITY_MAX: i32 = 100;
 
-/// Clamp window opacity percentage into [70, 100].
+/// Clamp window opacity percentage into [40, 100].
 pub fn clamp_opacity(v: i32) -> i32 {
     v.clamp(OPACITY_MIN, OPACITY_MAX)
 }
 
-/// Convert clamped opacity percentage (70..=100) into a Win32 alpha byte (0..=255).
+/// Convert clamped opacity percentage (40..=100) into a Win32 alpha byte (0..=255).
 pub fn opacity_to_alpha(pct: i32) -> u8 {
     ((clamp_opacity(pct) as u32 * 255 + 50) / 100) as u8
 }
@@ -147,7 +147,7 @@ pub struct Settings {
     pub modal_mode: ModalMode,
     /// Optional Windows 11 backdrop (None / Mica / Acrylic).
     pub backdrop: Backdrop,
-    /// Window opacity percentage (70..=100; 100 = opaque / layered off).
+    /// Window opacity percentage (40..=100; 100 = opaque / layered off).
     pub opacity: i32,
     /// UI language preference (Auto / English / Simplified Chinese).
     pub language: crate::i18n::LangPref,
@@ -445,15 +445,17 @@ mod tests {
     #[test]
     fn opacity_clamping_and_alpha_mapping() {
         assert_eq!(clamp_opacity(0), OPACITY_MIN);
-        assert_eq!(clamp_opacity(69), OPACITY_MIN);
+        assert_eq!(clamp_opacity(39), OPACITY_MIN);
+        assert_eq!(clamp_opacity(40), 40);
         assert_eq!(clamp_opacity(70), 70);
         assert_eq!(clamp_opacity(85), 85);
         assert_eq!(clamp_opacity(100), OPACITY_MAX);
         assert_eq!(clamp_opacity(150), OPACITY_MAX);
 
         assert_eq!(opacity_to_alpha(100), 255);
+        assert_eq!(opacity_to_alpha(40), 102);
         assert_eq!(opacity_to_alpha(70), 179);
-        assert_eq!(opacity_to_alpha(10), 179);
+        assert_eq!(opacity_to_alpha(10), 102);
         assert_eq!(opacity_to_alpha(200), 255);
     }
 
@@ -464,6 +466,21 @@ mod tests {
         assert_eq!(Backdrop::from_dword(Backdrop::Acrylic.to_dword()), Backdrop::Acrylic);
         assert_eq!(Backdrop::from_dword(-1), Backdrop::None);
         assert_eq!(Backdrop::from_dword(99), Backdrop::None);
+    }
+
+    #[test]
+    fn opacity_clamp_and_alpha_conversion() {
+        assert_eq!(clamp_opacity(0), OPACITY_MIN);
+        assert_eq!(clamp_opacity(39), OPACITY_MIN);
+        assert_eq!(clamp_opacity(40), 40);
+        assert_eq!(clamp_opacity(73), 73);
+        assert_eq!(clamp_opacity(100), 100);
+        assert_eq!(clamp_opacity(140), OPACITY_MAX);
+        assert_eq!(opacity_to_alpha(40), 102);
+        assert_eq!(opacity_to_alpha(50), 128);
+        assert_eq!(opacity_to_alpha(85), 217);
+        assert_eq!(opacity_to_alpha(100), 255);
+        assert_eq!(opacity_to_alpha(10), opacity_to_alpha(OPACITY_MIN));
     }
 
     #[test]

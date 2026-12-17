@@ -23,6 +23,12 @@ const CLASS: &str = "RENotepadDialog";
 const SMOKE_CLASS: &str = "RENotepadSmoke";
 /// Control id of the text box, so tests can find it with GetDlgItem.
 pub const INPUT_ID: i32 = 258;
+/// Test/automation message: set slider value (wParam = i32 value) and trigger live callback.
+pub const WM_SET_SLIDER: u32 = WM_APP + 10;
+/// Test/automation message: return current slider value.
+pub const WM_GET_SLIDER: u32 = WM_APP + 11;
+/// Button id that resets the slider to `reset_value` without closing the dialog.
+pub const ID_SLIDER_RESET: i32 = 1001;
 
 // Geometry at 96 DPI, measured from Windows 11 Notepad.
 const MIN_W: i32 = 320;
@@ -39,6 +45,10 @@ const BUTTON_RADIUS: i32 = 4;
 const INPUT_GAP: i32 = 8;
 const INPUT_H: i32 = 32;
 const INPUT_PAD: i32 = 11;
+const SLIDER_GAP: i32 = 12;
+const SLIDER_H: i32 = 66;
+const SLIDER_THUMB_R: i32 = 10;
+const SLIDER_TRACK_H: i32 = 4;
 const TITLE_PX: i32 = 20;
 const TEXT_PX: i32 = 14;
 /// How dark the owner gets behind the dialog (0-255).
@@ -53,6 +63,16 @@ pub struct Input<'a> {
     pub check: &'a dyn Fn(&str) -> Result<(), String>,
 }
 
+pub struct Slider<'a> {
+    pub min: i32,
+    pub max: i32,
+    pub value: i32,
+    pub reset_value: i32,
+    pub on_change: &'a dyn Fn(i32),
+}
+
+type SliderCallback = (*const (), unsafe fn(*const (), i32));
+
 pub struct Spec<'a> {
     pub title: &'a str,
     pub text: &'a str,
@@ -62,6 +82,8 @@ pub struct Spec<'a> {
     /// The app icon beside the title.
     pub icon: bool,
     pub input: Option<Input<'a>>,
+    /// Optional native Windows 11-styled slider with live percentage readout.
+    pub slider: Option<Slider<'a>>,
     /// Optional clickable link (display_text, url) shown below the body text.
     pub link: Option<(&'a str, &'a str)>,
 }
@@ -69,6 +91,7 @@ pub struct Spec<'a> {
 pub struct Answer {
     pub id: i32,
     pub input: String,
+    pub slider_value: i32,
 }
 
 struct Colors {
@@ -186,9 +209,10 @@ fn button_columns(n: usize, content: i32, gap: i32) -> Vec<(i32, i32)> {
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Input,
+    Slider,
     Button(usize),
 }
 
@@ -215,9 +239,22 @@ struct State {
     link_hover: Cell<bool>,
     link_pressed: Cell<bool>,
     input_rc: Option<RECT>,
+    slider_rc: Option<RECT>,
+    slider_track_rc: Option<RECT>,
+    slider_min: i32,
+    slider_max: i32,
+    slider_reset: i32,
+    slider_value: Cell<i32>,
+    slider_hover: Cell<bool>,
+    slider_dragging: Cell<bool>,
+    slider_thumb_r: i32,
+    slider_track_h: i32,
+    /// Type-erased callback pointer valid for the duration of `show()`.
+    slider_cb: Option<SliderCallback>,
     buttons: Vec<Button>,
     title_font: HFONT,
     text_font: HFONT,
+    value_font: HFONT,
     colors: &'static Colors,
     accent: COLORREF,
     radius: i32,
@@ -283,6 +320,7 @@ impl State {
         let s = |v: i32| muldiv(v, dpi as i32, 96);
         let title_font = theme::font_weight(theme::ui_face(), TITLE_PX, dpi, 600);
         let text_font = theme::font(theme::ui_face(), TEXT_PX, dpi);
+        let value_font = theme::font_weight(theme::ui_face(), 16, dpi, 600);
         let title: Vec<u16> = spec.title.encode_utf16().collect();
         let text: Vec<u16> = spec.text.encode_utf16().collect();
         let icon_off = if spec.icon { s(ICON + ICON_GAP) } else { 0 };
@@ -319,6 +357,33 @@ impl State {
             y = rc.bottom;
             rc
         });
+        let slider_thumb_r = s(SLIDER_THUMB_R).max(7);
+        let slider_track_h = s(SLIDER_TRACK_H).max(3);
+        let (slider_rc, slider_track_rc, slider_min, slider_max, slider_reset, slider_val, slider_cb) =
+            if let Some(sl) = &spec.slider {
+                y += s(SLIDER_GAP);
+                let rc = RECT { left: s(PAD), top: y, right: w - s(PAD), bottom: y + s(SLIDER_H) };
+                let track_y = rc.top + s(24) + s(12);
+                let trc = RECT {
+                    left: rc.left + slider_thumb_r,
+                    top: track_y - slider_track_h / 2,
+                    right: rc.right - slider_thumb_r,
+                    bottom: track_y - slider_track_h / 2 + slider_track_h,
+                };
+                y = rc.bottom;
+                let min = sl.min.min(sl.max);
+                let max = sl.max.max(min + 1);
+                let val = sl.value.clamp(min, max);
+                let rst = sl.reset_value.clamp(min, max);
+                unsafe fn trampoline(ctx: *const (), v: i32) {
+                    let f = &*(ctx as *const &dyn Fn(i32));
+                    f(v);
+                }
+                let cb_ptr: *const &dyn Fn(i32) = &sl.on_change;
+                (Some(rc), Some(trc), min, max, rst, val, Some((cb_ptr.cast(), trampoline as unsafe fn(*const (), i32))))
+            } else {
+                (None, None, 0, 100, 100, 100, None)
+            };
         let body_h = y + s(PAD);
         let buttons_top = body_h + 1 + s(PAD);
         let buttons = spec
@@ -355,16 +420,34 @@ impl State {
             link_hover: Cell::new(false),
             link_pressed: Cell::new(false),
             input_rc,
+            slider_rc,
+            slider_track_rc,
+            slider_min,
+            slider_max,
+            slider_reset,
+            slider_value: Cell::new(slider_val),
+            slider_hover: Cell::new(false),
+            slider_dragging: Cell::new(false),
+            slider_thumb_r,
+            slider_track_h,
+            slider_cb,
             buttons,
             title_font,
             text_font,
+            value_font,
             colors: if dark { &DARK } else { &LIGHT },
             accent: accent(dark),
             radius: s(BUTTON_RADIUS),
             cancel: cancel_id(spec.buttons),
             own_border: Cell::new(false),
             edit: Cell::new(std::ptr::null_mut()),
-            focus: Cell::new(if spec.input.is_some() { Focus::Input } else { Focus::Button(0) }),
+            focus: Cell::new(if spec.input.is_some() {
+                Focus::Input
+            } else if spec.slider.is_some() {
+                Focus::Slider
+            } else {
+                Focus::Button(0)
+            }),
             hover: Cell::new(None),
             pressed: Cell::new(None),
             tracking: Cell::new(false),
@@ -382,10 +465,45 @@ impl State {
         self.link_rc.is_some_and(|rc| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom)
     }
 
+    fn slider_hit(&self, x: i32, y: i32) -> bool {
+        self.slider_track_rc.is_some_and(|trc| {
+            let pad = self.slider_thumb_r + 4;
+            let cy = (trc.top + trc.bottom) / 2;
+            x >= trc.left - pad && x <= trc.right + pad && (y - cy).abs() <= pad
+        })
+    }
+
+    fn slider_x_to_val(&self, x: i32) -> i32 {
+        let Some(trc) = self.slider_track_rc else { return self.slider_value.get() };
+        let span = (trc.right - trc.left).max(1);
+        let rel = (x - trc.left).clamp(0, span);
+        let range = (self.slider_max - self.slider_min).max(1);
+        self.slider_min + ((rel as i64 * range as i64 + (span as i64) / 2) / span as i64) as i32
+    }
+
+    fn slider_thumb_x(&self) -> i32 {
+        let Some(trc) = self.slider_track_rc else { return 0 };
+        let span = (trc.right - trc.left).max(1);
+        let range = (self.slider_max - self.slider_min).max(1);
+        let cur = self.slider_value.get().clamp(self.slider_min, self.slider_max);
+        trc.left + (((cur - self.slider_min) as i64 * span as i64 + (range as i64) / 2) / range as i64) as i32
+    }
+
+    unsafe fn set_slider(&self, dlg: HWND, val: i32) {
+        let clamped = val.clamp(self.slider_min, self.slider_max);
+        if self.slider_value.replace(clamped) != clamped {
+            if let Some((ctx, f)) = self.slider_cb {
+                f(ctx, clamped);
+            }
+            InvalidateRect(dlg, std::ptr::null(), 0);
+        }
+    }
+
     /// Tab order: the text box, then the buttons.
     fn focus_order(&self) -> Vec<Focus> {
         let input = self.input_rc.map(|_| Focus::Input);
-        input.into_iter().chain((0..self.buttons.len()).map(Focus::Button)).collect()
+        let slider = self.slider_rc.map(|_| Focus::Slider);
+        input.into_iter().chain(slider).chain((0..self.buttons.len()).map(Focus::Button)).collect()
     }
 }
 
@@ -394,6 +512,7 @@ impl Drop for State {
         unsafe {
             DeleteObject(self.title_font);
             DeleteObject(self.text_font);
+            DeleteObject(self.value_font);
             if !self.icon.is_null() {
                 DestroyIcon(self.icon);
             }
@@ -420,7 +539,7 @@ unsafe fn set_focus(st: &State, dlg: HWND, f: Focus) {
                 SetFocus(edit);
                 SendMessageW(edit, EM_SETSEL, 0, -1);
             }
-            Focus::Button(_) => {
+            Focus::Slider | Focus::Button(_) => {
                 SetFocus(dlg);
             }
         }
@@ -450,7 +569,7 @@ unsafe fn pre_translate(st: &State, dlg: HWND, msg: &MSG) -> bool {
             VK_RETURN => {
                 st.request.set(Some(match focus {
                     Focus::Button(i) => i,
-                    Focus::Input => 0,
+                    Focus::Input | Focus::Slider => 0,
                 }));
                 true
             }
@@ -463,7 +582,7 @@ unsafe fn pre_translate(st: &State, dlg: HWND, msg: &MSG) -> bool {
                     st.request.set(Some(i));
                     true
                 }
-                Focus::Input => false,
+                Focus::Input | Focus::Slider => false,
             },
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => match focus {
                 Focus::Button(i) => {
@@ -472,8 +591,26 @@ unsafe fn pre_translate(st: &State, dlg: HWND, msg: &MSG) -> bool {
                     set_focus(st, dlg, Focus::Button(j));
                     true
                 }
+                Focus::Slider => {
+                    let delta = match msg.wParam as u16 {
+                        VK_RIGHT | VK_UP => 1,
+                        _ => -1,
+                    };
+                    st.set_slider(dlg, st.slider_value.get() + delta);
+                    true
+                }
                 Focus::Input => false,
             },
+            VK_PRIOR | VK_NEXT | VK_HOME | VK_END if focus == Focus::Slider => {
+                let next = match msg.wParam as u16 {
+                    VK_PRIOR => st.slider_value.get() + 5,
+                    VK_NEXT => st.slider_value.get() - 5,
+                    VK_HOME => st.slider_min,
+                    _ => st.slider_max,
+                };
+                st.set_slider(dlg, next);
+                true
+            }
             _ => false,
         },
         WM_SYSKEYDOWN if msg.wParam as u16 == VK_MENU => {
@@ -558,17 +695,17 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
         // A see-through owner (the UI tests' "ghost") gets a see-through dialog that
         // doesn't take the focus.
         let root_ex = if root.is_null() { 0 } else { GetWindowLongW(root, GWL_EXSTYLE) as u32 };
+        let quiet = root_ex & WS_EX_TRANSPARENT != 0;
         let mut root_alpha = 255u8;
-        if root_ex & WS_EX_LAYERED != 0 {
+        if quiet && root_ex & WS_EX_LAYERED != 0 {
             let mut flags = 0;
             if GetLayeredWindowAttributes(root, std::ptr::null_mut(), &mut root_alpha, &mut flags) == 0 || flags & LWA_ALPHA == 0 {
                 root_alpha = 255;
             }
         }
-        let quiet = root_ex & WS_EX_TRANSPARENT != 0;
 
         let depth = DEPTH.with(|d| d.replace(d.get() + 1));
-        let smoke = if depth == 0 && !root.is_null() && IsWindowVisible(root) != 0 && IsIconic(root) == 0 {
+        let smoke = if depth == 0 && spec.slider.is_none() && !root.is_null() && IsWindowVisible(root) != 0 && IsIconic(root) == 0 {
             create_smoke(root, (SMOKE_ALPHA * root_alpha as u32).div_ceil(255))
         } else {
             std::ptr::null_mut()
@@ -645,11 +782,15 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
                 break id;
             }
             if let Some(i) = st.request.take() {
+                if spec.slider.is_some() && st.buttons[i].id == ID_SLIDER_RESET {
+                    st.set_slider(dlg, st.slider_reset);
+                    continue;
+                }
                 let ok = match (&spec.input, i) {
                     (Some(input), 0) => match (input.check)(&crate::dialogs::get_text(st.edit.get())) {
                         Ok(()) => true,
                         Err(e) => {
-                            show(dlg, &Spec { title: spec.title, text: &e, buttons: &[("OK", IDOK)], icon: false, input: None, link: None });
+                            show(dlg, &Spec { title: spec.title, text: &e, buttons: &[("OK", IDOK)], icon: false, input: None, slider: None, link: None });
                             set_focus(&st, dlg, Focus::Input);
                             false
                         }
@@ -673,6 +814,7 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
             DispatchMessageW(&msg);
         };
         let input = if st.edit.get().is_null() { String::new() } else { crate::dialogs::get_text(st.edit.get()) };
+        let slider_value = st.slider_value.get();
 
         for w in disabled.into_iter().rev() {
             EnableWindow(w, 1);
@@ -686,7 +828,7 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
         if let Some(code) = quit {
             PostQuitMessage(code);
         }
-        Answer { id, input }
+        Answer { id, input, slider_value }
     }
 }
 
@@ -732,6 +874,65 @@ unsafe fn paint(st: &State, hdc: HDC) {
         theme::round_rect(hdc, inner, r - 1, false, if focused { c.input_focus } else { c.input_rest }, c.input_border);
         let (line, color) = if focused { (2, st.accent) } else { (1, c.input_bottom) };
         theme::fill(hdc, &RECT { left: rc.left + r, top: rc.bottom - line, right: rc.right - r, bottom: rc.bottom }, color);
+    }
+
+    if let (Some(rc), Some(trc)) = (st.slider_rc, st.slider_track_rc) {
+        let dpi = GetDeviceCaps(hdc, LOGPIXELSX as i32).max(96);
+        let sc = |v: i32| muldiv(v, dpi, 96);
+        let val = st.slider_value.get();
+        // Live percentage readout on the top-right of the slider block.
+        let pct_str: Vec<u16> = format!("{val}%").encode_utf16().collect();
+        let mut pct_rc = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + sc(22) };
+        SelectObject(hdc, st.value_font);
+        SetTextColor(hdc, c.title);
+        DrawTextW(hdc, pct_str.as_ptr(), pct_str.len() as i32, &mut pct_rc, DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_NOPREFIX);
+
+        // Unfilled and accent-filled track pill.
+        let track_r = (st.slider_track_h / 2).max(1);
+        let thumb_x = st.slider_thumb_x();
+        theme::round_rect(hdc, trc, track_r, false, c.input_bottom, c.body);
+        if thumb_x > trc.left + 1 {
+            let fill_rc = RECT { left: trc.left, top: trc.top, right: thumb_x.min(trc.right), bottom: trc.bottom };
+            theme::round_rect(hdc, fill_rc, track_r, false, st.accent, c.body);
+        }
+
+        // Circular thumb: outer ring + inner accent dot.
+        let cy = (trc.top + trc.bottom) / 2;
+        let r_out = st.slider_thumb_r;
+        let r_in = if st.slider_dragging.get() {
+            (r_out * 42 / 100).max(3)
+        } else if st.slider_hover.get() {
+            (r_out * 64 / 100).max(5)
+        } else {
+            (r_out * 52 / 100).max(4)
+        };
+        let pen_col = if focus == Focus::Slider { c.focus_outer } else { c.border };
+        let pen = CreatePen(PS_SOLID, 1, pen_col);
+        let br_out = CreateSolidBrush(c.button);
+        let old_pen = SelectObject(hdc, pen);
+        let old_br = SelectObject(hdc, br_out);
+        Ellipse(hdc, thumb_x - r_out, cy - r_out, thumb_x + r_out, cy + r_out);
+        let pen_in = CreatePen(PS_NULL, 0, 0);
+        let br_in = CreateSolidBrush(st.accent);
+        SelectObject(hdc, pen_in);
+        SelectObject(hdc, br_in);
+        Ellipse(hdc, thumb_x - r_in, cy - r_in, thumb_x + r_in, cy + r_in);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_br);
+        DeleteObject(pen);
+        DeleteObject(br_out);
+        DeleteObject(pen_in);
+        DeleteObject(br_in);
+
+        // Min / Max scale labels below the track.
+        SelectObject(hdc, st.text_font);
+        SetTextColor(hdc, c.button_text_pressed);
+        let min_s: Vec<u16> = format!("{}%", st.slider_min).encode_utf16().collect();
+        let max_s: Vec<u16> = format!("{}%", st.slider_max).encode_utf16().collect();
+        let mut min_rc = RECT { left: rc.left, top: cy + r_out + sc(4), right: rc.left + sc(60), bottom: rc.bottom };
+        let mut max_rc = RECT { left: rc.right - sc(60), top: cy + r_out + sc(4), right: rc.right, bottom: rc.bottom };
+        DrawTextW(hdc, min_s.as_ptr(), min_s.len() as i32, &mut min_rc, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX);
+        DrawTextW(hdc, max_s.as_ptr(), max_s.len() as i32, &mut max_rc, DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_NOPREFIX);
     }
 
     let one = muldiv(1, GetDeviceCaps(hdc, LOGPIXELSX as i32), 96).max(1);
@@ -806,7 +1007,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if wparam & 0xFFFF != WA_INACTIVE as usize {
                 match st.focus.get() {
                     Focus::Input => SetFocus(st.edit.get()),
-                    Focus::Button(_) => SetFocus(hwnd),
+                    Focus::Slider | Focus::Button(_) => SetFocus(hwnd),
                 };
             }
             0
@@ -816,7 +1017,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 ScreenToClient(hwnd, &mut pt);
-                if st.link_at(pt.x, pt.y) {
+                if st.link_at(pt.x, pt.y) || st.slider_hit(pt.x, pt.y) {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
                     return 1;
                 }
@@ -825,9 +1026,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEMOVE => {
             let (x, y) = point();
+            if st.slider_dragging.get() {
+                st.set_slider(hwnd, st.slider_x_to_val(x));
+                return 0;
+            }
             let hit = st.button_at(x, y);
             let lh = st.link_at(x, y);
-            if st.hover.replace(hit) != hit || st.link_hover.replace(lh) != lh {
+            let sh = st.slider_hit(x, y);
+            if st.hover.replace(hit) != hit || st.link_hover.replace(lh) != lh || st.slider_hover.replace(sh) != sh {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             if !st.tracking.replace(true) {
@@ -840,14 +1046,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             st.tracking.set(false);
             let b_chg = st.hover.replace(None).is_some();
             let l_chg = st.link_hover.replace(false);
-            if b_chg || l_chg {
+            let s_chg = st.slider_hover.replace(false);
+            if b_chg || l_chg || s_chg {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point();
-            if st.link_at(x, y) {
+            if st.slider_hit(x, y) {
+                st.slider_dragging.set(true);
+                st.slider_hover.set(true);
+                set_focus(st, hwnd, Focus::Slider);
+                SetCapture(hwnd);
+                st.set_slider(hwnd, st.slider_x_to_val(x));
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if st.link_at(x, y) {
                 st.link_pressed.set(true);
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -860,7 +1074,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
-            if st.link_pressed.replace(false) {
+            if st.slider_dragging.replace(false) {
+                ReleaseCapture();
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if st.link_pressed.replace(false) {
                 ReleaseCapture();
                 let (x, y) = point();
                 if st.link_at(x, y) && !st.link_url.is_empty() {
@@ -882,11 +1099,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CAPTURECHANGED => {
             let b_chg = st.pressed.take().is_some();
             let l_chg = st.link_pressed.replace(false);
-            if b_chg || l_chg {
+            let s_chg = st.slider_dragging.replace(false);
+            if b_chg || l_chg || s_chg {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
+        WM_SET_SLIDER => {
+            if st.slider_rc.is_some() {
+                st.set_slider(hwnd, wparam as i32);
+                wake(hwnd);
+            }
+            st.slider_value.get() as LRESULT
+        }
+        WM_GET_SLIDER => st.slider_value.get() as LRESULT,
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let code = ((wparam >> 16) & 0xFFFF) as u32;

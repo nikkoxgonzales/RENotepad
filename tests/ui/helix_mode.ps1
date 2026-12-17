@@ -81,11 +81,11 @@ try {
   $sbOff = New-Object System.Text.StringBuilder 256
   $sbVim = New-Object System.Text.StringBuilder 256
   $sbHelix = New-Object System.Text.StringBuilder 256
-  [Z.HelixWin]::GetMenuStringW($hMenu, 91, $sbOff, 256, 0) | Out-Null
-  [Z.HelixWin]::GetMenuStringW($hMenu, 92, $sbVim, 256, 0) | Out-Null
-  [Z.HelixWin]::GetMenuStringW($hMenu, 93, $sbHelix, 256, 0) | Out-Null
-  $stateOff = [Z.HelixWin]::GetMenuState($hMenu, 91, 0)
-  $stateHelix = [Z.HelixWin]::GetMenuState($hMenu, 93, 0)
+  [Z.HelixWin]::GetMenuStringW($hMenu, 93, $sbOff, 256, 0) | Out-Null
+  [Z.HelixWin]::GetMenuStringW($hMenu, 94, $sbVim, 256, 0) | Out-Null
+  [Z.HelixWin]::GetMenuStringW($hMenu, 95, $sbHelix, 256, 0) | Out-Null
+  $stateOff = [Z.HelixWin]::GetMenuState($hMenu, 93, 0)
+  $stateHelix = [Z.HelixWin]::GetMenuState($hMenu, 95, 0)
   [Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 150
 
@@ -97,8 +97,8 @@ try {
   Check 'Modal editing Helix defaults unchecked' (($stateHelix -band 0x8) -eq 0) $true
   Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('HELIX')) $true
 
-  # Enable Modal editing › Helix (IDM_MODAL_HELIX = 93)
-  Cmd $main 93
+  # Enable Modal editing › Helix (IDM_MODAL_HELIX = 95)
+  Cmd $main 95
   Start-Sleep -Milliseconds 150
   Check 'Status bar displays HELIX NOR when enabled' (Status-Text $main).StartsWith('HELIX NOR') $true
 

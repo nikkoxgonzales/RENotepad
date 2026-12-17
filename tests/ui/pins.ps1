@@ -45,12 +45,23 @@ try {
 
   # The menus run the same code in a child process.
   [Pins.L]::Clear($to)
+  [Pins.L]::ClearRecent($to)
+  $env:RENOTEPAD_PINS_TO = $to
   $p = Start-Process $Exe -ArgumentList "`"$extra`"" -WindowStyle Hidden -PassThru
   $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value)
   Show-Ghost $main
+  # Opening a file populates the Jump List RECENT category asynchronously.
+  $deadline = (Get-Date).AddSeconds(10)
+  while (([Pins.L]::Recent($to) | Where-Object { $_ -ieq $extra }).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  Check 'opening a file populates Jump List Recent' (([Pins.L]::Recent($to) | Where-Object { $_ -ieq $extra }).Count -ge 1) $true
   Cmd $main 52 # File > Pin to jump list
   $deadline = (Get-Date).AddSeconds(10); while ([Pins.L]::Pinned($to).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
   Check 'File > Pin to jump list pins the open file' (([Pins.L]::Pinned($to)) -join ',') $extra
+  # Pinning a historical recent item via File > Recent files > Pin recent file to jump list (IDM_RECENT_PIN = 300).
+  [Pins.L]::Clear($to)
+  Cmd $main 300
+  $deadline = (Get-Date).AddSeconds(10); while ([Pins.L]::Pinned($to).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  Check 'Pin recent file submenu pins historical item' (([Pins.L]::Pinned($to)) -join ',') $extra
   Cmd $main 51 # Settings > Import pinned files from Notepad
   $dlg = Wait-Top $p.Id 'RENotepadDialog' 'Import pinned files from Notepad'
   Check 'menu import answers with a dialog' ($dlg -ne [IntPtr]::Zero) $true

@@ -69,10 +69,10 @@ try {
   $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value)
   $hMenu = [Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
   $sb = New-Object System.Text.StringBuilder 256
-  [Z.VimWin]::GetMenuStringW($hMenu, 92, $sb, 256, 0) | Out-Null
+  [Z.VimWin]::GetMenuStringW($hMenu, 94, $sb, 256, 0) | Out-Null
   $zhVimLabel = $sb.ToString()
-  $stateOff = [Z.VimWin]::GetMenuState($hMenu, 91, 0)
-  $stateVim = [Z.VimWin]::GetMenuState($hMenu, 92, 0)
+  $stateOff = [Z.VimWin]::GetMenuState($hMenu, 93, 0)
+  $stateVim = [Z.VimWin]::GetMenuState($hMenu, 94, 0)
   [Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 150
 
@@ -81,8 +81,8 @@ try {
   Check 'Modal editing Vim defaults unchecked' (($stateVim -band 0x8) -eq 0) $true
   Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('NORMAL')) $true
 
-  # Enable Modal editing › Vim (IDM_MODAL_VIM = 92)
-  Cmd $main 92
+  # Enable Modal editing › Vim (IDM_MODAL_VIM = 94)
+  Cmd $main 94
   Start-Sleep -Milliseconds 150
   Check 'Status bar displays NORMAL when enabled' (Status-Text $main).StartsWith('NORMAL') $true
 
