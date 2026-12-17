@@ -7,11 +7,18 @@
 //! as typing.
 
 /// At `pos`, the text `removed` became `inserted`.
+///
+/// `bm_before`/`bm_after` are set only on a log-filter step (see
+/// `bookmarks::filter_lines`): the bookmark sets before and after the
+/// filter. Undo restores `bm_before`, redo restores `bm_after`. They are
+/// line numbers (0-based) so this module stays free of the bookmark type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub pos: usize,
     pub removed: Vec<u16>,
     pub inserted: Vec<u16>,
+    pub bm_before: Option<Vec<usize>>,
+    pub bm_after: Option<Vec<usize>>,
 }
 
 /// The one changed range between two texts, or None when they are equal.
@@ -39,7 +46,7 @@ pub fn diff(old: &[u16], new: &[u16]) -> Option<Change> {
     while suf < max_suf && old[old.len() - suf - 1] == new[new.len() - suf - 1] {
         suf += 1;
     }
-    Some(Change { pos: pre, removed: old[pre..old.len() - suf].to_vec(), inserted: new[pre..new.len() - suf].to_vec() })
+    Some(Change { pos: pre, removed: old[pre..old.len() - suf].to_vec(), inserted: new[pre..new.len() - suf].to_vec(), bm_before: None, bm_after: None })
 }
 
 /// Apply `c` to `text`, which must be the text that `c` started from.
@@ -193,6 +200,30 @@ impl History {
     }
 }
 
+/// Tag a freshly recorded filter step with its before/after bookmarks.
+/// The step must be the top of the undo stack.
+pub fn tag_undo_top(h: &mut History, before: Vec<usize>, after: Vec<usize>) {
+    if let Some(t) = h.undo.last_mut() {
+        t.bm_before = Some(before);
+        t.bm_after = Some(after);
+    }
+}
+
+/// Tag the top redo step (the step Undo just created). Same fields, so
+/// the next Redo restores the after-filter bookmarks.
+pub fn tag_redo_top(h: &mut History, before: Vec<usize>, after: Vec<usize>) {
+    if let Some(t) = h.redo.last_mut() {
+        t.bm_before = Some(before);
+        t.bm_after = Some(after);
+    }
+}
+
+/// The bookmark set Undo (or Redo, when `redo` is set) restores for a
+/// filter step, swapped as the step moves between the stacks.
+pub fn filter_bookmarks_for(c: &Change, redo: bool) -> Option<Vec<usize>> {
+    if redo { c.bm_after.clone() } else { c.bm_before.clone() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,7 +233,7 @@ mod tests {
     }
 
     fn ch(pos: usize, removed: &str, inserted: &str) -> Change {
-        Change { pos, removed: w(removed), inserted: w(inserted) }
+        Change { pos, removed: w(removed), inserted: w(inserted), bm_before: None, bm_after: None }
     }
 
     /// Take back `c` in `text`, like app.rs does, and return the change that it made.
@@ -330,6 +361,28 @@ mod tests {
         assert!(!h.can_redo());
         h.pop_undo();
         assert!(h.modified());
+    }
+
+    #[test]
+    fn filter_step_carries_and_swaps_bookmarks() {
+        // A filter step tagged with before/after: undo restores before,
+        // redo restores after, and retagging keeps the pair for the
+        // opposite direction.
+        let mut h = History::default();
+        h.reset();
+        h.record(ch(0, "", "x"));
+        tag_undo_top(&mut h, vec![1, 3], vec![0, 1]);
+        let c = h.pop_undo().unwrap();
+        assert_eq!(filter_bookmarks_for(&c, false), Some(vec![1, 3]));
+        assert_eq!(filter_bookmarks_for(&c, true), Some(vec![0, 1]));
+        h.undone(c.clone());
+        tag_redo_top(&mut h, vec![1, 3], vec![0, 1]);
+        let c2 = h.pop_redo().unwrap();
+        assert_eq!(filter_bookmarks_for(&c2, true), Some(vec![0, 1]));
+        h.redone(c2.clone());
+        tag_undo_top(&mut h, vec![1, 3], vec![0, 1]);
+        let c3 = h.pop_undo().unwrap();
+        assert_eq!(filter_bookmarks_for(&c3, false), Some(vec![1, 3]));
     }
 
     #[test]

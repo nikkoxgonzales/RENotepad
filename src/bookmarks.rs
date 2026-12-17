@@ -46,6 +46,27 @@ impl Bookmarks {
         }
     }
 
+    /// The bookmarks after log filtering: every kept line is bookmarked when
+    /// unbookmarked lines were removed, and none are when bookmarked lines
+    /// were deleted. Kept-count is the line count after the filter.
+    pub fn after_filter(keep_bookmarked: bool, kept_count: usize) -> Bookmarks {
+        let mut bm = Bookmarks::default();
+        if keep_bookmarked {
+            bm.set_range(kept_count);
+        }
+        bm
+    }
+
+    /// The bookmarked lines, ascending. Undo/redo of a log filter carry
+    /// these instead of a Bookmarks value, so undo::Change stays free of it.
+    pub fn line_numbers(&self) -> Vec<usize> {
+        self.lines.iter().copied().collect()
+    }
+
+    pub fn from_line_numbers(lines: &[usize]) -> Bookmarks {
+        Bookmarks { lines: lines.iter().copied().collect() }
+    }
+
     /// Return the next bookmarked line strictly after `current`, wrapping to the first.
     pub fn next(&self, current: usize) -> Option<usize> {
         if self.lines.is_empty() {
@@ -95,18 +116,29 @@ impl Bookmarks {
                     updated.insert(ln);
                 }
             } else {
-                // Line breaks were removed spanning start_line..=(start_line + removed_lines)
+                // Line breaks were removed spanning start_line..=(start_line + removed_lines).
+                // The removed text touched lines start_line..=end_removed.
                 let end_removed = start_line.saturating_add(removed_lines);
-                if ln == start_line {
-                    if !at_line_start {
-                        updated.insert(ln);
-                    }
-                    // If deleted starting at column 0 of a bookmarked line, the bookmark is removed.
-                } else if ln > end_removed {
+                if ln > end_removed {
                     let shifted = (ln as isize + delta).max(0) as usize;
                     updated.insert(shifted);
+                } else if inserted_lines == 0 {
+                    // Pure deletion: the touched lines merged into start_line.
+                    // Only a bookmark on that surviving line (not deleted from
+                    // its column 0) stays; the rest were on deleted lines.
+                    if ln == start_line && !at_line_start {
+                        updated.insert(ln);
+                    }
+                } else {
+                    // Replacement: map each touched line onto the inserted
+                    // span, clamped. An equal line count (EOL conversion,
+                    // Sort lines, multiline Replace All) keeps every
+                    // bookmark on its own line; a shorter replacement lands
+                    // interior bookmarks on its last line instead of
+                    // dropping them.
+                    let offset = (ln - start_line).min(inserted_lines);
+                    updated.insert(start_line.saturating_add(offset));
                 }
-                // Bookmarks strictly inside (start_line..=end_removed) were on deleted lines.
             }
         }
         self.lines = updated;
@@ -334,5 +366,69 @@ mod tests {
         assert_eq!(line_and_col_at(&t, 3), (1, true));
         assert_eq!(line_and_col_at(&t, 5), (2, true));
         assert_eq!(line_and_col_at(&t, 7), (3, true));
+    }
+
+    #[test]
+    fn eol_conversion_and_equal_count_replace_preserve_bookmarks() {
+        // CRLF -> LF over the whole document: same line count, so every
+        // bookmark stays on its line, including line 0.
+        let removed = count_newlines(&u16s("a\r\nb\r\nc\r\nd\r\ne"));
+        let inserted = count_newlines(&u16s("a\nb\nc\nd\ne"));
+        assert_eq!(removed, inserted);
+        let mut bm = Bookmarks::default();
+        bm.toggle(0);
+        bm.toggle(1);
+        bm.toggle(3);
+        bm.adjust_for_edit(0, false, removed, inserted);
+        assert!(bm.contains(0));
+        assert!(bm.contains(1));
+        assert!(bm.contains(3));
+        assert_eq!(bm.len(), 3);
+
+        // Equal-count replacement in the middle (Sort lines, Replace All).
+        let mut bm = Bookmarks::default();
+        bm.toggle(1);
+        bm.toggle(2);
+        bm.toggle(5);
+        bm.adjust_for_edit(1, true, 2, 2);
+        assert!(bm.contains(1));
+        assert!(bm.contains(2));
+        assert!(bm.contains(5));
+        assert_eq!(bm.len(), 3);
+    }
+
+    #[test]
+    fn unequal_replace_clamps_interior_bookmarks_and_shifts_the_rest() {
+        // Lines 1..=3 replaced by 2 lines (1 line break): interior
+        // bookmarks land on the inserted span, line 5 shifts up by one.
+        let mut bm = Bookmarks::default();
+        bm.toggle(1);
+        bm.toggle(2);
+        bm.toggle(3);
+        bm.toggle(5);
+        bm.adjust_for_edit(1, true, 2, 1);
+        assert!(bm.contains(1));
+        assert!(bm.contains(2));
+        assert!(bm.contains(4));
+        assert_eq!(bm.len(), 3);
+
+        // Pure deletion still drops bookmarks on deleted lines: lines 1
+        // and 2 go, and the bookmark on line 4 shifts to line 2.
+        let mut bm = Bookmarks::default();
+        bm.toggle(1);
+        bm.toggle(2);
+        bm.toggle(4);
+        bm.adjust_for_edit(1, true, 2, 0);
+        assert_eq!(bm.len(), 1);
+        assert!(bm.contains(2));
+        assert!(!bm.contains(1));
+    }
+
+    #[test]
+    fn after_filter_sets_the_post_filter_bookmarks() {
+        let keep = Bookmarks::after_filter(true, 3);
+        assert_eq!(keep.len(), 3);
+        assert!(keep.contains(0) && keep.contains(2));
+        assert!(Bookmarks::after_filter(false, 3).is_empty());
     }
 }
