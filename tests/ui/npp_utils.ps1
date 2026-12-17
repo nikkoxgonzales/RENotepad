@@ -57,6 +57,7 @@ try {
 
   # 1. Status-bar EOL & Encoding switchers
   SetContent $e "one`r`ntwo`r`nthree"
+  $wantTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
   Cmd $main $IDM_EOL_LF
   Check 'EOL switched to Unix (LF)' ((StatusText $main).Contains('Unix (LF)')) $true
   Check 'EOL switch marks modified' ([int][Q]::SendMessageW($e, $EM_GETMODIFY, [IntPtr]::Zero, [IntPtr]::Zero)) 1
@@ -126,6 +127,31 @@ try {
   Cmd $main $IDM_UNDO
   Check 'Undo sort descending' (Text $e) "apple`r`nbanana`r`ncherry"
 
+  # 5. Whole-doc ops preserve caret + scroll (bug #59/#63): caret on line 40,
+  # scroll to line 40, then EOL conversion and Trim must not jump to line 1.
+  $many2 = (1..60 | ForEach-Object { "line_$_   " }) -join "`r`n"
+  SetContent $e $many2
+  $t0 = Text $e
+  $i40 = $t0.IndexOf('line_40') + 3
+  SetSel $e $i40 $i40
+  $curTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  [Q]::SendMessageW($e, $EM_LINESCROLL, [IntPtr]::Zero, [IntPtr](45 - $curTop)) | Out-Null
+  $wantTop = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'Scrolled viewport before whole-doc ops' ($wantTop -ge 30) $true
+  Start-Sleep -Milliseconds 200
+  Cmd $main $IDM_EOL_LF
+  Start-Sleep -Milliseconds 200
+  $topAfterEol = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'EOL conversion keeps viewport near line 40 (top>=35 if control scrolls caret into view)' ($topAfterEol -ge $wantTop - 2 -and $topAfterEol -le $wantTop + 2) $true
+  Check 'EOL conversion keeps caret on line 40' ((StatusText $main) -match 'Ln 40') $true
+  $selAfterEol = Sel $e
+  $wantAfterEol = $i40 - 39
+  Check 'EOL conversion keeps caret column on line 40' $selAfterEol "$wantAfterEol-$wantAfterEol"
+  Cmd $main $IDM_LINE_TRIM_TRAILING
+  Start-Sleep -Milliseconds 200
+  $topAfterTrim = [int][Q]::SendMessageW($e, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'Trim trailing keeps viewport near line 40 (top>=35 if control scrolls caret into view)' ($topAfterTrim -ge $wantTop - 2 -and $topAfterTrim -le $wantTop + 2) $true
+  Check 'Trim trailing keeps caret on line 40' ((StatusText $main) -match 'Ln 40') $true
   # 3. Smart Word Highlighting match count (EN + zh-CN)
   SetContent $e "alpha beta alpha`r`ngamma alpha_2 alpha`r`ndelta alpha"
   SetSel $e 0 5

@@ -265,15 +265,95 @@ fn dominant_eol(t: &[u16]) -> &'static [u16] {
     &[13, 10]
 }
 
-fn whole_doc_edit(t: &[u16], out: Vec<u16>) -> Option<Edit> {
+/// Don't leave a caret between CR and LF or inside a surrogate pair.
+fn snap_safe(t: &[u16], pos: usize) -> usize {
+    let pos = pos.min(t.len());
+    if pos == 0 || pos >= t.len() {
+        return pos;
+    }
+    if t[pos - 1] == 13 && t[pos] == 10 {
+        return pos - 1;
+    }
+    if (0xD800..0xDC00).contains(&t[pos - 1]) && (0xDC00..0xE000).contains(&t[pos]) {
+        return pos - 1;
+    }
+    pos
+}
+
+/// (0-based line, column in UTF-16 units) of `pos` in `t`. A position
+/// between CR and LF counts as the end of the line it ends, never as the
+/// start of the next.
+fn line_col_of(t: &[u16], pos: usize) -> (usize, usize) {
+    let pos = pos.min(t.len());
+    let (mut line, mut start, mut i) = (0usize, 0usize, 0usize);
+    while i < pos {
+        match t[i] {
+            13 => {
+                if i + 1 < t.len() && t[i + 1] == 10 {
+                    if pos == i + 1 {
+                        return (line, i - start);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                line += 1;
+                start = i;
+            }
+            10 => {
+                i += 1;
+                line += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    (line, pos - start)
+}
+
+/// Offset of (line, col) in `t`, clamped to the last line and that line's
+/// length, and snapped off CRLF / surrogate boundaries.
+fn offset_for_line_col(t: &[u16], line: usize, col: usize) -> usize {
+    let (mut cur, mut start, mut i) = (0usize, 0usize, 0usize);
+    while cur < line && i < t.len() {
+        match t[i] {
+            13 => {
+                i += if i + 1 < t.len() && t[i + 1] == 10 { 2 } else { 1 };
+                cur += 1;
+                start = i;
+            }
+            10 => {
+                i += 1;
+                cur += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    let mut end = start;
+    while end < t.len() && !is_break(t[end]) {
+        end += 1;
+    }
+    snap_safe(t, (start + col).min(end))
+}
+
+fn map_pos(old: &[u16], new: &[u16], pos: usize) -> usize {
+    let (line, col) = line_col_of(old, pos.min(old.len()));
+    offset_for_line_col(new, line, col)
+}
+
+fn whole_doc_edit(t: &[u16], out: Vec<u16>, sel: (usize, usize)) -> Option<Edit> {
     if out == t {
         return None;
     }
-    Some(Edit { start: 0, end: t.len(), with: out, sel: (0, 0) })
+    let mapped = (map_pos(t, &out, sel.0), map_pos(t, &out, sel.1));
+    let mapped = if mapped.0 <= mapped.1 { mapped } else { (mapped.1, mapped.0) };
+    Some(Edit { start: 0, end: t.len(), with: out, sel: mapped })
 }
 
+
 /// Convert every line ending in `t` to `eol` (&[13, 10], &[10], or &[13]).
-pub fn convert_eol(t: &[u16], eol: &[u16]) -> Option<Edit> {
+pub fn convert_eol(t: &[u16], eol: &[u16], sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -285,11 +365,11 @@ pub fn convert_eol(t: &[u16], eol: &[u16]) -> Option<Edit> {
             out.extend_from_slice(eol);
         }
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// Remove lines that have zero characters (empty lines).
-pub fn remove_empty_lines(t: &[u16]) -> Option<Edit> {
+pub fn remove_empty_lines(t: &[u16], sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -305,11 +385,11 @@ pub fn remove_empty_lines(t: &[u16]) -> Option<Edit> {
             out.extend_from_slice(brk);
         }
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// Remove lines that are empty or contain only whitespace.
-pub fn remove_blank_lines(t: &[u16]) -> Option<Edit> {
+pub fn remove_blank_lines(t: &[u16], sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -328,11 +408,11 @@ pub fn remove_blank_lines(t: &[u16]) -> Option<Edit> {
             out.extend_from_slice(brk);
         }
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// Remove duplicate lines while preserving first-seen order.
-pub fn remove_duplicate_lines(t: &[u16]) -> Option<Edit> {
+pub fn remove_duplicate_lines(t: &[u16], sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -349,11 +429,11 @@ pub fn remove_duplicate_lines(t: &[u16]) -> Option<Edit> {
             out.extend_from_slice(brk);
         }
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// Sort lines lexicographically (ascending or descending), preserving line endings.
-pub fn sort_lines(t: &[u16], descending: bool) -> Option<Edit> {
+pub fn sort_lines(t: &[u16], descending: bool, sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -376,11 +456,11 @@ pub fn sort_lines(t: &[u16], descending: bool) -> Option<Edit> {
             out.extend_from_slice(eol);
         }
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// Trim trailing spaces and tabs from every line, preserving line endings.
-pub fn trim_trailing_whitespace(t: &[u16]) -> Option<Edit> {
+pub fn trim_trailing_whitespace(t: &[u16], sel: (usize, usize)) -> Option<Edit> {
     if t.is_empty() {
         return None;
     }
@@ -394,7 +474,7 @@ pub fn trim_trailing_whitespace(t: &[u16]) -> Option<Edit> {
         out.extend_from_slice(&content[..end]);
         out.extend_from_slice(brk);
     }
-    whole_doc_edit(t, out)
+    whole_doc_edit(t, out, sel)
 }
 
 /// True if UTF-16 code unit `c` is a word character (alphanumeric or underscore).
@@ -654,46 +734,104 @@ mod tests {
     #[test]
     fn line_ops_remove_empty_and_blank_lines() {
         let crlf = "a\r\n\r\n   \r\nb\r\n\t\r\n";
-        assert_eq!(run(crlf, &remove_empty_lines(&w(crlf)).unwrap()), "a\r\n   \r\nb\r\n\t\r\n");
-        assert_eq!(run(crlf, &remove_blank_lines(&w(crlf)).unwrap()), "a\r\nb\r\n");
+        assert_eq!(run(crlf, &remove_empty_lines(&w(crlf), (0, 0)).unwrap()), "a\r\n   \r\nb\r\n\t\r\n");
+        assert_eq!(run(crlf, &remove_blank_lines(&w(crlf), (0, 0)).unwrap()), "a\r\nb\r\n");
 
         let lf = "x\n\ny";
-        assert_eq!(run(lf, &remove_empty_lines(&w(lf)).unwrap()), "x\ny");
-        assert_eq!(remove_empty_lines(&w("")), None);
-        assert_eq!(remove_blank_lines(&w("a\nb")), None);
+        assert_eq!(run(lf, &remove_empty_lines(&w(lf), (0, 0)).unwrap()), "x\ny");
+        assert_eq!(remove_empty_lines(&w(""), (0, 0)), None);
+        assert_eq!(remove_blank_lines(&w("a\nb"), (0, 0)), None);
     }
 
     #[test]
     fn line_ops_remove_duplicates_preserves_order_and_unicode() {
         let s = "beta\r\nalpha\r\nbeta\r\n中文\r\nalpha\r\n中文";
-        let e = remove_duplicate_lines(&w(s)).unwrap();
+        let e = remove_duplicate_lines(&w(s), (0, 0)).unwrap();
         assert_eq!(run(s, &e), "beta\r\nalpha\r\n中文");
-        assert_eq!(remove_duplicate_lines(&w("a\nb\nc")), None);
-        assert_eq!(remove_duplicate_lines(&w("")), None);
+        assert_eq!(remove_duplicate_lines(&w("a\nb\nc"), (0, 0)), None);
+        assert_eq!(remove_duplicate_lines(&w(""), (0, 0)), None);
     }
 
     #[test]
     fn line_ops_sort_asc_and_desc_with_lf_and_crlf() {
         let crlf = "cherry\r\napple\r\nbanana\r\n";
-        assert_eq!(run(crlf, &sort_lines(&w(crlf), false).unwrap()), "apple\r\nbanana\r\ncherry\r\n");
-        assert_eq!(run(crlf, &sort_lines(&w(crlf), true).unwrap()), "cherry\r\nbanana\r\napple\r\n");
+        assert_eq!(run(crlf, &sort_lines(&w(crlf), false, (0, 0)).unwrap()), "apple\r\nbanana\r\ncherry\r\n");
+        assert_eq!(run(crlf, &sort_lines(&w(crlf), true, (0, 0)).unwrap()), "cherry\r\nbanana\r\napple\r\n");
 
         let lf = "b\na\nc";
-        assert_eq!(run(lf, &sort_lines(&w(lf), false).unwrap()), "a\nb\nc");
-        assert_eq!(sort_lines(&w("single"), false), None);
-        assert_eq!(sort_lines(&w(""), false), None);
+        assert_eq!(run(lf, &sort_lines(&w(lf), false, (0, 0)).unwrap()), "a\nb\nc");
+        assert_eq!(sort_lines(&w("single"), false, (0, 0)), None);
+        assert_eq!(sort_lines(&w(""), false, (0, 0)), None);
     }
 
     #[test]
     fn line_ops_trim_trailing_whitespace_and_convert_eol() {
         let s = "hello   \r\nworld\t \r\nclean";
-        let e = trim_trailing_whitespace(&w(s)).unwrap();
+        let e = trim_trailing_whitespace(&w(s), (0, 0)).unwrap();
         assert_eq!(run(s, &e), "hello\r\nworld\r\nclean");
-        assert_eq!(trim_trailing_whitespace(&w("clean\r\nlines")), None);
+        assert_eq!(trim_trailing_whitespace(&w("clean\r\nlines"), (0, 0)), None);
 
-        let conv = convert_eol(&w("a\r\nb\rc\n"), &[10]).unwrap();
+        let conv = convert_eol(&w("a\r\nb\rc\n"), &[10], (0, 0)).unwrap();
         assert_eq!(run("a\r\nb\rc\n", &conv), "a\nb\nc\n");
-        assert_eq!(convert_eol(&w("a\nb\n"), &[10]), None);
+        assert_eq!(convert_eol(&w("a\nb\n"), &[10], (0, 0)), None);
+    }
+
+    #[test]
+    fn whole_doc_ops_preserve_line_and_column() {
+        let crlf = "a\r\nbb\r\nccc";
+        let e = convert_eol(&w(crlf), &[10], (4, 4)).unwrap();
+        assert_eq!(run(crlf, &e), "a\nbb\nccc");
+        assert_eq!(e.sel, (3, 3));
+        let lf = "a\nbb\nccc";
+        let e = convert_eol(&w(lf), &[13, 10], (3, 3)).unwrap();
+        assert_eq!(run(lf, &e), "a\r\nbb\r\nccc");
+        assert_eq!(e.sel, (4, 4));
+        let e = convert_eol(&w(crlf), &[10], (4, 6)).unwrap();
+        assert_eq!(e.sel, (3, 4));
+    }
+
+    #[test]
+    fn whole_doc_trim_clamps_caret_inside_trimmed_spaces() {
+        let t = "hello   \r\nworld\t \r\nclean";
+        let e = trim_trailing_whitespace(&w(t), (7, 7)).unwrap();
+        assert_eq!(e.sel, (5, 5));
+        let e = trim_trailing_whitespace(&w(t), (w(t).len() - 2, w(t).len() - 2)).unwrap();
+        assert_eq!(line_col_of(&w("hello\r\nworld\r\nclean"), e.sel.0), (2, 3));
+    }
+
+    #[test]
+    fn whole_doc_shrink_clamps_to_last_line() {
+        let t = "b\na\nb\na";
+        let e = remove_duplicate_lines(&w(t), (6, 6)).unwrap();
+        assert_eq!(run(t, &e), "b\na");
+        assert_eq!(e.sel, (2, 2));
+        let t2 = "longline\r\n\r\n\r\n";
+        let e = remove_empty_lines(&w(t2), (20, 20)).unwrap();
+        assert_eq!(run(t2, &e), "longline\r\n");
+        assert_eq!(e.sel, (10, 10));
+    }
+
+    #[test]
+    fn whole_doc_sort_preserves_logical_line_and_col() {
+        let t = "cherry\r\napple\r\nbanana";
+        let e = sort_lines(&w(t), false, (10, 10)).unwrap();
+        assert_eq!(run(t, &e), "apple\r\nbanana\r\ncherry");
+        assert_eq!(line_col_of(&w("apple\r\nbanana\r\ncherry"), e.sel.0), (1, 2));
+    }
+
+    #[test]
+    fn whole_doc_mapping_never_splits_crlf_or_surrogate() {
+        let crlf = w("a\r\nb\r\nc");
+        assert_eq!(line_col_of(&crlf, 2), (0, 1));
+        let e = convert_eol(&crlf, &[10], (2, 2)).unwrap();
+        assert_eq!(e.sel, (1, 1));
+        let emoji = w("\u{1F600}x\ny");
+        assert_eq!(offset_for_line_col(&emoji, 0, 1), 0);
+        assert_eq!(offset_for_line_col(&emoji, 0, 2), 2);
+        let t = "\u{1F600}x\r\ny";
+        let e = convert_eol(&w(t), &[10], (3, 3)).unwrap();
+        assert_eq!(run(t, &e), "\u{1F600}x\ny");
+        assert_eq!(e.sel, (3, 3));
     }
 
     #[test]

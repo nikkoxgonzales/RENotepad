@@ -2382,8 +2382,8 @@ impl App {
         }
         let e = self.edit();
         let cur = unsafe { SendMessageW(e, EM_GETENDOFLINE, 0, 0) } as usize;
-        if let Some(ed) = lines::convert_eol(&self.doc().shadow, eol_seq) {
-            self.apply_edit(ed);
+        if let Some(ed) = lines::convert_eol(&self.doc().shadow, eol_seq, self.sel()) {
+            self.apply_edit_preserving_scroll(ed);
         }
         if cur != mode {
             unsafe {
@@ -2673,6 +2673,27 @@ impl App {
             SendMessageW(self.edit(), WM_CHAR, 8, 1);
         }
         true
+    }
+
+    /// Replace a range and select the result, as one undo step, keeping the
+    /// viewport where it was: a whole-document replace resets the control's
+    /// first visible line, and EM_SCROLLCARET would jump to the caret. Restore
+    /// the saved top line instead (the control clamps it to the new text).
+    fn apply_edit_preserving_scroll(&mut self, ed: lines::Edit) {
+        let e = self.edit();
+        let want_top = unsafe { SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as i32 };
+        self.doc_mut().hist.seal();
+        self.put_text(Some((ed.start, ed.end)), &ed.with, Route::Record);
+        self.doc_mut().hist.seal();
+        unsafe {
+            SendMessageW(e, EM_SETSEL, ed.sel.0, ed.sel.1 as isize);
+            let cur_top = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            let delta = want_top - cur_top;
+            if delta != 0 {
+                SendMessageW(e, EM_LINESCROLL, 0, delta as isize);
+            }
+        }
+        let _ = want_top; // EM_LINESCROLL above already restored it; control clamps
     }
 
     /// Replace a range and select the result, as one undo step.
@@ -4076,33 +4097,33 @@ impl App {
                 }
                 IDM_FORMAT_JSON => self.format_json(),
                 IDM_LINE_REMOVE_EMPTY => {
-                    if let Some(ed) = lines::remove_empty_lines(&self.doc().shadow) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::remove_empty_lines(&self.doc().shadow, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 IDM_LINE_REMOVE_BLANK => {
-                    if let Some(ed) = lines::remove_blank_lines(&self.doc().shadow) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::remove_blank_lines(&self.doc().shadow, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 IDM_LINE_REMOVE_DUPES => {
-                    if let Some(ed) = lines::remove_duplicate_lines(&self.doc().shadow) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::remove_duplicate_lines(&self.doc().shadow, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 IDM_LINE_SORT_ASC => {
-                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, false) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, false, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 IDM_LINE_SORT_DESC => {
-                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, true) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, true, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 IDM_LINE_TRIM_TRAILING => {
-                    if let Some(ed) = lines::trim_trailing_whitespace(&self.doc().shadow) {
-                        self.apply_edit(ed);
+                    if let Some(ed) = lines::trim_trailing_whitespace(&self.doc().shadow, self.sel()) {
+                        self.apply_edit_preserving_scroll(ed);
                     }
                 }
                 status::EOL_CLICKED => self.show_eol_menu(),
