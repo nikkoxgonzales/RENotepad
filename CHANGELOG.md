@@ -2,6 +2,13 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.22.1:
+  - **Fixes since v0.22.0** (#102):
+    - Fixed blank panes when using Folder Pane right-click `Display in split view`: pane tab lists are deduplicated, a lone Untitled tab stays as the partner, tab-strip switches swap panes, and a failed open restores the split.
+    - Fixed 3- and 4-pane Columns/Rows layouts squashing to 50/25/12.5/12.5 instead of equal widths (`AUTO_RATIO`). The window title and the folder-pane active highlight now update on pane focus and close.
+    - Fixed white-on-white washed-out editor text under Light + Mica backdrop: the DWM frame now extends only under the top and bottom chrome margins.
+    - Native viewers (CSV/table, image, PDF, preview) now stay inside their own split pane instead of covering all panes.
+    - Fixed the folder-pane freeze when renaming a folder while its background listing is in flight.
 - 2026-12-18 — 0.22.0:
   - **New features & improvements since v0.21.0**:
     - Upgraded Find/Replace with Extended (`\n`, `\r`, `\t`, `\xHH`), Regex (with `. matches newline`), Count, In-Selection, and search/replace history (#57, #77; requested by @dareps in #56).
