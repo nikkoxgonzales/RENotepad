@@ -17,6 +17,8 @@ pub struct SessionTab {
     pub modified: bool,
     pub encoding: Encoding,
     pub caret: usize,
+    pub sel_end: usize,
+    pub first_visible_line: usize,
     pub buffer_file: Option<String>,
 }
 
@@ -130,6 +132,10 @@ pub fn serialize_snapshot(snapshot: &SessionSnapshot) -> String {
             escape_field(buf),
             path
         ));
+        if out.ends_with('\n') {
+            out.pop();
+        }
+        out.push_str(&format!("\t{}\t{}\n", t.sel_end, t.first_visible_line));
     }
     out
 }
@@ -146,8 +152,8 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
         if let Some(rest) = line.strip_prefix("active=") {
             active_tab = rest.trim().parse().unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix("tab\t") {
-            let parts: Vec<&str> = rest.splitn(6, '\t').collect();
-            if parts.len() != 6 {
+            let parts: Vec<&str> = rest.split('\t').collect();
+            if parts.len() < 6 {
                 continue;
             }
             let Ok(id) = parts[0].parse::<u64>() else { continue };
@@ -158,7 +164,9 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
             let buffer_file = if is_safe_buffer_name(&buf_raw) { Some(buf_raw) } else { None };
             let path_raw = unescape_field(parts[5]);
             let path = if path_raw.is_empty() { None } else { Some(path_raw) };
-            tabs.push(SessionTab { id, path, modified, encoding, caret, buffer_file });
+            let sel_end = parts.get(6).and_then(|s| s.parse::<usize>().ok()).unwrap_or(caret);
+            let first_visible_line = parts.get(7).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file });
         }
     }
     if tabs.is_empty() {
@@ -270,6 +278,8 @@ mod tests {
                     modified: false,
                     encoding: Encoding::Utf8,
                     caret: 42,
+                    sel_end: 50,
+                    first_visible_line: 12,
                     buffer_file: None,
                 },
                 SessionTab {
@@ -278,6 +288,8 @@ mod tests {
                     modified: true,
                     encoding: Encoding::Utf8Bom,
                     caret: 128,
+                    sel_end: 128,
+                    first_visible_line: 30,
                     buffer_file: Some(buffer_filename(2)),
                 },
                 SessionTab {
@@ -286,6 +298,8 @@ mod tests {
                     modified: true,
                     encoding: Encoding::Utf16Le,
                     caret: 5,
+                    sel_end: 9,
+                    first_visible_line: 0,
                     buffer_file: Some(buffer_filename(3)),
                 },
             ],
@@ -314,6 +328,8 @@ mod tests {
                     modified: true,
                     encoding: Encoding::Utf8,
                     caret: 5,
+                    sel_end: 5,
+                    first_visible_line: 0,
                     buffer_file: Some(buffer_filename(1)),
                 },
                 SessionTab {
@@ -322,6 +338,8 @@ mod tests {
                     modified: true,
                     encoding: Encoding::Ansi,
                     caret: 10,
+                    sel_end: 14,
+                    first_visible_line: 3,
                     buffer_file: Some(buffer_filename(2)),
                 },
             ],
@@ -350,6 +368,8 @@ mod tests {
                 modified: true,
                 encoding: Encoding::Ansi,
                 caret: 10,
+                sel_end: 14,
+                first_visible_line: 3,
                 buffer_file: Some(buffer_filename(2)),
             }],
         };
@@ -394,6 +414,8 @@ mod tests {
                     modified: true,
                     encoding: Encoding::Utf16Be,
                     caret: 7,
+                    sel_end: 7,
+                    first_visible_line: 0,
                     buffer_file: Some(buffer_filename(1)),
                 },
                 SessionTab {
@@ -402,14 +424,18 @@ mod tests {
                     modified: false,
                     encoding: Encoding::Utf16Le,
                     caret: 0,
+                    sel_end: 0,
+                    first_visible_line: 0,
                     buffer_file: None,
                 },
                 SessionTab {
                     id: 3,
-                    path: Some(r"C:workom.txt".into()),
+                    path: Some(r"C:work\bom.txt".into()),
                     modified: false,
                     encoding: Encoding::Utf8Bom,
                     caret: 2,
+                    sel_end: 2,
+                    first_visible_line: 0,
                     buffer_file: None,
                 },
             ],
@@ -426,5 +452,16 @@ mod tests {
         assert!(!dir.join("session.dat.tmp").exists());
         assert!(dir.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_legacy_v1_six_column_snapshot_defaults_selection_and_scroll() {
+        let legacy = "RENOTEPAD_SESSION_V1\nactive=0\ntab\t1\tutf8\t0\t42\t\tC:\\work\\old.txt\n";
+        let snap = parse_snapshot(legacy).expect("legacy v1 snapshot parses");
+        assert_eq!(snap.tabs.len(), 1);
+        assert_eq!(snap.tabs[0].caret, 42);
+        assert_eq!(snap.tabs[0].sel_end, 42);
+        assert_eq!(snap.tabs[0].first_visible_line, 0);
+        assert_eq!(snap.tabs[0].path.as_deref(), Some(r"C:\work\old.txt"));
     }
 }

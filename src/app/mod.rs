@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const APP_NAME: &str = "RENotepad";
@@ -117,10 +117,29 @@ const IDM_SPLIT_MAIN_STACK: u16 = 87;
 const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
-const IDM_VIM_MODE: u16 = 91;
-const IDM_OUTLINE: u16 = 92;
+const IDM_OPACITY_DIALOG: u16 = 92;
+const IDM_MODAL_OFF: u16 = 93;
+const IDM_MODAL_VIM: u16 = 94;
+const IDM_MODAL_HELIX: u16 = 95;
+const IDM_OUTLINE: u16 = 96;
+const IDM_EOL_CRLF: u16 = 120;
+const IDM_EOL_LF: u16 = 121;
+const IDM_EOL_CR: u16 = 122;
+const IDM_ENC_UTF8: u16 = 123;
+const IDM_ENC_UTF8_BOM: u16 = 124;
+const IDM_ENC_UTF16_LE: u16 = 125;
+const IDM_ENC_UTF16_BE: u16 = 126;
+const IDM_ENC_ANSI: u16 = 127;
+const IDM_LINE_REMOVE_EMPTY: u16 = 130;
+const IDM_LINE_REMOVE_BLANK: u16 = 131;
+const IDM_LINE_REMOVE_DUPES: u16 = 132;
+const IDM_LINE_SORT_ASC: u16 = 133;
+const IDM_LINE_SORT_DESC: u16 = 134;
+const IDM_LINE_TRIM_TRAILING: u16 = 135;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
+/// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
+const IDM_RECENT_PIN: u16 = 300;
 
 const EDIT_ID: usize = 15;
 const PREVIEW_ID: usize = 14;
@@ -159,6 +178,8 @@ const ES_EX_CONVERT_EOL_ON_PASTE: usize = 0x4;
 const ES_EX_ZOOMABLE: usize = 0x10;
 const EC_ENDOFLINE_DETECTFROMCONTENT: usize = 0;
 const EC_ENDOFLINE_CRLF: usize = 1;
+const EC_ENDOFLINE_CR: usize = 2;
+const EC_ENDOFLINE_LF: usize = 3;
 
 const MAX_FILE: u64 = 1 << 30;
 
@@ -179,6 +200,13 @@ const IDC_UP: u16 = 1056;
 const IDC_DOWN: u16 = 1057;
 const IDC_REPLACE_ONE: u16 = 1024;
 const IDC_REPLACE_ALL: u16 = 1025;
+const IDC_COUNT: u16 = 1026;
+const IDC_IN_SELECTION: u16 = 1043;
+const IDC_DOT_NEWLINE: u16 = 1044;
+const IDC_MODE_NORMAL: u16 = 1060;
+const IDC_MODE_EXTENDED: u16 = 1061;
+const IDC_MODE_REGEX: u16 = 1062;
+const IDC_FIND_STATUS: u16 = 1063;
 
 /// One tab: its own edit control (so undo stays per tab), file and encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -231,7 +259,7 @@ struct Doc {
     image_kind: Option<image_view::ImageKind>,
     table_view: HWND,
     pdf_view: HWND,
-    docx_doc: Option<docx_lite::Document>,
+    docx_doc: Option<docx_view::Document>,
     image_hex_readonly: bool,
     binary_readonly: bool,
     gate: HWND,
@@ -328,6 +356,11 @@ pub struct App {
     pub status: Status,
     pub find_dlg: HWND,
     find_is_replace: bool,
+    search_mode: text::SearchMode,
+    dot_matches_newline: bool,
+    in_selection: bool,
+    find_history: Vec<String>,
+    replace_history: Vec<String>,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -348,6 +381,13 @@ pub struct App {
     /// the scroll position then (first visible line, horizontal position).
     bracket_rects: [Option<RECT>; 2],
     bracket_scroll: (isize, i32),
+    /// Smart Word Highlighting cached viewport occurrences & rects (reused to avoid per-paint allocs).
+    word_hl_hits: Vec<(usize, usize)>,
+    word_hl_rects: Vec<RECT>,
+    word_hl_scroll: (isize, i32),
+    word_hl_sel: (usize, usize),
+    word_hl_count: usize,
+    word_hl_msg_active: bool,
     gutter: Gutter,
     explorer: Explorer,
     /// Dragging the pane splitter: (pointer x minus pane width at press, current physical width, starting logical width).
@@ -375,8 +415,8 @@ pub struct App {
     /// what it was made for (base font, zoom numerator, denominator).
     syn_font: HFONT,
     syn_key: (usize, i32, i32),
-    /// The memory bitmap of the colored paint: DC, bitmap, width, height.
-    paint_buf: (HDC, HBITMAP, i32, i32),
+    /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
+    paint_buf: paint::PaintBuf,
     /// The editor in which an IME composition runs: it paints plain meanwhile.
     /// An editor, not a flag: a tab switch during a composition must not
     /// leave the other tabs plain.
@@ -407,6 +447,10 @@ pub struct App {
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
     vim: vim::VimState,
+    /// Paths confirmed pinned to the taskbar Jump List during this session (lowercased).
+    pinned_paths: std::collections::HashSet<String>,
+    /// Path currently being pinned asynchronously via /PinToJumpList.
+    pending_pin_path: Option<String>,
 }
 
 static mut APP: *mut App = std::ptr::null_mut();
@@ -439,6 +483,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         };
         RegisterClassExW(&wc);
 
+        let initial_modal = settings.modal_mode;
         let a = Box::new(App {
             hwnd: std::ptr::null_mut(),
             docs: Vec::new(),
@@ -446,6 +491,11 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
+            search_mode: text::SearchMode::Normal,
+            dot_matches_newline: false,
+            in_selection: false,
+            find_history: Vec::new(),
+            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
@@ -461,6 +511,12 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             global_accel: accelerators(true),
             bracket_rects: [None, None],
             bracket_scroll: (0, 0),
+            word_hl_hits: Vec::new(),
+            word_hl_rects: Vec::new(),
+            word_hl_scroll: (0, 0),
+            word_hl_sel: (0, 0),
+            word_hl_count: 0,
+            word_hl_msg_active: false,
             gutter: Gutter::empty(),
             explorer: Explorer::empty(),
             split_drag: None,
@@ -478,7 +534,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
-            paint_buf: (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0),
+            paint_buf: paint::PaintBuf::empty(),
             composing: std::ptr::null_mut(),
             colored_painted: false,
             paint_line: (16, 0),
@@ -496,7 +552,13 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
-            vim: vim::VimState::default(),
+            vim: vim::VimState::with_preset(if initial_modal == settings::ModalMode::Helix {
+                vim::Preset::Helix
+            } else {
+                vim::Preset::Vim
+            }),
+            pinned_paths: std::collections::HashSet::new(),
+            pending_pin_path: None,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -625,6 +687,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'Y' as u16, IDM_REDO),
             (c, b'D' as u16, IDM_DUPLICATE),
             (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
+            (FVIRTKEY | FSHIFT | FALT, b'S' as u16, IDM_LINE_TRIM_TRAILING),
             (FVIRTKEY, VK_F5, IDM_TIME_DATE),
             (c, VK_OEM_PLUS, IDM_ZOOM_IN),
             (c, VK_ADD, IDM_ZOOM_IN),
@@ -691,6 +754,17 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_TIME_DATE, tr.edit_time_date);
         add(edit, IDM_DUPLICATE, tr.edit_duplicate);
         add(edit, IDM_FORMAT_JSON, tr.edit_format_json);
+        let line_ops = CreatePopupMenu();
+        add(line_ops, IDM_LINE_REMOVE_EMPTY, tr.edit_line_remove_empty);
+        add(line_ops, IDM_LINE_REMOVE_BLANK, tr.edit_line_remove_blank);
+        add(line_ops, IDM_LINE_REMOVE_DUPES, tr.edit_line_remove_dupes);
+        sep(line_ops);
+        add(line_ops, IDM_LINE_SORT_ASC, tr.edit_line_sort_asc);
+        add(line_ops, IDM_LINE_SORT_DESC, tr.edit_line_sort_desc);
+        sep(line_ops);
+        add(line_ops, IDM_LINE_TRIM_TRAILING, tr.edit_line_trim_trailing);
+        let low = wide(tr.edit_line_ops);
+        AppendMenuW(edit, MF_POPUP, line_ops as usize, low.as_ptr());
         sep(edit);
         add(edit, IDM_FONT, tr.edit_font);
 
@@ -735,15 +809,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(backdrop_menu, IDM_BACKDROP_ACRYLIC, tr.settings_backdrop_acrylic);
         let bw = wide(tr.settings_backdrop);
         AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
-        let opacity_menu = CreatePopupMenu();
-        add(opacity_menu, IDM_OPACITY_100, tr.settings_opacity_off);
-        add(opacity_menu, IDM_OPACITY_95, "9&5%");
-        add(opacity_menu, IDM_OPACITY_90, "&90%");
-        add(opacity_menu, IDM_OPACITY_85, "85%");
-        add(opacity_menu, IDM_OPACITY_80, "&80%");
-        add(opacity_menu, IDM_OPACITY_70, "&70%");
-        let ow = wide(tr.settings_opacity);
-        AppendMenuW(settings, MF_POPUP, opacity_menu as usize, ow.as_ptr());
+        add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
         add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
         add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
@@ -758,7 +824,12 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
         add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
-        add(settings, IDM_VIM_MODE, tr.settings_vim_mode);
+        let modal_menu = CreatePopupMenu();
+        add(modal_menu, IDM_MODAL_OFF, tr.settings_modal_off);
+        add(modal_menu, IDM_MODAL_VIM, tr.settings_modal_vim);
+        add(modal_menu, IDM_MODAL_HELIX, tr.settings_modal_helix);
+        let mw = wide(tr.settings_modal_mode);
+        AppendMenuW(settings, MF_POPUP, modal_menu as usize, mw.as_ptr());
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
@@ -1450,6 +1521,133 @@ impl App {
         unsafe { SetFocus(self.view()) };
     }
 
+    /// Close a specific split pane (e.g. from its right-click context menu)
+    /// without closing the underlying tab or losing unsaved changes.
+    fn close_specific_split_pane(&mut self, pane: usize) {
+        if self.view_split.is_markdown_live() || self.view_split.is_same_doc() {
+            self.turn_off_split();
+            return;
+        }
+        if let Some(keep_tab) = self.view_split.close_pane(pane) {
+            if keep_tab < self.docs.len() {
+                self.cur = keep_tab;
+            }
+        }
+        self.apply_split_visibility();
+        self.invalidate_chrome();
+        unsafe { SetFocus(self.view()) };
+    }
+
+    /// Return the split pane index that owns `hwnd` when split view is active.
+    fn pane_for_hwnd(&self, hwnd: HWND) -> Option<usize> {
+        if !self.view_split.is_open() || hwnd.is_null() {
+            return None;
+        }
+        if self.view_split.is_markdown_live() {
+            if hwnd == self.edit() {
+                return Some(0);
+            }
+            if hwnd == self.preview() {
+                return Some(1);
+            }
+            return None;
+        }
+        if self.view_split.is_same_doc() {
+            if hwnd == self.edit() {
+                return Some(0);
+            }
+            if hwnd == self.split_clone_edit {
+                return Some(1);
+            }
+            return None;
+        }
+        for (pane_idx, &tab_idx) in self.view_split.panes().iter().enumerate() {
+            if let Some(doc) = self.docs.get(tab_idx) {
+                if doc.edit == hwnd || doc.preview == hwnd {
+                    return Some(pane_idx);
+                }
+            }
+        }
+        None
+    }
+
+    /// Show the editor/preview context menu in split view with standard edit
+    /// actions plus "Close this pane".
+    unsafe fn show_split_pane_context_menu(&mut self, target: HWND, pane: usize, lparam: LPARAM) {
+        use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+        const CF_UNICODETEXT_: u32 = 13;
+        const CMD_UNDO: u32 = 1;
+        const CMD_CUT: u32 = 2;
+        const CMD_COPY: u32 = 3;
+        const CMD_PASTE: u32 = 4;
+        const CMD_DELETE: u32 = 5;
+        const CMD_SELECT_ALL: u32 = 6;
+        const CMD_CLOSE_PANE: u32 = 1000;
+
+        let tr = crate::i18n::tr();
+        fn strip_tab(s: &str) -> &str {
+            s.split('\t').next().unwrap_or(s)
+        }
+        let style = GetWindowLongW(target, GWL_STYLE) as u32;
+        let readonly = (style & ES_READONLY as u32) != 0 || target == self.preview();
+        let can_undo = !readonly && SendMessageW(target, EM_CANUNDO, 0, 0) != 0;
+        let (mut sel_s, mut sel_e) = (0u32, 0u32);
+        SendMessageW(target, EM_GETSEL, &mut sel_s as *mut u32 as usize, &mut sel_e as *mut u32 as isize);
+        let has_sel = sel_e > sel_s;
+        let can_paste = !readonly && IsClipboardFormatAvailable(CF_UNICODETEXT_) != 0;
+        let has_text = GetWindowTextLengthW(target) > 0;
+
+        let menu = CreatePopupMenu();
+        let add_item = |id: u32, label: &str, enabled: bool| {
+            let w = wide(label);
+            let flags = MF_STRING | if enabled { 0 } else { MF_GRAYED };
+            AppendMenuW(menu, flags, id as usize, w.as_ptr());
+        };
+        add_item(CMD_UNDO, strip_tab(tr.edit_undo), can_undo);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_CUT, strip_tab(tr.edit_cut), !readonly && has_sel);
+        add_item(CMD_COPY, strip_tab(tr.edit_copy), has_sel);
+        add_item(CMD_PASTE, strip_tab(tr.edit_paste), can_paste);
+        add_item(CMD_DELETE, strip_tab(tr.edit_delete), !readonly && has_sel);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_SELECT_ALL, strip_tab(tr.edit_select_all), has_text);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add_item(CMD_CLOSE_PANE, tr.ctx_close_this_pane, true);
+
+        let (x, y) = if lparam == -1 {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(target, &mut r);
+            ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        } else {
+            ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32)
+        };
+
+        let chosen = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, x, y, self.hwnd, std::ptr::null()) as u32;
+        DestroyMenu(menu);
+        match chosen {
+            CMD_UNDO => {
+                SendMessageW(target, EM_UNDO, 0, 0);
+            }
+            CMD_CUT => {
+                SendMessageW(target, WM_CUT, 0, 0);
+            }
+            CMD_COPY => {
+                SendMessageW(target, WM_COPY, 0, 0);
+            }
+            CMD_PASTE => {
+                SendMessageW(target, WM_PASTE, 0, 0);
+            }
+            CMD_DELETE => {
+                SendMessageW(target, WM_CLEAR, 0, 0);
+            }
+            CMD_SELECT_ALL => {
+                SendMessageW(target, EM_SETSEL, 0, -1);
+            }
+            CMD_CLOSE_PANE => self.close_specific_split_pane(pane),
+            _ => {}
+        }
+    }
+
     pub(super) fn open_path_in_split_pane(&mut self, path: &str, slot: Option<usize>) {
         let prev_cur = self.cur;
         let prev_layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
@@ -1822,6 +2020,11 @@ impl App {
         };
         self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.split_active = self.view_split.is_open();
+        self.chrome.pin = self
+            .docs
+            .get(self.cur)
+            .and_then(|d| d.path.as_ref())
+            .map(|p| self.pinned_paths.contains(&p.to_ascii_lowercase()));
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         self.chrome.pane = Some(self.pane_on());
@@ -1835,7 +2038,15 @@ impl App {
 
     fn set_hover(&mut self, h: Hit) {
         if self.chrome.hover != h {
+            let prev = self.chrome.hover;
             self.chrome.hover = h;
+            if h == Hit::Pin {
+                let tr = crate::i18n::tr();
+                let pinned = self.chrome.pin == Some(true);
+                self.set_message(if pinned { tr.tip_pinned_jumplist } else { tr.tip_pin_jumplist });
+            } else if prev == Hit::Pin {
+                self.set_message("");
+            }
             self.invalidate_chrome();
         }
     }
@@ -1956,9 +2167,9 @@ impl App {
         let noun = if total == 1 { tr.status_char_singular } else { tr.status_char_plural };
         let chars = if sel > 0 { format!("{} {} {} {noun}", group(sel), tr.status_of, group(total)) } else { format!("{} {noun}", group(total)) };
         let eol = match unsafe { SendMessageW(self.edit(), EM_GETENDOFLINE, 0, 0) } {
-            2 => "Macintosh (CR)",
-            3 => "Unix (LF)",
-            _ => "Windows (CRLF)",
+            2 => tr.status_eol_cr,
+            3 => tr.status_eol_lf,
+            _ => tr.status_eol_crlf,
         };
         if !self.gate().is_null() {
             self.status.set(status::MODE, "");
@@ -1989,8 +2200,8 @@ impl App {
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else {
-            if self.settings.vim_mode && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
-                self.status.set(status::MODE, self.vim.mode().label());
+            if self.settings.modal_mode.is_enabled() && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
+                self.status.set(status::MODE, self.vim.mode_label());
             } else {
                 self.status.set(status::MODE, "");
             }
@@ -2022,6 +2233,93 @@ impl App {
     fn set_message(&mut self, msg: &str) {
         self.status.set(status::MESSAGE, msg);
         self.status.link = false;
+        self.word_hl_msg_active = false;
+    }
+
+    fn show_eol_menu(&mut self) {
+        if self.docs.is_empty() || self.overlay_active() || self.doc().large_mode {
+            return;
+        }
+        let Some((x, y)) = self.status.part_screen_origin(status::EOL) else { return };
+        let cur = unsafe { SendMessageW(self.edit(), EM_GETENDOFLINE, 0, 0) } as usize;
+        let tr = i18n::tr();
+        unsafe {
+            let m = CreatePopupMenu();
+            let add_item = |id: u16, label: &str, checked: bool| {
+                let w = wide(label);
+                let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                AppendMenuW(m, flags, id as usize, w.as_ptr());
+            };
+            add_item(IDM_EOL_CRLF, tr.status_eol_crlf, cur != EC_ENDOFLINE_CR && cur != EC_ENDOFLINE_LF);
+            add_item(IDM_EOL_LF, tr.status_eol_lf, cur == EC_ENDOFLINE_LF);
+            add_item(IDM_EOL_CR, tr.status_eol_cr, cur == EC_ENDOFLINE_CR);
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY, x, y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            if cmd != 0 {
+                self.command(cmd as u16);
+            }
+        }
+    }
+
+    fn show_encoding_menu(&mut self) {
+        if self.docs.is_empty() || self.overlay_active() || self.doc().large_mode {
+            return;
+        }
+        let Some((x, y)) = self.status.part_screen_origin(status::ENCODING) else { return };
+        let cur = self.doc().encoding;
+        unsafe {
+            let m = CreatePopupMenu();
+            let items = [
+                (IDM_ENC_UTF8, Encoding::Utf8),
+                (IDM_ENC_UTF8_BOM, Encoding::Utf8Bom),
+                (IDM_ENC_UTF16_LE, Encoding::Utf16Le),
+                (IDM_ENC_UTF16_BE, Encoding::Utf16Be),
+                (IDM_ENC_ANSI, Encoding::Ansi),
+            ];
+            for (id, enc) in items {
+                let w = wide(enc.label());
+                let flags = MF_STRING | if cur == enc { MF_CHECKED } else { MF_UNCHECKED };
+                AppendMenuW(m, flags, id as usize, w.as_ptr());
+            }
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY, x, y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            if cmd != 0 {
+                self.command(cmd as u16);
+            }
+        }
+    }
+
+    fn convert_active_eol(&mut self, mode: usize, eol_seq: &[u16]) {
+        if self.docs.is_empty() || self.overlay_active() || self.doc().large_mode {
+            return;
+        }
+        let e = self.edit();
+        let cur = unsafe { SendMessageW(e, EM_GETENDOFLINE, 0, 0) } as usize;
+        if let Some(ed) = lines::convert_eol(&self.doc().shadow, eol_seq) {
+            self.apply_edit(ed);
+        }
+        if cur != mode {
+            unsafe {
+                SendMessageW(e, EM_SETENDOFLINE, mode, 0);
+                SendMessageW(e, EM_SETMODIFY, 1, 0);
+            }
+            self.doc_mut().rev = self.doc().rev.wrapping_add(1);
+            self.session_dirty = true;
+        }
+        self.update_title();
+        self.invalidate_chrome();
+        self.update_status();
+    }
+
+    fn set_active_encoding(&mut self, enc: Encoding) {
+        if self.docs.is_empty() || self.overlay_active() || self.doc().large_mode {
+            return;
+        }
+        if self.doc().encoding != enc {
+            self.doc_mut().encoding = enc;
+            self.session_dirty = true;
+            self.update_status();
+        }
     }
 
     /// A finished update check. The startup check only speaks up, in the status
@@ -2031,11 +2329,19 @@ impl App {
             return; // silent: File › Recent files reads the registry when it opens
         }
         if what == jumplist::PIN {
+            let tr = crate::i18n::tr();
+            let pin_target = self.pending_pin_path.take();
+            if result.as_ref().is_some_and(|t| t.pinned > 0 || t.already > 0) {
+                if let Some(p) = pin_target.or_else(|| self.doc().path.clone()) {
+                    self.pinned_paths.insert(p.to_ascii_lowercase());
+                    self.invalidate_chrome();
+                }
+            }
             self.set_message(match result {
-                None => "Couldn't pin it to the jump list",
-                Some(t) if t.missing > 0 => "Save the file first, then pin it",
-                Some(t) if t.already > 0 => "Already pinned to the jump list",
-                Some(_) => "Pinned to the taskbar jump list",
+                None => tr.msg_pin_failed,
+                Some(t) if t.missing > 0 => tr.msg_pin_save_first,
+                Some(t) if t.already > 0 => tr.msg_pin_already,
+                Some(_) => tr.msg_pin_done,
             });
             return;
         }
@@ -2365,12 +2671,15 @@ impl App {
                 None
             };
             if d.path.is_some() || buffer_file.is_some() || total_docs > 1 {
+                let first_visible_line = unsafe { SendMessageW(d.edit, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize };
                 tabs.push(session::SessionTab {
                     id: d.session_id,
                     path: d.path.clone(),
                     modified,
                     encoding: d.encoding,
                     caret: sel_start as usize,
+                    sel_end: sel_end as usize,
+                    first_visible_line,
                     buffer_file,
                 });
             }
@@ -2392,6 +2701,7 @@ impl App {
         let Some(dir) = session::default_session_dir() else { return };
         let Some(snap) = session::load_snapshot_from(&dir) else { return };
         let mut restored = 0usize;
+        let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
         for t in &snap.tabs {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
@@ -2402,11 +2712,12 @@ impl App {
                     let mut w = utf16.clone();
                     w.push(0);
                     let e = self.edit();
-                    let pos = t.caret.min(utf16.len());
+                    let s = t.caret.min(utf16.len());
+                    let end = t.sel_end.min(utf16.len()).max(s);
                     SUPPRESS.with(|f| f.set(true));
                     unsafe {
                         SetWindowTextW(e, w.as_ptr());
-                        SendMessageW(e, EM_SETSEL, pos, pos as isize);
+                        SendMessageW(e, EM_SETSEL, s, end as isize);
                         SendMessageW(e, EM_SETMODIFY, 1, 0);
                     }
                     SUPPRESS.with(|f| f.set(false));
@@ -2422,6 +2733,7 @@ impl App {
                     if self.next_session_id <= t.id {
                         self.next_session_id = t.id.wrapping_add(1);
                     }
+                    restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
                     continue;
                 }
@@ -2429,10 +2741,18 @@ impl App {
             if let Some(ref p) = t.path {
                 if std::path::Path::new(p).exists() {
                     self.open_path(p, None);
+                    let len = self.doc().shadow.len();
+                    let s = t.caret.min(len);
+                    let end = t.sel_end.min(len).max(s);
+                    let e = self.edit();
+                    unsafe {
+                        SendMessageW(e, EM_SETSEL, s, end as isize);
+                    }
                     self.doc_mut().session_id = t.id;
                     if self.next_session_id <= t.id {
                         self.next_session_id = t.id.wrapping_add(1);
                     }
+                    restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
                 }
             }
@@ -2440,6 +2760,18 @@ impl App {
         if restored > 0 {
             let target = snap.active_tab.min(self.docs.len().saturating_sub(1));
             self.switch_to(target);
+            for (tab_idx, first_line) in restored_scrolls {
+                if first_line > 0 && tab_idx < self.docs.len() {
+                    let e = self.docs[tab_idx].edit;
+                    unsafe {
+                        let cur_top = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0);
+                        let delta = first_line as isize - cur_top;
+                        if delta != 0 {
+                            SendMessageW(e, EM_LINESCROLL, 0, delta);
+                        }
+                    }
+                }
+            }
             self.update_title();
             self.invalidate_chrome();
             self.update_status();
@@ -2584,7 +2916,7 @@ impl App {
     fn switch_to(&mut self, i: usize) {
         self.cancel_smooth_scroll();
         self.span_cache.invalidate();
-        if self.settings.vim_mode {
+        if self.settings.modal_mode.is_enabled() {
             self.vim.reset_to_normal();
         }
         if i >= self.docs.len() {
@@ -2793,6 +3125,12 @@ impl App {
         if !settings::recent_imported() {
             settings::set_recent_imported();
             jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
+        }
+        // Seed existing recent files into the Windows taskbar Jump List Recent
+        // category on the background worker so historical files appear immediately.
+        let existing_recent = settings::recent();
+        if !existing_recent.is_empty() {
+            seed_shell_recent(existing_recent);
         }
     }
 
@@ -3335,14 +3673,16 @@ impl App {
     /// Fill File › Recent files from the registry; another window may have changed it.
     fn fill_recent_menu(&self) {
         unsafe {
+            let tr = crate::i18n::tr();
             let m = self.recent_menu;
             while DeleteMenu(m, 0, MF_BYPOSITION) != 0 {}
             let list = settings::recent();
             if list.is_empty() {
-                let w = wide("No recent files");
+                let w = wide(tr.file_no_recent);
                 AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 return;
             }
+            let pin_sub = CreatePopupMenu();
             for (i, path) in list.iter().enumerate() {
                 // "&1" .. "&9", then "1&0"; a long path keeps its drive and file name.
                 let mut short = [0u16; 64];
@@ -3356,11 +3696,20 @@ impl App {
                 let key = if n < 10 { format!("&{n}") } else { format!("{}&{}", n / 10, n % 10) };
                 let w = wide(&format!("{key}  {}", shown.replace('&', "&&")));
                 AppendMenuW(m, MF_STRING, (IDM_RECENT as usize) + i, w.as_ptr());
+                AppendMenuW(pin_sub, MF_STRING, (IDM_RECENT_PIN as usize) + i, w.as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            let w = wide("&Clear recent files");
+            let pw = wide(tr.file_pin_recent_submenu);
+            AppendMenuW(m, MF_POPUP, pin_sub as usize, pw.as_ptr());
+            let w = wide(tr.file_clear_recent);
             AppendMenuW(m, MF_STRING, IDM_CLEAR_RECENT as usize, w.as_ptr());
         }
+    }
+
+    fn pin_recent(&mut self, i: usize) {
+        let Some(path) = settings::recent().get(i).cloned() else { return };
+        self.pending_pin_path = Some(path.clone());
+        jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
     }
 
     fn open_recent(&mut self, i: usize) {
@@ -3415,6 +3764,12 @@ impl App {
             en(IDM_REDO, editing && self.doc().hist.can_redo());
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);
+            en(IDM_LINE_REMOVE_EMPTY, editing);
+            en(IDM_LINE_REMOVE_BLANK, editing);
+            en(IDM_LINE_REMOVE_DUPES, editing);
+            en(IDM_LINE_SORT_ASC, editing);
+            en(IDM_LINE_SORT_DESC, editing);
+            en(IDM_LINE_TRIM_TRAILING, editing);
             en(IDM_CUT, editing && has_sel);
             en(IDM_COPY, has_sel);
             en(IDM_DELETE, editing && has_sel);
@@ -3464,7 +3819,9 @@ impl App {
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
-            ck(IDM_VIM_MODE, self.settings.vim_mode);
+            ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
+            ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
+            ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -3498,7 +3855,13 @@ impl App {
         if (explorer::CMD_FIRST..=explorer::CMD_LAST).contains(&id) {
             return self.tree_command(id);
         }
-        const EDITING_ONLY: [u16; 14] = [IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON, IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV, IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE, IDM_OUTLINE];
+        const EDITING_ONLY: [u16; 20] = [
+            IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON,
+            IDM_LINE_REMOVE_EMPTY, IDM_LINE_REMOVE_BLANK, IDM_LINE_REMOVE_DUPES,
+            IDM_LINE_SORT_ASC, IDM_LINE_SORT_DESC, IDM_LINE_TRIM_TRAILING,
+            IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
+            IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE, IDM_OUTLINE,
+        ];
         if !self.preview().is_null() && EDITING_ONLY.contains(&id) {
             return; // an accelerator: the menu items are greyed out
         }
@@ -3550,6 +3913,46 @@ impl App {
                     self.apply_edit(ed);
                 }
                 IDM_FORMAT_JSON => self.format_json(),
+                IDM_LINE_REMOVE_EMPTY => {
+                    if let Some(ed) = lines::remove_empty_lines(&self.doc().shadow) {
+                        self.apply_edit(ed);
+                    }
+                }
+                IDM_LINE_REMOVE_BLANK => {
+                    if let Some(ed) = lines::remove_blank_lines(&self.doc().shadow) {
+                        self.apply_edit(ed);
+                    }
+                }
+                IDM_LINE_REMOVE_DUPES => {
+                    if let Some(ed) = lines::remove_duplicate_lines(&self.doc().shadow) {
+                        self.apply_edit(ed);
+                    }
+                }
+                IDM_LINE_SORT_ASC => {
+                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, false) {
+                        self.apply_edit(ed);
+                    }
+                }
+                IDM_LINE_SORT_DESC => {
+                    if let Some(ed) = lines::sort_lines(&self.doc().shadow, true) {
+                        self.apply_edit(ed);
+                    }
+                }
+                IDM_LINE_TRIM_TRAILING => {
+                    if let Some(ed) = lines::trim_trailing_whitespace(&self.doc().shadow) {
+                        self.apply_edit(ed);
+                    }
+                }
+                status::EOL_CLICKED => self.show_eol_menu(),
+                status::ENCODING_CLICKED => self.show_encoding_menu(),
+                IDM_EOL_CRLF => self.convert_active_eol(EC_ENDOFLINE_CRLF, &[13, 10]),
+                IDM_EOL_LF => self.convert_active_eol(EC_ENDOFLINE_LF, &[10]),
+                IDM_EOL_CR => self.convert_active_eol(EC_ENDOFLINE_CR, &[13]),
+                IDM_ENC_UTF8 => self.set_active_encoding(Encoding::Utf8),
+                IDM_ENC_UTF8_BOM => self.set_active_encoding(Encoding::Utf8Bom),
+                IDM_ENC_UTF16_LE => self.set_active_encoding(Encoding::Utf16Le),
+                IDM_ENC_UTF16_BE => self.set_active_encoding(Encoding::Utf16Be),
+                IDM_ENC_ANSI => self.set_active_encoding(Encoding::Ansi),
                 IDM_CUT => {
                     SendMessageW(e, WM_CUT, 0, 0);
                 }
@@ -3660,6 +4063,16 @@ impl App {
                     self.settings.opacity = settings::clamp_opacity(pct);
                     theme::apply_opacity(self.hwnd, self.settings.opacity);
                 }
+                IDM_OPACITY_DIALOG => {
+                    let prev = self.settings.opacity;
+                    let hwnd = self.hwnd;
+                    if let Some(pct) = dialogs::opacity_slider(hwnd, prev, &|v| theme::apply_opacity(hwnd, v)) {
+                        self.settings.opacity = settings::clamp_opacity(pct);
+                        theme::apply_opacity(hwnd, self.settings.opacity);
+                    } else {
+                        theme::apply_opacity(hwnd, prev);
+                    }
+                }
                 IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
                     let pref = match id {
                         IDM_LANG_EN => i18n::LangPref::En,
@@ -3708,11 +4121,19 @@ impl App {
                         self.cancel_smooth_scroll();
                     }
                 }
-                IDM_VIM_MODE => {
-                    self.settings.vim_mode = !self.settings.vim_mode;
-                    if self.settings.vim_mode {
-                        self.vim.reset_to_normal();
-                    }
+                IDM_MODAL_OFF => {
+                    self.settings.modal_mode = settings::ModalMode::Off;
+                    self.vim.reset_to_normal();
+                    self.update_status();
+                }
+                IDM_MODAL_VIM => {
+                    self.settings.modal_mode = settings::ModalMode::Vim;
+                    self.vim.set_preset(vim::Preset::Vim);
+                    self.update_status();
+                }
+                IDM_MODAL_HELIX => {
+                    self.settings.modal_mode = settings::ModalMode::Helix;
+                    self.vim.set_preset(vim::Preset::Helix);
                     self.update_status();
                 }
                 IDM_IMPORT_PINS => {
@@ -3721,6 +4142,7 @@ impl App {
                 }
                 IDM_PIN => {
                     if let Some(path) = self.doc().path.clone() {
+                        self.pending_pin_path = Some(path.clone());
                         jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
                     }
                 }
@@ -3766,6 +4188,9 @@ impl App {
                 IDM_FOLDER_PANE_KEY => self.folder_pane_key(),
                 IDM_REVEAL_FILE => self.reveal_active_file(),
                 _ if (IDM_RECENT..IDM_RECENT + settings::RECENT_MAX as u16).contains(&id) => self.open_recent((id - IDM_RECENT) as usize),
+                _ if (IDM_RECENT_PIN..IDM_RECENT_PIN + settings::RECENT_MAX as u16).contains(&id) => {
+                    self.pin_recent((id - IDM_RECENT_PIN) as usize)
+                }
                 _ => {}
             }
         }
@@ -3847,10 +4272,13 @@ fn add_to_shell_recent(path: &str) {
     let tx = WORKER.get_or_init(|| {
         let (tx, rx) = channel::<String>();
         std::thread::spawn(move || unsafe {
-            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let com_ok = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
             for p in rx {
                 jumplist::add_recent(&p);
                 SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
+            }
+            if com_ok {
+                CoUninitialize();
             }
         });
         tx
@@ -3859,6 +4287,15 @@ fn add_to_shell_recent(path: &str) {
     if tx.send(path.to_string()).is_err() {
         SHELL_RECENT_PENDING.fetch_sub(1, Ordering::Release);
     }
+}
+
+fn seed_shell_recent(paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        jumplist::seed_recent(&paths);
+    });
 }
 
 /// Before the process ends: let the worker finish its shell calls, so a file
@@ -4162,7 +4599,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, &hdr, 0);
             }
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -4233,7 +4670,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             match a.hit(x, y) {
                 Hit::Tab(i) => a.switch_to(i),
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -4316,6 +4753,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
+                    Hit::Pin => a.command(IDM_PIN),
                         Hit::DefaultApp => a.command(IDM_SET_DEFAULT),
                     Hit::Pane => a.command(IDM_FOLDER_PANE),
                     _ => {}
@@ -4556,7 +4994,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return r;
             }
             if let Some(url) = preview::clicked_link(lparam) {
-                PostMessageW(hwnd, WM_OPEN_LINK, 0, Box::into_raw(Box::new(url)) as isize);
+                let p = Box::into_raw(Box::new(url));
+                if PostMessageW(hwnd, WM_OPEN_LINK, 0, p as isize) == 0 {
+                    drop(Box::from_raw(p));
+                }
             }
             0
         }
@@ -4721,6 +5162,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             a.cancel_smooth_scroll();
+            for id in [AUTOSAVE_TIMER, PREVIEW_TIMER, LIVE_PREVIEW_TIMER, STARTUP_DEFER_TIMER] {
+                KillTimer(hwnd, id);
+            }
+            a.paint_buf.release();
+            if !a.syn_font.is_null() {
+                DeleteObject(a.syn_font);
+                a.syn_font = std::ptr::null_mut();
+            }
+            if !a.font.is_null() {
+                DeleteObject(a.font);
+                a.font = std::ptr::null_mut();
+            }
+            for m in &mut a.menus {
+                if !m.is_null() {
+                    DestroyMenu(*m);
+                    *m = std::ptr::null_mut();
+                }
+            }
             if !a.update_dot_bmp.is_null() {
                 DeleteObject(a.update_dot_bmp);
                 a.update_dot_bmp = std::ptr::null_mut();
@@ -5068,8 +5527,14 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     const EM_CANUNDO_: u32 = 0x00C6;
     const EM_UNDO_: u32 = 0x00C7;
     if let Some(a) = try_app() {
+        if msg == WM_CONTEXTMENU {
+            if let Some(pane) = a.pane_for_hwnd(hwnd) {
+                a.show_split_pane_context_menu(hwnd, pane, lparam);
+                return 0;
+            }
+        }
         if hwnd == a.edit() && a.preview().is_null() {
-            if a.settings.vim_mode && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
+            if a.settings.modal_mode.is_enabled() && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {
                     WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
                         if a.handle_vim_key(vim::VimKey::Esc) {

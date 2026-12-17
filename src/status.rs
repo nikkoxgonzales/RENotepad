@@ -15,6 +15,10 @@ pub const ENCODING: usize = 5;
 pub const MODE: usize = 6;
 /// Posted to the parent as WM_COMMAND when a clickable message is clicked.
 pub const MESSAGE_CLICKED: u16 = 0x7F01;
+/// Posted to the parent as WM_COMMAND when the EOL status segment is clicked.
+pub const EOL_CLICKED: u16 = 0x7F02;
+/// Posted to the parent as WM_COMMAND when the Encoding status segment is clicked.
+pub const ENCODING_CLICKED: u16 = 0x7F03;
 
 const CLASS: &str = "RENotepadStatus";
 // Geometry at 96 DPI, measured from Windows 11 Notepad.
@@ -84,6 +88,18 @@ impl Status {
         if self.texts[part] != w {
             self.texts[part] = w;
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+    }
+
+    /// Screen-space anchor (left, top) for a right-aligned status part (EOL / ENCODING).
+    pub fn part_screen_origin(&self, part: usize) -> Option<(i32, i32)> {
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(self.hwnd, &mut rc);
+            let (l, _) = right_part_bounds(rc.right, self.dpi, part)?;
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: l, y: 0 };
+            ClientToScreen(self.hwnd, &mut pt);
+            Some((pt.x, pt.y))
         }
     }
 
@@ -251,7 +267,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             0
         }
         WM_SETCURSOR | WM_LBUTTONUP => {
-            let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd && a.status.link) else {
+            let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) else {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             };
             let x = if msg == WM_LBUTTONUP {
@@ -262,16 +278,79 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 ScreenToClient(hwnd, &mut pt);
                 pt.x
             };
-            if !app.status.over_message(x) {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let cmd = if app.status.link && app.status.over_message(x) {
+                Some(MESSAGE_CLICKED)
+            } else {
+                match hit_test_right_part(x, rc.right, app.status.dpi) {
+                    Some(EOL) if !app.status.texts[EOL].is_empty() => Some(EOL_CLICKED),
+                    Some(ENCODING) if !app.status.texts[ENCODING].is_empty() => Some(ENCODING_CLICKED),
+                    _ => None,
+                }
+            };
+            let Some(cmd) = cmd else {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
-            }
+            };
             if msg == WM_SETCURSOR {
                 SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
                 return 1;
             }
-            PostMessageW(GetParent(hwnd), WM_COMMAND, MESSAGE_CLICKED as usize, 0);
+            PostMessageW(GetParent(hwnd), WM_COMMAND, cmd as usize, 0);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Left/right client x bounds of a right-aligned status bar part (ZOOM, EOL, ENCODING).
+pub fn right_part_bounds(width: i32, dpi: u32, target: usize) -> Option<(i32, i32)> {
+    let mut right = width;
+    for (part, w) in [ENCODING, EOL, ZOOM].into_iter().zip(RIGHT.iter().rev()) {
+        let sw = muldiv(*w, dpi as i32, 96);
+        let l = right - sw;
+        if part == target {
+            return Some((l, right));
+        }
+        right = l;
+    }
+    None
+}
+
+/// Hit-test a client x coordinate against the right-aligned status segments (ZOOM, EOL, ENCODING).
+pub fn hit_test_right_part(x: i32, width: i32, dpi: u32) -> Option<usize> {
+    if x < 0 || x >= width {
+        return None;
+    }
+    for part in [ENCODING, EOL, ZOOM] {
+        if let Some((l, r)) = right_part_bounds(width, dpi, part) {
+            if x >= l && x < r {
+                return Some(part);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_segment_hit_testing_96_and_144_dpi() {
+        assert_eq!(hit_test_right_part(999, 1000, 96), Some(ENCODING));
+        assert_eq!(hit_test_right_part(864, 1000, 96), Some(ENCODING));
+        assert_eq!(hit_test_right_part(863, 1000, 96), Some(EOL));
+        assert_eq!(hit_test_right_part(696, 1000, 96), Some(EOL));
+        assert_eq!(hit_test_right_part(695, 1000, 96), Some(ZOOM));
+        assert_eq!(hit_test_right_part(628, 1000, 96), Some(ZOOM));
+        assert_eq!(hit_test_right_part(627, 1000, 96), None);
+        assert_eq!(hit_test_right_part(-1, 1000, 96), None);
+        assert_eq!(hit_test_right_part(1000, 1000, 96), None);
+
+        assert_eq!(hit_test_right_part(1199, 1200, 144), Some(ENCODING));
+        assert_eq!(hit_test_right_part(995, 1200, 144), Some(EOL));
+        assert_eq!(hit_test_right_part(743, 1200, 144), Some(ZOOM));
+        assert_eq!(hit_test_right_part(640, 1200, 144), None);
     }
 }

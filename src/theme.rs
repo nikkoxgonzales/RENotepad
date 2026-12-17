@@ -271,6 +271,9 @@ pub fn dot_bitmap(size: i32, radius: f32, color: COLORREF) -> HBITMAP {
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         let hbmp = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         if hbmp.is_null() || bits.is_null() {
+            if !hbmp.is_null() {
+                DeleteObject(hbmp);
+            }
             return std::ptr::null_mut();
         }
         let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);

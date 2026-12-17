@@ -301,7 +301,7 @@ pub fn render_rtf_stream(h: HWND, rtf_bytes: &[u8]) {
 }
 
 /// Renders a parsed DOCX document into the existing RichEdit preview control.
-pub fn render_docx(h: HWND, doc: &docx_lite::Document) {
+pub fn render_docx(h: HWND, doc: &crate::docx_view::Document) {
     let (bg, c) = colors();
     let width = text_width(h);
     let rtf = crate::docx_view::to_rtf(doc, &c, width);
