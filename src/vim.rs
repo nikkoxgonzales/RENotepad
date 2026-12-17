@@ -126,6 +126,25 @@ impl VimState {
         self.helix_head = None;
     }
 
+    /// Drop any in-progress multi-key sequence (pending g/d/y) without
+    /// leaving Normal mode or touching anchors. Called when the caret leaves
+    /// the keyboard: a mouse click, or focus moving to another control or
+    /// split pane. Without this, g <click> g would jump to the document
+    /// start long after the first g was meant to be abandoned.
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// Current Helix selection as an ordered `(lo, hi)` range, if one is
+    /// tracked. The app layer uses it after a `Replace` (whose caret is a
+    /// single position) so a Helix paste stays visibly selected.
+    pub fn helix_selection(&self) -> Option<(usize, usize)> {
+        match (self.helix_anchor, self.helix_head) {
+            (Some(a), Some(h)) => Some((a.min(h), a.max(h))),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub fn yank_text(&self) -> (&[u16], bool) {
         (&self.yank_buffer, self.yank_linewise)
@@ -158,6 +177,11 @@ impl VimState {
     }
 
     fn sync_helix_sel(&mut self, sel: (usize, usize), len: usize) -> (usize, usize) {
+        // EM_GETSEL reports only an unordered range, so the anchor/head
+        // direction of a selection set from outside (mouse drag, EM_SETSEL)
+        // is not observable. Adopt it forward (anchor = lo, head = hi); a
+        // selection set by this machine keeps its stored direction below,
+        // which is what backward motions (b, extending Select mode) rely on.
         let lo = sel.0.min(sel.1).min(len);
         let hi = sel.0.max(sel.1).min(len);
         if let (Some(a), Some(h)) = (self.helix_anchor, self.helix_head) {
@@ -300,10 +324,8 @@ impl VimState {
             'd' => {
                 let (del_lo, del_hi) = if lo < hi {
                     (lo, hi)
-                } else if lo < len {
-                    (lo, lo + 1)
                 } else {
-                    (lo, lo)
+                    helix_empty_target(text, lo)
                 };
                 self.mode = Mode::Normal;
                 self.helix_anchor = Some(del_lo);
@@ -319,10 +341,8 @@ impl VimState {
             'c' => {
                 let (del_lo, del_hi) = if lo < hi {
                     (lo, hi)
-                } else if lo < len {
-                    (lo, lo + 1)
                 } else {
-                    (lo, lo)
+                    helix_empty_target(text, lo)
                 };
                 self.mode = Mode::Insert;
                 self.helix_anchor = None;
@@ -338,10 +358,8 @@ impl VimState {
             'y' => {
                 let (y_lo, y_hi) = if lo < hi {
                     (lo, hi)
-                } else if lo < len {
-                    (lo, lo + 1)
                 } else {
-                    (lo, lo)
+                    helix_empty_target(text, lo)
                 };
                 if y_lo < y_hi {
                     self.yank_buffer = text[y_lo..y_hi].to_vec();
@@ -360,15 +378,17 @@ impl VimState {
                     let (_, le) = line_bounds(text, lo);
                     if lo < le { lo + 1 } else { lo }
                 };
-                let new_caret = pos + self.yank_buffer.len();
+                // Helix pastes select the pasted text (head at its end) so a
+                // following d/c/y acts on it; collapsed-caret is Vim's p.
+                let paste_end = pos + self.yank_buffer.len();
                 self.mode = Mode::Normal;
-                self.helix_anchor = Some(new_caret);
-                self.helix_head = Some(new_caret);
+                self.helix_anchor = Some(pos);
+                self.helix_head = Some(paste_end);
                 VimAction::Replace {
                     start: pos,
                     end: pos,
                     text: self.yank_buffer.clone(),
-                    caret: new_caret,
+                    caret: paste_end,
                 }
             }
             'P' => {
@@ -376,15 +396,16 @@ impl VimState {
                     return VimAction::Consumed;
                 }
                 let pos = lo;
-                let new_caret = pos + self.yank_buffer.len();
+                // Same Helix rule as p: select the pasted text, head at end.
+                let paste_end = pos + self.yank_buffer.len();
                 self.mode = Mode::Normal;
-                self.helix_anchor = Some(new_caret);
-                self.helix_head = Some(new_caret);
+                self.helix_anchor = Some(pos);
+                self.helix_head = Some(paste_end);
                 VimAction::Replace {
                     start: pos,
                     end: pos,
                     text: self.yank_buffer.clone(),
-                    caret: new_caret,
+                    caret: paste_end,
                 }
             }
             'u' => {
@@ -688,6 +709,22 @@ impl VimState {
             }
         }
     }
+}
+
+/// Empty-selection target for Helix `d`/`c`/`y`: the code unit at `lo`,
+/// widened to the whole CRLF pair when `lo` sits on one so a delete or
+/// yank can never split a CRLF (mirrors the Vim `x` guard, which refuses
+/// to touch an EOL at all). Returns `(lo, hi)` with `hi == lo` at EOF.
+fn helix_empty_target(text: &[u16], lo: usize) -> (usize, usize) {
+    if lo >= text.len() {
+        return (lo, lo);
+    }
+    let hi = if text[lo] == b'\r' as u16 && text.get(lo + 1) == Some(&(b'\n' as u16)) {
+        lo + 2
+    } else {
+        lo + 1
+    };
+    (lo, hi)
 }
 
 fn is_newline(c: u16) -> bool {
@@ -1201,5 +1238,142 @@ mod tests {
         apply_action(&mut buf, &mut sel, act);
         assert_eq!(s(&buf), "\r\nthree\r\n\r\nfour");
         assert_eq!(sel, (0, 0));
+    }
+
+    #[test]
+    fn helix_empty_selection_at_crlf_never_splits_the_pair() {
+        // Bug #62-1: d/c/y on an empty selection at EOL used to take a single
+        // code unit and could split CRLF. They now take the whole pair.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("ab\r\ncd");
+        let mut sel = (2, 2); // on the CR of the first CRLF
+
+        let act = hx.handle_key(VimKey::Char('d'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "abcd");
+        assert_eq!(s(hx.yank_text().0), "\r\n");
+        assert_eq!(sel, (2, 2));
+
+        // c at EOL deletes the pair and enters Insert.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("ab\r\ncd");
+        let mut sel = (2, 2);
+        let act = hx.handle_key(VimKey::Char('c'), &buf, sel);
+        assert_eq!(hx.mode(), Mode::Insert);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "abcd");
+        assert_eq!(s(hx.yank_text().0), "\r\n");
+
+        // y at EOL yanks the whole pair and leaves the buffer untouched.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let buf = u("ab\r\ncd");
+        let act = hx.handle_key(VimKey::Char('y'), &buf, (2, 2));
+        assert_eq!(act, VimAction::Consumed);
+        assert_eq!(s(hx.yank_text().0), "\r\n");
+
+        // A lone CR (no LF after it) is still deleted as one unit, and a
+        // caret on the LF of a CRLF deletes that LF only (never a pair
+        // backwards): the invariant is only that d/c/y never leave a
+        // dangling CR or LF half behind when starting on the CR.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("ab\rcd");
+        let mut sel = (2, 2);
+        let act = hx.handle_key(VimKey::Char('d'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "abcd");
+        assert_eq!(s(hx.yank_text().0), "\r");
+    }
+
+    #[test]
+    fn helix_pending_g_does_not_survive_clear_pending() {
+        // Bug #62-2: g <click> g jumped to the document start. The app calls
+        // clear_pending() on mouse click and focus change; the pending g
+        // must be gone, so the next g only starts a fresh sequence.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let buf = u("alpha\r\nbeta");
+        let sel = (7, 7);
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        hx.clear_pending();
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::Consumed);
+        // ...and a second g straight after still completes gg normally.
+        assert_eq!(hx.handle_key(VimKey::Char('g'), &buf, sel), VimAction::SetSel(0, 0));
+
+        // Same for Vim's pending operators (dd would delete the line).
+        let mut vim = VimState::default();
+        let buf = u("alpha\r\nbeta");
+        assert_eq!(vim.handle_key(VimKey::Char('d'), &buf, (0, 0)), VimAction::Consumed);
+        vim.clear_pending();
+        assert_eq!(vim.handle_key(VimKey::Char('d'), &buf, (0, 0)), VimAction::Consumed);
+        assert_eq!(vim.mode(), Mode::Normal);
+    }
+
+    #[test]
+    fn helix_paste_selects_the_pasted_text() {
+        // Bug #62-3: Helix p/P collapsed to a caret. They must select the
+        // pasted text (anchor at its start, head at its end) so that a
+        // following d acts on it, exactly like a Helix word motion.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("hello world");
+        let mut sel = (0, 6); // "hello "
+        assert_eq!(hx.handle_key(VimKey::Char('y'), &buf, sel), VimAction::Consumed);
+
+        // P pastes before the selection and selects the pasted copy.
+        let act = hx.handle_key(VimKey::Char('P'), &buf, sel);
+        assert_eq!(hx.helix_selection(), Some((0, 6)));
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "hello hello world");
+        // The app layer re-applies helix_selection() after the Replace, so
+        // the visible selection is the pasted text, not the final caret.
+        assert_eq!(hx.helix_selection(), Some((0, 6)));
+
+        // d now deletes exactly the pasted text.
+        let act = hx.handle_key(VimKey::Char('d'), &buf, (0, 6));
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "hello world");
+
+        // p pastes after a collapsed caret and selects the pasted text too.
+        // Caret 5 is not at line end, so p inserts at 6 (after the char).
+        let act = hx.handle_key(VimKey::Char('p'), &buf, (5, 5));
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(s(&buf), "hello hello world");
+        assert_eq!(hx.helix_selection(), Some((6, 12)));
+    }
+
+    #[test]
+    fn helix_backward_selection_direction_is_preserved_internally() {
+        // sync_helix_sel cannot see direction through EM_GETSEL, but a
+        // backward selection made by the machine itself (b) must keep its
+        // anchor at the far end while extending further back.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("alpha beta gamma");
+        let mut sel = (16, 16);
+        let act = hx.handle_key(VimKey::Char('b'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (11, 16)); // "gamma", anchor 16 head 11
+        // Non-extending b re-anchors at the old head, so it walks the
+        // selection word by word; the invariant is that sync_helix_sel
+        // keeps the stored direction while it matches the control range,
+        // which the second b exercises from the new (head, prev) pair.
+        let act = hx.handle_key(VimKey::Char('b'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (6, 11));
+        assert_eq!(hx.helix_selection(), Some((6, 11)));
+
+        // Extending Select mode (v) keeps the anchor fixed while the head
+        // walks backward: enter Select at the doc end, then b extends the
+        // selection backward from the same anchor.
+        let mut hx = VimState::with_preset(Preset::Helix);
+        let mut buf = u("alpha beta gamma");
+        let mut sel = (16, 16);
+        let act = hx.handle_key(VimKey::Char('v'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(hx.mode(), Mode::Select);
+        let act = hx.handle_key(VimKey::Char('b'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (11, 16)); // anchor 16, head 11
+        let act = hx.handle_key(VimKey::Char('b'), &buf, sel);
+        apply_action(&mut buf, &mut sel, act);
+        assert_eq!(sel, (6, 16)); // head walked to 6, anchor still 16
+        assert_eq!(hx.helix_selection(), Some((6, 16)));
     }
 }
