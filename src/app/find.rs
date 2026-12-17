@@ -178,7 +178,7 @@ impl App {
         let opts = self.search_opts();
         match text::replace_selection_with_mode(selected, &self.settings.search, &self.settings.replace, opts) {
             Ok(Some(with)) => {
-                self.replace_sel(&with);
+                self.replace_sel(&text::sanitize_for_edit(&with));
                 self.find_next(true);
             }
             Ok(None) => {
@@ -215,11 +215,11 @@ impl App {
             SendMessageW(e, WM_SETREDRAW, 0, 0);
             if let Some((s, end)) = range {
                 SendMessageW(e, EM_SETSEL, s, end as isize);
-                self.replace_sel(&out);
+                self.replace_sel(&text::sanitize_for_edit(&out));
                 SendMessageW(e, EM_SETSEL, s, (s + out.len()) as isize);
             } else {
                 SendMessageW(e, EM_SETSEL, 0, -1);
-                self.replace_sel(&out);
+                self.replace_sel(&text::sanitize_for_edit(&out));
                 SendMessageW(e, EM_SETSEL, 0, 0);
             }
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
@@ -338,6 +338,7 @@ unsafe fn read_find_dialog(dlg: HWND) {
     if !rep.is_null() {
         a.settings.replace = dialogs::get_text(rep);
     } else {
+        // Only the Find template carries the Up/Down radios.
         a.settings.search_up = checked(IDC_UP);
     }
     a.settings.match_case = checked(IDC_MATCH_CASE);

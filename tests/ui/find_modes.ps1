@@ -12,6 +12,7 @@ $script:failed = $false
 $IDM_FIND = 21
 $IDM_REPLACE = 24
 $IDM_LANG_ZH = 79
+$IDM_LANG_EN = 78
 
 $IDC_FIND_TEXT = 1152
 $IDC_REPLACE_TEXT = 1153
@@ -24,6 +25,7 @@ $IDC_MODE_REGEX = 1062
 $IDC_FIND_STATUS = 1063
 $IDC_REPLACE_ALL = 1025
 $IDC_COUNT = 1026
+$IDC_UP = 1056
 $IDCANCEL = 2
 $LABEL_OFFSET = 100
 
@@ -117,6 +119,93 @@ try {
   Click-Ctrl $dlgZh $IDC_IN_SELECTION # uncheck In Selection
   Click-Ctrl $dlgZh $IDC_COUNT
   Check 'zh-CN Count output' (Ctrl-Text $dlgZh $IDC_FIND_STATUS) '2 个匹配'
+
+  # 5. Regression (#57): ranged regex keeps true line anchors.
+  # Selection starts mid-line at "wo" of "two": ^wo must not match the slice edge.
+  Click-Ctrl $dlgZh $IDCANCEL
+  Start-Sleep -Milliseconds 200
+  Cmd $main $IDM_REPLACE
+  $dlg = Wait-Top $p.Id '#32770' ([NullString]::Value)
+  Check 'Replace dialog reopens after zh-CN' ($dlg -ne [IntPtr]::Zero) $true
+  [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]0, [IntPtr]-1) | Out-Null
+  Type-Text $e "one`r`ntwox`r`nthree"
+  Click-Ctrl $dlg $IDC_MODE_REGEX
+  Set-Ctrl $dlg $IDC_FIND_TEXT '^wo'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'WO'
+  $doc = Text $e
+  $woPos = $doc.IndexOf('wox')
+  [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]($woPos + 1), [IntPtr]($woPos + 3)) | Out-Null
+  Click-Ctrl $dlg $IDC_IN_SELECTION
+  Click-Ctrl $dlg $IDC_COUNT
+  Check 'In-Selection ^wo mid-line counts 0' ((Ctrl-Text $dlg $IDC_FIND_STATUS) -match '^0\s') $true
+  # Post (not Send): 0 matches pops a modal box, so a synchronous click would deadlock.
+  [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 400
+  Check 'In-Selection ^wo Replace All changes nothing' (Text $e) "one`r`ntwox`r`nthree"
+  # Dismiss the modal "Cannot find" box.
+  for ($i = 0; $i -lt 30; $i++) {
+    $mb = [Q]::Owned($p.Id, '#32770', $dlg)
+    if ($mb -ne [IntPtr]::Zero) {
+      $ok = [Q]::GetDlgItem($mb, 1)
+      if ($ok -ne [IntPtr]::Zero) { [Q]::SendMessageW($ok, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+      break
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  Start-Sleep -Milliseconds 200
+
+  # 6. Regression (#57): upward empty-match regex advances instead of sticking.
+  # Upward search lives in the Find dialog (Replace always searches down).
+  Click-Ctrl $dlg $IDCANCEL
+  Start-Sleep -Milliseconds 200
+  [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]0, [IntPtr]-1) | Out-Null
+  Type-Text $e 'abx'
+  Cmd $main $IDM_FIND
+  $dlg = Wait-Top $p.Id '#32770' ([NullString]::Value)
+  Check 'Find dialog opens for upward search' ($dlg -ne [IntPtr]::Zero) $true
+  Click-Ctrl $dlg $IDC_MODE_REGEX
+  Click-Ctrl $dlg $IDC_UP
+  $upChecked = [Q]::SendMessageW([Q]::GetDlgItem($dlg, $IDC_UP), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) # BM_GETCHECK
+  Check 'Up radio is checked in Find dialog' ($upChecked -eq [IntPtr]1) $true
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'x*'
+  [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]3, [IntPtr]3) | Out-Null
+  Click-Ctrl $dlg 1 # IDOK = Find Next (up)
+  Check 'Upward x* from end finds x' (Sel $e) '2-3'
+  [Q]::SendMessageW($dlg, $WM_COMMAND, [IntPtr]1, [IntPtr]0) | Out-Null
+  Start-Sleep -Milliseconds 150
+  Check 'Upward x* next steps to 1-1' (Sel $e) '1-1'
+  Click-Ctrl $dlg $IDCANCEL
+  Start-Sleep -Milliseconds 200
+  # 7. Regression (#57): Extended \0 replacement keeps the tail after the NUL.
+  # Language is still zh-CN from step 4; switch back to English, then reopen.
+  Click-Ctrl $dlg $IDCANCEL
+  Start-Sleep -Milliseconds 200
+  Cmd $main $IDM_LANG_EN
+  Start-Sleep -Milliseconds 300
+  [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]0, [IntPtr]-1) | Out-Null
+  Type-Text $e 'one two'
+  Cmd $main $IDM_REPLACE
+  Start-Sleep -Milliseconds 600
+  $dlg = Wait-Top $p.Id '#32770' ([NullString]::Value)
+  Check 'Replace dialog reopens for Extended NUL' (Title $dlg) 'Replace'
+  Check 'Replace text control exists' ([Q]::GetDlgItem($dlg, $IDC_REPLACE_TEXT) -ne [IntPtr]::Zero) $true
+  # Mode radios live in the same group; click Extended by id where present.
+  $ext = [Q]::GetDlgItem($dlg, $IDC_MODE_EXTENDED)
+  if ($ext -ne [IntPtr]::Zero) { Click-Ctrl $dlg $IDC_MODE_EXTENDED }
+  $extChecked = [Q]::SendMessageW($ext, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'Extended radio checked' ($extChecked -eq [IntPtr]1) $true
+  # In-Selection may still be on from step 5 (saved by step 6's Find clicks); turn it off.
+  $inSel = [Q]::SendMessageW([Q]::GetDlgItem($dlg, $IDC_IN_SELECTION), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero)
+  if ($inSel -eq [IntPtr]1) { Click-Ctrl $dlg $IDC_IN_SELECTION }
+  # Pattern 'o' (not ' ': a lone space does not survive the combo edit).
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'o'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT '0\0Z'
+  Click-Ctrl $dlg $IDC_COUNT
+  Check 'Extended o count is 2' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
+  # Post (not Send): a not-found modal would deadlock a synchronous click.
+  [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+  Check 'Extended \0 Replace All keeps tail' (Text $e) '0Zne tw0Z'
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200
