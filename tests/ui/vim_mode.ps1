@@ -2,7 +2,7 @@
 # - Settings toggle + zh-CN menu label + registry persistence
 # - Window-targeted WM_CHAR / WM_KEYDOWN to hidden EDIT HWND (never global SendKeys):
 #   i -> insert text -> Esc -> o -> insert -> Esc -> dd -> u -> yy -> p -> v
-# - Status bar NORMAL / INSERT / VISUAL indicator verification
+# - Status bar mode indicator verification (zh-CN labels: 普通/插入/可视; this script forces iLanguage=2)
 # - Dark & Light screenshot capture + programmatic status bar text contrast check
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -79,25 +79,25 @@ try {
   Check 'zh-CN modal submenu contains Vim item' ($zhVimLabel.Contains('Vim')) $true
   Check 'Modal editing Off defaults checked' (($stateOff -band 0x8) -ne 0) $true
   Check 'Modal editing Vim defaults unchecked' (($stateVim -band 0x8) -eq 0) $true
-  Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('NORMAL')) $true
+  Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('普通')) $true
 
   # Enable Modal editing › Vim (IDM_MODAL_VIM = 94)
   Cmd $main 94
   Start-Sleep -Milliseconds 150
-  Check 'Status bar displays NORMAL when enabled' (Status-Text $main).StartsWith('NORMAL') $true
+  Check 'Status bar displays zh NORMAL (普通) when enabled' (Status-Text $main).StartsWith('普通') $true
 
   $edit = [Q]::VisibleEdit($main)
   # i -> insert text -> Esc
   Send-Char $edit 'i'
-  Check 'Status bar displays INSERT after i' (Status-Text $main).StartsWith('INSERT') $true
+  Check 'Status bar displays zh INSERT (插入) after i' (Status-Text $main).StartsWith('插入') $true
   foreach ($c in 'alpha line'.ToCharArray()) { Send-Char $edit $c }
   Send-Key $edit 0x1B
-  Check 'Status bar returns to NORMAL after Esc' (Status-Text $main).StartsWith('NORMAL') $true
+  Check 'Status bar returns to zh NORMAL (普通) after Esc' (Status-Text $main).StartsWith('普通') $true
   Check 'Inserted text present' (Text $edit) 'alpha line'
 
   # o -> insert second line -> Esc
   Send-Char $edit 'o'
-  Check 'Status bar displays INSERT after o' (Status-Text $main).StartsWith('INSERT') $true
+  Check 'Status bar displays zh INSERT (插入) after o' (Status-Text $main).StartsWith('插入') $true
   foreach ($c in 'beta line'.ToCharArray()) { Send-Char $edit $c }
   Send-Key $edit 0x1B
   Check 'Two lines present after o + Esc' (Text $edit) "alpha line`r`nbeta line"
@@ -116,7 +116,7 @@ try {
 
   # v enters VISUAL mode
   Send-Char $edit 'v'
-  Check 'Status bar displays VISUAL after v' (Status-Text $main).StartsWith('VISUAL') $true
+  Check 'Status bar displays zh VISUAL (可视) after v' (Status-Text $main).StartsWith('可视') $true
 
   # Capture Dark mode screenshot (with VISUAL in status bar)
   Snap $main $shotDark
@@ -127,7 +127,7 @@ try {
   Send-Key $edit 0x1B
   Cmd $main 44
   Start-Sleep -Milliseconds 250
-  Check 'Status bar displays NORMAL in Light mode' (Status-Text $main).StartsWith('NORMAL') $true
+  Check 'Status bar displays zh NORMAL (普通) in Light mode' (Status-Text $main).StartsWith('普通') $true
   Snap $main $shotLight
   Crop-ToFrame $main $shotLight
   Check-Shot $shotLight 'Light'

@@ -23,11 +23,12 @@ pub enum Mode {
 
 impl Mode {
     pub fn label(self) -> &'static str {
+        let tr = crate::i18n::tr();
         match self {
-            Mode::Normal => "NORMAL",
-            Mode::Insert => "INSERT",
-            Mode::Visual => "VISUAL",
-            Mode::Select => "SELECT",
+            Mode::Normal => tr.mode_vim_normal,
+            Mode::Insert => tr.mode_vim_insert,
+            Mode::Visual => tr.mode_vim_visual,
+            Mode::Select => tr.mode_vim_select,
         }
     }
 }
@@ -106,11 +107,14 @@ impl VimState {
     pub fn mode_label(&self) -> &'static str {
         match self.preset {
             Preset::Vim => self.mode.label(),
-            Preset::Helix => match self.mode {
-                Mode::Normal => "HELIX NOR",
-                Mode::Insert => "HELIX INS",
-                Mode::Select | Mode::Visual => "HELIX SEL",
-            },
+            Preset::Helix => {
+                let tr = crate::i18n::tr();
+                match self.mode {
+                    Mode::Normal => tr.mode_helix_normal,
+                    Mode::Insert => tr.mode_helix_insert,
+                    Mode::Select | Mode::Visual => tr.mode_helix_select,
+                }
+            }
         }
     }
 

@@ -2243,10 +2243,10 @@ impl App {
             }
             let pos = if !self.preview().is_null() {
                 match self.doc().kind {
-                    DocKind::Rtf => "RTF preview".into(),
-                    DocKind::Docx => self.doc().docx_doc.as_ref().map_or_else(|| "DOCX preview".into(), docx_view::status_text),
+                    DocKind::Rtf => tr.status_rtf_preview.into(),
+                    DocKind::Docx => self.doc().docx_doc.as_ref().map_or_else(|| tr.status_docx_preview.into(), docx_view::status_text),
                     _ if self.doc().path.as_deref().is_some_and(org::is_org) => tr.status_org_preview.into(),
-                    _ => "Markdown preview".into(),
+                    _ => tr.status_md_preview.into(),
                 }
             } else if self.doc().image_hex_readonly {
                 format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_hex_ro)
