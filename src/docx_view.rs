@@ -92,7 +92,7 @@ pub fn is_docx(path: &str) -> bool {
 }
 
 pub fn load_docx(path: &str) -> Result<Document, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open DOCX: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("{}{e}", crate::i18n::tr().docx_open_failed_prefix))?;
     parse_docx_reader(BufReader::new(file))
 }
 
@@ -153,12 +153,15 @@ fn read_zip_entry_capped<R: Read + Seek>(
     name: &str,
     cap: u64,
 ) -> Result<String, String> {
-    let entry = archive.by_name(name).map_err(|e| format!("Missing {name}: {e}"))?;
+    let entry = archive.by_name(name).map_err(|e| {
+        let t = crate::i18n::tr();
+        format!("{}{name}{}{e}", t.docx_missing_prefix, t.docx_missing_suffix)
+    })?;
     if entry.size() > cap {
+        let t = crate::i18n::tr();
         return Err(format!(
-            "Entry {name} is too large ({}) to open safely (limit {} bytes of XML).",
-            entry.size(),
-            cap
+            "{}{name}{}{}{}{}{}",
+            t.docx_entry_prefix, t.docx_too_large_mid_size, entry.size(), t.docx_too_large_mid_after_size, cap, t.docx_too_large_suffix
         ));
     }
     // Read through take(cap + 1) so a ZIP header that lies about its size
@@ -167,13 +170,18 @@ fn read_zip_entry_capped<R: Read + Seek>(
     entry
         .take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed to read {name}: {e}"))?;
+        .map_err(|e| {
+            let t = crate::i18n::tr();
+            format!("{}{name}{}{e}", t.docx_read_failed_prefix, t.docx_read_failed_suffix)
+        })?;
     if bytes.len() as u64 > cap {
-        return Err(format!(
-            "Entry {name} is too large to open safely (limit {cap} bytes of XML)."
-        ));
+        let t = crate::i18n::tr();
+        return Err(format!("{}{name}{}{cap}{}", t.docx_entry_prefix, t.docx_too_large_mid_plain, t.docx_too_large_suffix));
     }
-    String::from_utf8(bytes).map_err(|e| format!("Entry {name} is not valid UTF-8 XML: {e}"))
+    String::from_utf8(bytes).map_err(|e| {
+        let t = crate::i18n::tr();
+        format!("{}{name}{}{e}", t.docx_entry_prefix, t.docx_invalid_utf8_mid)
+    })
 }
 
 fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
@@ -390,7 +398,7 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
                 _ => {}
             },
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("Failed to parse DOCX XML: {e}")),
+            Err(e) => return Err(format!("{}{e}", crate::i18n::tr().docx_parse_xml_failed_prefix)),
             _ => {}
         }
     }
@@ -557,7 +565,7 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
 }
 
 pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> {
-    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Failed to parse DOCX: {e}"))?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("{}{e}", crate::i18n::tr().docx_parse_failed_prefix))?;
     let doc_xml = read_zip_entry(&mut archive, "word/document.xml")?;
     let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml)?;
 

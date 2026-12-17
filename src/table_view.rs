@@ -730,10 +730,11 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
 
 fn load_single_sheet(path: &str, sheet_name: &str) -> Result<SheetData, String> {
     use calamine::{open_workbook_auto, Reader};
-    let mut wb = open_workbook_auto(path).map_err(|e| format!("Failed to open spreadsheet: {e}"))?;
+    let t = crate::i18n::tr();
+    let mut wb = open_workbook_auto(path).map_err(|e| format!("{}{e}", t.table_spreadsheet_open_failed_prefix))?;
     let range = wb
         .worksheet_range(sheet_name)
-        .map_err(|e| format!("Failed to read sheet {sheet_name}: {e}"))?;
+        .map_err(|e| format!("{}{sheet_name}{}{e}", t.table_read_sheet_prefix, t.table_read_sheet_suffix))?;
     Ok(sheet_from_range(sheet_name.to_string(), &range))
 }
 
@@ -741,7 +742,7 @@ fn load_single_sheet(path: &str, sheet_name: &str) -> Result<SheetData, String> 
 /// Only sheet 0 is materialized upfront; additional sheets lazy-load on tab click.
 pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
     use calamine::{open_workbook_auto, Reader};
-    let mut wb = open_workbook_auto(path).map_err(|e| format!("Failed to open spreadsheet: {e}"))?;
+    let mut wb = open_workbook_auto(path).map_err(|e| format!("{}{e}", crate::i18n::tr().table_spreadsheet_open_failed_prefix))?;
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -777,23 +778,20 @@ pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
 
 /// Lists entries of a .zip archive (name/path, uncompressed size, compressed size, ratio, modified).
 pub fn load_zip(path: &str) -> Result<TableModel, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open ZIP: {e}"))?;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}{e}", crate::i18n::tr().table_zip_open_failed_prefix))?;
     load_zip_from_reader(BufReader::with_capacity(64 * 1024, file))
 }
 
 pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableModel, String> {
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("{}{e}", crate::i18n::tr().table_zip_invalid_prefix))?;
     let count = archive.len();
 
     let mut sheet = SheetData {
         name: "Archive".into(),
-        headers: vec![
-            "Name".into(),
-            "Size".into(),
-            "Packed".into(),
-            "Ratio".into(),
-            "Modified".into(),
-        ],
+        headers: {
+            let t = crate::i18n::tr();
+            vec![t.zip_col_name.into(), t.zip_col_size.into(), t.zip_col_packed.into(), t.zip_col_ratio.into(), t.zip_col_modified.into()]
+        },
         arena: String::with_capacity(count * 64),
         cell_ends: Vec::with_capacity(count * 5),
         row_starts: Vec::with_capacity(count + 1),
@@ -865,14 +863,14 @@ pub fn load_zip_from_reader<R: Read + std::io::Seek>(reader: R) -> Result<TableM
         sheet.finish_row();
     }
 
-    let entry_word = if count == 1 { "entry" } else { "entries" };
-    let summary = format!(
-        "{} {} · {} ({} packed)",
-        format_count(count),
-        entry_word,
-        gate::format_size(total_uncomp),
-        gate::format_size(total_comp)
-    );
+    let t = crate::i18n::tr();
+    let entry_word = if count == 1 { t.zip_entry_one } else { t.zip_entry_many };
+    let summary = t
+        .zip_summary_template
+        .replace("{count}", &format_count(count))
+        .replace("{word}", entry_word)
+        .replace("{size}", &gate::format_size(total_uncomp))
+        .replace("{packed}", &gate::format_size(total_comp));
 
     Ok(TableModel {
         kind_label: "ZIP".into(),
@@ -2565,6 +2563,7 @@ mod tests {
         assert_eq!(model.sheets[0].cell(0, 0), Some("hello.txt"));
         assert_eq!(model.sheets[0].cell(1, 0), Some("dir/notes.md"));
         assert!(model.status_string().contains("2 entries"));
+        assert_eq!(model.sheets[0].headers, vec!["Name", "Size", "Packed", "Ratio", "Modified"]);
     }
 
     #[test]

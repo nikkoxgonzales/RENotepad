@@ -371,6 +371,44 @@ pub struct Strings {
     pub outline_title: &'static str,
     pub outline_filter_placeholder: &'static str,
     pub msg_no_headings: &'static str,
+
+    // Wave 3: viewers, Explorer, Quick Open, file errors
+    pub quick_open_title: &'static str,
+    pub explorer_loading: &'static str,
+    pub explorer_cant_open_prefix: &'static str,
+    pub explorer_items_shown: &'static str,
+    pub explorer_link_suffix: &'static str,
+    pub image_render_failed_prefix: &'static str,
+    pub image_render_failed_suffix: &'static str,
+    pub docx_open_failed_prefix: &'static str,
+    pub docx_parse_failed_prefix: &'static str,
+    pub docx_parse_xml_failed_prefix: &'static str,
+    pub docx_entry_prefix: &'static str,
+    pub docx_missing_prefix: &'static str,
+    pub docx_missing_suffix: &'static str,
+    pub docx_read_failed_prefix: &'static str,
+    pub docx_read_failed_suffix: &'static str,
+    pub docx_too_large_mid_size: &'static str,
+    pub docx_too_large_mid_after_size: &'static str,
+    pub docx_too_large_mid_plain: &'static str,
+    pub docx_too_large_suffix: &'static str,
+    pub docx_invalid_utf8_mid: &'static str,
+    pub table_spreadsheet_open_failed_prefix: &'static str,
+    pub table_read_sheet_prefix: &'static str,
+    pub table_read_sheet_suffix: &'static str,
+    pub table_zip_open_failed_prefix: &'static str,
+    pub table_zip_invalid_prefix: &'static str,
+    pub zip_col_name: &'static str,
+    pub zip_col_size: &'static str,
+    pub zip_col_packed: &'static str,
+    pub zip_col_ratio: &'static str,
+    pub zip_col_modified: &'static str,
+    pub zip_entry_one: &'static str,
+    pub zip_entry_many: &'static str,
+    pub zip_summary_template: &'static str,
+    pub file_too_large_prefix: &'static str,
+    pub file_too_large_mid: &'static str,
+    pub file_too_large_suffix: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -640,6 +678,42 @@ pub const EN: Strings = Strings {
     outline_title: "Outline",
     outline_filter_placeholder: "Filter headings...",
     msg_no_headings: "No Markdown or Org headings found in this document.",
+    quick_open_title: "Quick open",
+    explorer_loading: "Loading...",
+    explorer_cant_open_prefix: "Can't open this folder: ",
+    explorer_items_shown: "{shown} of {total} items shown",
+    explorer_link_suffix: " (link)",
+    image_render_failed_prefix: "Could not render image: ",
+    image_render_failed_suffix: "\nUse the menu bar button to view raw code or hex.",
+    docx_open_failed_prefix: "Failed to open DOCX: ",
+    docx_parse_failed_prefix: "Failed to parse DOCX: ",
+    docx_parse_xml_failed_prefix: "Failed to parse DOCX XML: ",
+    docx_entry_prefix: "Entry ",
+    docx_missing_prefix: "Missing ",
+    docx_missing_suffix: ": ",
+    docx_read_failed_prefix: "Failed to read ",
+    docx_read_failed_suffix: ": ",
+    docx_too_large_mid_size: " is too large (",
+    docx_too_large_mid_after_size: ") to open safely (limit ",
+    docx_too_large_mid_plain: " is too large to open safely (limit ",
+    docx_too_large_suffix: " bytes of XML).",
+    docx_invalid_utf8_mid: " is not valid UTF-8 XML: ",
+    table_spreadsheet_open_failed_prefix: "Failed to open spreadsheet: ",
+    table_read_sheet_prefix: "Failed to read sheet ",
+    table_read_sheet_suffix: ": ",
+    table_zip_open_failed_prefix: "Failed to open ZIP: ",
+    table_zip_invalid_prefix: "Invalid ZIP archive: ",
+    zip_col_name: "Name",
+    zip_col_size: "Size",
+    zip_col_packed: "Packed",
+    zip_col_ratio: "Ratio",
+    zip_col_modified: "Modified",
+    zip_entry_one: "entry",
+    zip_entry_many: "entries",
+    zip_summary_template: "{count} {word} · {size} ({packed} packed)",
+    file_too_large_prefix: "The file ",
+    file_too_large_mid: " is too large for ",
+    file_too_large_suffix: ".",
 };
 
 pub const ZH_CN: Strings = Strings {
@@ -911,6 +985,42 @@ pub const ZH_CN: Strings = Strings {
     outline_title: "大纲",
     outline_filter_placeholder: "筛选标题...",
     msg_no_headings: "此文档中未找到 Markdown 或 Org 标题。",
+    quick_open_title: "快速打开",
+    explorer_loading: "正在加载...",
+    explorer_cant_open_prefix: "无法打开此文件夹：",
+    explorer_items_shown: "共 {total} 项，已显示 {shown} 项",
+    explorer_link_suffix: "（链接）",
+    image_render_failed_prefix: "无法渲染图片：",
+    image_render_failed_suffix: "\n请使用菜单栏按钮查看原始代码或十六进制。",
+    docx_open_failed_prefix: "打开 DOCX 失败：",
+    docx_parse_failed_prefix: "解析 DOCX 失败：",
+    docx_parse_xml_failed_prefix: "解析 DOCX XML 失败：",
+    docx_entry_prefix: "条目 ",
+    docx_missing_prefix: "缺少条目 ",
+    docx_missing_suffix: "：",
+    docx_read_failed_prefix: "读取条目 ",
+    docx_read_failed_suffix: " 失败：",
+    docx_too_large_mid_size: " 过大（",
+    docx_too_large_mid_after_size: "），无法安全打开（XML 上限 ",
+    docx_too_large_mid_plain: " 过大，无法安全打开（XML 上限 ",
+    docx_too_large_suffix: " 字节）。",
+    docx_invalid_utf8_mid: " 不是有效的 UTF-8 XML：",
+    table_spreadsheet_open_failed_prefix: "打开电子表格失败：",
+    table_read_sheet_prefix: "读取工作表 ",
+    table_read_sheet_suffix: " 失败：",
+    table_zip_open_failed_prefix: "打开 ZIP 失败：",
+    table_zip_invalid_prefix: "ZIP 压缩包无效：",
+    zip_col_name: "名称",
+    zip_col_size: "大小",
+    zip_col_packed: "压缩后大小",
+    zip_col_ratio: "压缩率",
+    zip_col_modified: "修改时间",
+    zip_entry_one: "个条目",
+    zip_entry_many: "个条目",
+    zip_summary_template: "{count} {word} · {size}（已压缩 {packed}）",
+    file_too_large_prefix: "文件 ",
+    file_too_large_mid: " 对 ",
+    file_too_large_suffix: " 过大，无法打开。",
 };
 
 #[cfg(test)]
@@ -1172,6 +1282,42 @@ mod tests {
             ("outline_title", s.outline_title),
             ("outline_filter_placeholder", s.outline_filter_placeholder),
             ("msg_no_headings", s.msg_no_headings),
+            ("quick_open_title", s.quick_open_title),
+            ("explorer_loading", s.explorer_loading),
+            ("explorer_cant_open_prefix", s.explorer_cant_open_prefix),
+            ("explorer_items_shown", s.explorer_items_shown),
+            ("explorer_link_suffix", s.explorer_link_suffix),
+            ("image_render_failed_prefix", s.image_render_failed_prefix),
+            ("image_render_failed_suffix", s.image_render_failed_suffix),
+            ("docx_open_failed_prefix", s.docx_open_failed_prefix),
+            ("docx_parse_failed_prefix", s.docx_parse_failed_prefix),
+            ("docx_parse_xml_failed_prefix", s.docx_parse_xml_failed_prefix),
+            ("docx_entry_prefix", s.docx_entry_prefix),
+            ("docx_missing_prefix", s.docx_missing_prefix),
+            ("docx_missing_suffix", s.docx_missing_suffix),
+            ("docx_read_failed_prefix", s.docx_read_failed_prefix),
+            ("docx_read_failed_suffix", s.docx_read_failed_suffix),
+            ("docx_too_large_mid_size", s.docx_too_large_mid_size),
+            ("docx_too_large_mid_after_size", s.docx_too_large_mid_after_size),
+            ("docx_too_large_mid_plain", s.docx_too_large_mid_plain),
+            ("docx_too_large_suffix", s.docx_too_large_suffix),
+            ("docx_invalid_utf8_mid", s.docx_invalid_utf8_mid),
+            ("table_spreadsheet_open_failed_prefix", s.table_spreadsheet_open_failed_prefix),
+            ("table_read_sheet_prefix", s.table_read_sheet_prefix),
+            ("table_read_sheet_suffix", s.table_read_sheet_suffix),
+            ("table_zip_open_failed_prefix", s.table_zip_open_failed_prefix),
+            ("table_zip_invalid_prefix", s.table_zip_invalid_prefix),
+            ("zip_col_name", s.zip_col_name),
+            ("zip_col_size", s.zip_col_size),
+            ("zip_col_packed", s.zip_col_packed),
+            ("zip_col_ratio", s.zip_col_ratio),
+            ("zip_col_modified", s.zip_col_modified),
+            ("zip_entry_one", s.zip_entry_one),
+            ("zip_entry_many", s.zip_entry_many),
+            ("zip_summary_template", s.zip_summary_template),
+            ("file_too_large_prefix", s.file_too_large_prefix),
+            ("file_too_large_mid", s.file_too_large_mid),
+            ("file_too_large_suffix", s.file_too_large_suffix),
         ]
     }
 
@@ -1343,6 +1489,52 @@ mod tests {
         assert_eq!(ZH_CN.dlg_name_in_suffix, "）");
         assert_eq!(EN.dlg_name_in_prefix, "Name (in ");
         assert_eq!(EN.dlg_name_in_suffix, ")");
+    }
+
+
+    #[test]
+    fn wave3_zh_cn_viewer_explorer_quickopen_strings() {
+        assert_eq!(EN.quick_open_title, "Quick open");
+        assert_eq!(ZH_CN.quick_open_title, "快速打开");
+        assert_eq!(ZH_CN.explorer_loading, "正在加载...");
+        assert_eq!(EN.explorer_cant_open_prefix, "Can't open this folder: ");
+        assert_eq!(ZH_CN.explorer_cant_open_prefix, "无法打开此文件夹：");
+        assert_eq!(EN.explorer_items_shown, "{shown} of {total} items shown");
+        assert_eq!(ZH_CN.explorer_items_shown, "共 {total} 项，已显示 {shown} 项");
+        assert_eq!(EN.explorer_link_suffix, " (link)");
+        assert_eq!(ZH_CN.explorer_link_suffix, "（链接）");
+        assert_eq!(EN.image_render_failed_prefix, "Could not render image: ");
+        assert_eq!(ZH_CN.image_render_failed_prefix, "无法渲染图片：");
+        assert_eq!(ZH_CN.image_render_failed_suffix, "\n请使用菜单栏按钮查看原始代码或十六进制。");
+        assert_eq!(EN.docx_open_failed_prefix, "Failed to open DOCX: ");
+        assert_eq!(ZH_CN.docx_open_failed_prefix, "打开 DOCX 失败：");
+        assert_eq!(ZH_CN.docx_parse_failed_prefix, "解析 DOCX 失败：");
+        assert_eq!(ZH_CN.docx_parse_xml_failed_prefix, "解析 DOCX XML 失败：");
+        assert_eq!(EN.docx_entry_prefix, "Entry ");
+        assert_eq!(ZH_CN.docx_entry_prefix, "条目 ");
+        assert_eq!(EN.docx_missing_prefix, "Missing ");
+        assert_eq!(ZH_CN.docx_missing_prefix, "缺少条目 ");
+        assert_eq!(EN.docx_too_large_mid_size, " is too large (");
+        assert_eq!(EN.docx_too_large_suffix, " bytes of XML).");
+        assert_eq!(ZH_CN.table_spreadsheet_open_failed_prefix, "打开电子表格失败：");
+        assert_eq!(ZH_CN.table_read_sheet_prefix, "读取工作表 ");
+        assert_eq!(ZH_CN.table_read_sheet_suffix, " 失败：");
+        assert_eq!(EN.table_zip_open_failed_prefix, "Failed to open ZIP: ");
+        assert_eq!(ZH_CN.table_zip_open_failed_prefix, "打开 ZIP 失败：");
+        assert_eq!(ZH_CN.table_zip_invalid_prefix, "ZIP 压缩包无效：");
+        assert_eq!([EN.zip_col_name, EN.zip_col_size, EN.zip_col_packed, EN.zip_col_ratio, EN.zip_col_modified], ["Name", "Size", "Packed", "Ratio", "Modified"]);
+        assert_eq!([ZH_CN.zip_col_name, ZH_CN.zip_col_size, ZH_CN.zip_col_packed, ZH_CN.zip_col_ratio, ZH_CN.zip_col_modified], ["名称", "大小", "压缩后大小", "压缩率", "修改时间"]);
+        assert_eq!(EN.zip_summary_template, "{count} {word} · {size} ({packed} packed)");
+        assert_eq!(ZH_CN.zip_summary_template, "{count} {word} · {size}（已压缩 {packed}）");
+        assert_eq!(EN.file_too_large_prefix, "The file ");
+        assert_eq!(ZH_CN.file_too_large_suffix, " 过大，无法打开。");
+        let en_shown = EN.explorer_items_shown.replace("{shown}", "5").replace("{total}", "10");
+        assert_eq!(en_shown, "5 of 10 items shown");
+        let zh_shown = ZH_CN.explorer_items_shown.replace("{shown}", "5").replace("{total}", "10");
+        assert_eq!(zh_shown, "共 10 项，已显示 5 项");
+        // EN docx too-large assembly stays byte-identical.
+        let en_big = format!("{}{}{}{}{}{}{}", EN.docx_entry_prefix, "word/document.xml", EN.docx_too_large_mid_size, 999, EN.docx_too_large_mid_after_size, 4096, EN.docx_too_large_suffix);
+        assert_eq!(en_big, "Entry word/document.xml is too large (999) to open safely (limit 4096 bytes of XML).");
     }
 
     #[test]

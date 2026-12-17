@@ -249,7 +249,7 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
 
         let w = s(480);
         let h = s(360);
-        let title = wide("Quick open");
+        let title = wide(crate::i18n::tr().quick_open_title);
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class.as_ptr(),

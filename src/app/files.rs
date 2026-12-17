@@ -63,7 +63,8 @@ impl App {
         self.clear_image_and_gate();
         let len = match std::fs::metadata(path) {
             Ok(m) if m.len() >= MAX_FILE => {
-                self.error(&format!("The file {path} is too large for {APP_NAME}."));
+                let t = crate::i18n::tr();
+                self.error(&format!("{}{path}{}{APP_NAME}{}", t.file_too_large_prefix, t.file_too_large_mid, t.file_too_large_suffix));
                 return false;
             }
             Ok(m) => m.len(),
