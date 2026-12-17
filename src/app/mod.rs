@@ -1578,6 +1578,10 @@ impl App {
         }
         self.layout();
         self.fit_scrollbars();
+        // A pane change can change the active tab (close pane, display in
+        // split view): the title and the folder pane's bold file follow it.
+        self.update_title();
+        self.follow_tab();
         self.invalidate_chrome();
         self.update_status();
     }
@@ -1733,16 +1737,29 @@ impl App {
             return;
         }
         if let Some(&tab_idx) = self.view_split.panes().get(pane) {
-            if tab_idx < self.docs.len() {
-                self.cur = tab_idx;
-                self.view_split.set_active_pane(pane);
-                self.layout();
-                self.fit_scrollbars();
-                self.update_title();
-                self.invalidate_chrome();
-                self.update_status();
-            }
+            self.focus_split_pane(tab_idx, pane);
         }
+    }
+
+    /// Make split pane `pane` (showing tab `tab_idx`) the active one: the
+    /// gutter, title, status bar and the folder pane's bold file follow it.
+    fn focus_split_pane(&mut self, tab_idx: usize, pane: usize) {
+        if tab_idx >= self.docs.len() || (tab_idx == self.cur && self.view_split.active_pane() == pane) {
+            return;
+        }
+        // Same reset switch_to does on a tab switch: a pending g/d/y (and
+        // Helix anchor/head) from the other pane must not survive the move.
+        if tab_idx != self.cur && self.settings.modal_mode.is_enabled() {
+            self.vim.reset_to_normal();
+        }
+        self.cur = tab_idx;
+        self.view_split.set_active_pane(pane);
+        self.layout();
+        self.fit_scrollbars();
+        self.update_title();
+        self.follow_tab();
+        self.invalidate_chrome();
+        self.update_status();
     }
 
     /// Show the editor/preview context menu in split view with standard edit
@@ -1849,13 +1866,33 @@ impl App {
         }
     }
 
+    /// The folder pane's *Display in split view*: open `path` and show it in
+    /// split pane `slot` (0-based), or in a new pane when `slot` is None.
+    /// Each tab shows in one pane at most (see `split::place_in_pane`).
     pub(super) fn open_path_in_split_pane(&mut self, path: &str, slot: Option<usize>) {
         let prev_cur = self.cur;
+        let prev_mode = self.view_split.mode.clone();
         let prev_layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
+        let prev_panes: Vec<usize> = self.view_split.panes().to_vec();
         let was_multi = self.view_split.is_multi();
-        let prev_panes = self.view_split.panes().to_vec();
+        // A split needs a second tab. open_path reuses an untouched Untitled
+        // tab; when that tab is the only one, keep it as the partner pane.
+        if self.docs.len() == 1 && self.is_pristine(self.cur) {
+            self.new_tab();
+        }
+        let tabs_before = self.docs.len();
         self.open_path(path, None);
-        let opened_tab = self.cur;
+        let opened = self.cur;
+        let ok = self.docs.get(opened).and_then(|d| d.path.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case(path));
+        if !ok {
+            // The open failed (the error was shown): put the split back as it was.
+            if self.docs.len() < tabs_before && prev_cur < self.docs.len() {
+                self.cur = prev_cur;
+            }
+            self.view_split.mode = prev_mode;
+            self.apply_split_visibility();
+            return;
+        }
         if self.view_split.is_markdown_live() {
             unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
             let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
@@ -1864,58 +1901,20 @@ impl App {
             }
         }
         self.destroy_split_clone_edit();
-        let mut panes = if was_multi {
+        let start = if was_multi {
             prev_panes
-        } else if prev_cur != opened_tab && prev_cur < self.docs.len() {
-            vec![prev_cur, opened_tab]
+        } else if prev_cur < self.docs.len() {
+            vec![prev_cur]
         } else {
-            vec![opened_tab]
+            Vec::new()
         };
-        let target_pane = match slot {
-            Some(s) => {
-                let s = s.min(split::MAX_PANES - 1);
-                while panes.len() <= s {
-                    if let Some(other) = (0..self.docs.len()).find(|i| !panes.contains(i) && *i != opened_tab) {
-                        panes.push(other);
-                    } else {
-                        panes.push(opened_tab);
-                    }
-                }
-                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
-                    if existing != s {
-                        panes.swap(existing, s);
-                    }
-                } else {
-                    panes[s] = opened_tab;
-                }
-                s
-            }
-            None => {
-                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
-                    if panes.len() == 1 {
-                        if let Some(other) = (0..self.docs.len()).find(|&i| i != opened_tab) {
-                            panes.insert(0, other);
-                            1
-                        } else {
-                            existing
-                        }
-                    } else {
-                        existing
-                    }
-                } else if panes.len() < split::MAX_PANES {
-                    panes.push(opened_tab);
-                    panes.len() - 1
-                } else {
-                    let last = panes.len() - 1;
-                    panes[last] = opened_tab;
-                    last
-                }
-            }
-        };
+        let (panes, target) = split::place_in_pane(start, opened, slot, self.docs.len(), prev_cur);
         if panes.len() >= 2 {
-            self.view_split.set_multi_layout(prev_layout, panes, target_pane);
+            self.view_split.set_multi_layout(prev_layout, panes, target);
+        } else {
+            self.view_split.close();
         }
-        self.cur = opened_tab;
+        self.cur = opened;
         self.apply_split_visibility();
         unsafe { SetFocus(self.view()) };
     }
@@ -5114,12 +5113,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Some(h_idx) = a.hit_split_handle(x, y) {
                 if let Some(mg) = a.multi_split_geo() {
                     if let Some(handle) = mg.handles.get(h_idx) {
-                        let def = if handle.ratio_index == 0 && a.view_split.layout_kind() == Some(split::SplitLayout::MainStack) {
-                            split::MAIN_PANE_RATIO
-                        } else {
-                            split::DEFAULT_RATIO
-                        };
-                        a.view_split.set_handle_ratio(handle.ratio_index, def);
+                        a.view_split.reset_handle_ratio(handle.ratio_index);
                         a.layout();
                         a.fit_scrollbars();
                     }
@@ -5419,19 +5413,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
                         if tab_idx != a.cur {
                             if let Some(pane_idx) = a.view_split.panes().iter().position(|&t| t == tab_idx) {
-                                a.cur = tab_idx;
-                                // Same reset switch_to does on a tab switch:
-                                // a pending g/d/y (and Helix anchor/head) from
-                                // the other pane must not survive the focus move.
-                                if a.settings.modal_mode.is_enabled() {
-                                    a.vim.reset_to_normal();
-                                }
-                                a.view_split.set_active_pane(pane_idx);
-                                a.layout();
-                                a.fit_scrollbars();
-                                a.update_title();
-                                a.invalidate_chrome();
-                                a.update_status();
+                                a.focus_split_pane(tab_idx, pane_idx);
                             }
                         }
                     }
