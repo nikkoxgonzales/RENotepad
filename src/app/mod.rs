@@ -2350,7 +2350,10 @@ impl App {
         }
         if self.doc().encoding != enc {
             self.doc_mut().encoding = enc;
+            self.doc_mut().hist.forget_saved();
+            unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 1, 0) };
             self.session_dirty = true;
+            self.update_title();
             self.update_status();
         }
     }
@@ -5935,6 +5938,39 @@ mod tests {
         super::nul_to_space(&mut text);
         super::set_edit_text(e, &text);
         assert_eq!(super::get_edit_text(e), "ab cd".encode_utf16().collect::<Vec<_>>());
+        unsafe { DestroyWindow(e) };
+    }
+
+    #[test]
+    fn encoding_switch_on_a_saved_text_marks_modified() {
+        // The status-bar encoding switch only changes Doc::encoding. The
+        // EDIT control is what close/save-title reads (EM_GETMODIFY), and
+        // hist.modified() is what undo restores it from, so both must be
+        // told the save point is gone. A same-encoding switch is a no-op in
+        // set_active_encoding and must leave a clean tab clean.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, ES_MULTILINE, WS_POPUP};
+        const EM_GETMODIFY: u32 = 0x00B8;
+        const EM_SETMODIFY: u32 = 0x00B9;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let class = super::wide("Edit");
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP | ES_MULTILINE as u32, 0, 0, 100, 100, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert!(!e.is_null());
+        let text: Vec<u16> = "hello".encode_utf16().collect();
+        super::set_edit_text(e, &text);
+        unsafe { SendMessageW(e, EM_SETMODIFY, 0, 0) };
+        let mut hist = super::undo::History::default();
+        hist.reset();
+        assert!(!hist.modified());
+        // One different-encoding switch, as set_active_encoding now does it.
+        hist.forget_saved();
+        unsafe { SendMessageW(e, EM_SETMODIFY, 1, 0) };
+        assert_ne!(unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) }, 0);
+        assert!(hist.modified(), "undo to the new text must not clear the encoding change");
+        // Save writes the new encoding and clears both flags again.
+        hist.mark_saved();
+        unsafe { SendMessageW(e, EM_SETMODIFY, 0, 0) };
+        assert_eq!(unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) }, 0);
+        assert!(!hist.modified());
         unsafe { DestroyWindow(e) };
     }
 
