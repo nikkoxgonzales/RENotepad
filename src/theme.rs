@@ -783,6 +783,21 @@ impl GlassCache {
     }
 }
 
+/// The DWM frame area of a backdrop: only the chrome strips at the top and the
+/// bottom, never the client area between them. Inside the extended frame DWM
+/// adds the backdrop to each GDI pixel (GDI writes alpha 0), so the Edit, tree,
+/// gutter and preview controls became washed out: in Light + Mica the text
+/// summed to near white (white on white). v0.21.0 and v0.22.0 extended Mica
+/// over the whole window (-1).
+fn backdrop_margins(backdrop: crate::settings::Backdrop, top: i32, bottom: i32) -> MARGINS {
+    match backdrop {
+        crate::settings::Backdrop::None => MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 },
+        crate::settings::Backdrop::Mica | crate::settings::Backdrop::Acrylic => {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: top.max(0), cyBottomHeight: bottom.max(0) }
+        }
+    }
+}
+
 /// Apply Windows 11 system backdrop (None / Mica / Acrylic) via DWMWA_SYSTEMBACKDROP_TYPE
 /// and DwmExtendFrameIntoClientArea across the top chrome and bottom status bar margins.
 /// Resets frame margins cleanly when Backdrop::None is selected, and gracefully falls back
@@ -792,23 +807,12 @@ pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop, top: i32,
     const DWMSBT_NONE: i32 = 1;
     const DWMSBT_MAINWINDOW: i32 = 2;
     const DWMSBT_TRANSIENTWINDOW: i32 = 3;
-    let (val, margins) = match backdrop {
-        crate::settings::Backdrop::None => (
-            DWMSBT_NONE,
-            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 },
-        ),
-        crate::settings::Backdrop::Mica => (
-            DWMSBT_MAINWINDOW,
-            // Windows 11 Mica (DWMSBT_MAINWINDOW) on a custom-chrome window (WM_NCCALCSIZE = 0)
-            // requires extending the DWM frame across the full client area (-1); partial margins
-            // cause DWM to composite the top strip as solid black instead of Mica.
-            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 },
-        ),
-        crate::settings::Backdrop::Acrylic => (
-            DWMSBT_TRANSIENTWINDOW,
-            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: top, cyBottomHeight: bottom },
-        ),
+    let val = match backdrop {
+        crate::settings::Backdrop::None => DWMSBT_NONE,
+        crate::settings::Backdrop::Mica => DWMSBT_MAINWINDOW,
+        crate::settings::Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
     };
+    let margins = backdrop_margins(backdrop, top, bottom);
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&val as *const i32).cast(), 4) == 0;
@@ -972,6 +976,18 @@ mod tests {
             DeleteObject(f);
             ReleaseDC(std::ptr::null_mut(), hdc);
         }
+    }
+
+    #[test]
+    fn backdrops_extend_the_frame_only_under_the_chrome() {
+        use crate::settings::Backdrop;
+        for b in [Backdrop::Mica, Backdrop::Acrylic] {
+            let m = backdrop_margins(b, 75, 32);
+            assert_eq!((m.cxLeftWidth, m.cxRightWidth, m.cyTopHeight, m.cyBottomHeight), (0, 0, 75, 32), "{b:?}: -1 would wash out the editor");
+        }
+        let m = backdrop_margins(Backdrop::None, 75, 32);
+        assert_eq!((m.cxLeftWidth, m.cxRightWidth, m.cyTopHeight, m.cyBottomHeight), (0, 0, 0, 0));
+        assert_eq!(backdrop_margins(Backdrop::Mica, -1, -1).cyTopHeight, 0);
     }
 
     static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
