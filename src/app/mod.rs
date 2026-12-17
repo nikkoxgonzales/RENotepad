@@ -427,6 +427,8 @@ pub struct App {
     syn_key: (usize, i32, i32),
     /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
     paint_buf: paint::PaintBuf,
+    /// Reusable gutter back buffer (kept across paints; released in WM_DESTROY).
+    gutter_buf: chrome::GdiBackBuffer,
     /// The cached 1x1 alpha-blend surface of the word highlights.
     word_hl_surf: paint::WordHlSurface,
     /// The editor in which an IME composition runs: it paints plain meanwhile.
@@ -524,6 +526,7 @@ impl App {
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
             paint_buf: paint::PaintBuf::empty(),
+            gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
             composing: std::ptr::null_mut(),
             colored_painted: false,
@@ -634,6 +637,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
             paint_buf: paint::PaintBuf::empty(),
+            gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
             composing: std::ptr::null_mut(),
             colored_painted: false,
@@ -962,6 +966,25 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
     }
 }
 
+/// Zero-allocation decimal formatter: writes the digits of n as UTF-16
+/// into a caller 20-unit stack buffer and returns the filled slice.
+/// 20 units covers usize::MAX (20 digits); no heap, no String.
+fn fmt_u32_u16(n: usize, buf: &mut [u16; 20]) -> &[u16] {
+    let mut rev = [0u16; 20];
+    let mut v = n;
+    let mut rlen = 0usize;
+    loop {
+        rev[rlen] = b'0' as u16 + (v % 10) as u16;
+        rlen += 1;
+        v /= 10;
+        if v == 0 { break; }
+    }
+    for i in 0..rlen {
+        buf[i] = rev[rlen - 1 - i];
+    }
+    &buf[..rlen]
+}
+
 impl App {
     fn s(&self, v: i32) -> i32 {
         muldiv(v, self.dpi as i32, 96)
@@ -1143,9 +1166,8 @@ impl App {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let (w, h) = (rc.right.max(1), rc.bottom.max(1));
-            let mem = CreateCompatibleDC(hdc);
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let old_bmp = SelectObject(mem, bmp);
+            let mem = self.gutter_buf.ensure(hdc, w, h);
+            if mem.is_null() { return; }
 
             let p = theme::palette();
             let (bg, _) = theme::syntax_colors();
@@ -1191,8 +1213,8 @@ impl App {
                         if self.doc().bookmarks.contains(file_line) {
                             gutter::paint_bookmark_marker(mem, self.s(4), y, line_h, self.dpi, theme::is_dark());
                         }
-                        let label = (file_line + 1).to_string();
-                        let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let mut label_buf = [0u16; 20];
+                        let label_w = fmt_u32_u16(file_line + 1, &mut label_buf);
                         SetTextColor(mem, if file_line == caret_line { p.text_secondary } else { p.text_inactive });
                         let mut tr = RECT { left: 0, top: y, right: (rc.right - right_pad).max(0), bottom: y + line_h };
                         DrawTextW(mem, label_w.as_ptr(), label_w.len() as i32, &mut tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -1204,9 +1226,6 @@ impl App {
             }
 
             BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(mem);
         }
     }
 
@@ -5640,6 +5659,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 KillTimer(hwnd, id);
             }
             a.paint_buf.release();
+            a.gutter_buf.release();
             a.word_hl_surf.release();
             if !a.syn_font.is_null() {
                 DeleteObject(a.syn_font);
@@ -6455,4 +6475,20 @@ mod viewer_routing_tests {
         assert!(matches!(route_doc_kind("photo.png"), DocKind::Image(image_view::ImageKind::Raster(_))));
         assert!(matches!(route_doc_kind("icon.svg"), DocKind::Image(image_view::ImageKind::Svg)));
     }
+
+    #[test]
+    fn gutter_line_number_formatter_matches_to_string() {
+        for n in [1usize, 2, 9, 10, 42, 99, 100, 999, 1000, 12345, 1000000, usize::MAX] {
+            let mut buf = [0u16; 20];
+            let got = fmt_u32_u16(n, &mut buf);
+            let expect: Vec<u16> = n.to_string().encode_utf16().collect();
+            assert_eq!(got, expect.as_slice(), "formatter mismatch");
+        }
+        let mut buf = [0u16; 20];
+        assert_eq!(fmt_u32_u16(0, &mut buf), [b'0' as u16].as_slice());
+        let mut buf = [0u16; 20];
+        assert_eq!(fmt_u32_u16(1, &mut buf), [b'1' as u16].as_slice());
+    }
+
+
 }
