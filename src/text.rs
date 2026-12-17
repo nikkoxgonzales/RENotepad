@@ -62,6 +62,9 @@ pub struct SearchOpts {
 }
 
 /// Decode Extended search/replace escape sequences: \n, \r, \t, \0, \\, \xHH.
+/// \0 (and \x00) decode to nothing: the EDIT control takes NUL-terminated
+/// text (EM_REPLACESEL), so an embedded NUL would silently drop the rest of
+/// the replacement. Dropping the NUL itself keeps the tail visible.
 pub fn unescape_extended(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -74,7 +77,9 @@ pub fn unescape_extended(s: &str) -> String {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
             Some('t') => out.push('\t'),
-            Some('0') => out.push('\0'),
+            // \0 has no representation in the EDIT control; drop it instead of
+            // truncating everything after it.
+            Some('0') => {}
             Some('\\') => out.push('\\'),
             Some('x') => {
                 let mut look = chars.clone();
@@ -85,7 +90,10 @@ pub fn unescape_extended(s: &str) -> String {
                         let hex = [h1 as u8, h2 as u8];
                         if let Ok(hex_s) = std::str::from_utf8(&hex) {
                             if let Ok(val) = u8::from_str_radix(hex_s, 16) {
-                                out.push(val as char);
+                                // \x00: same NUL rule as \0 above.
+                                if val != 0 {
+                                    out.push(val as char);
+                                }
                             }
                         }
                     }
@@ -103,6 +111,14 @@ pub fn unescape_extended(s: &str) -> String {
         }
     }
     out
+}
+
+/// Copy of text with NULs removed, for the EDIT control boundary:
+/// EM_REPLACESEL reads a NUL-terminated string, so an embedded NUL would
+/// truncate the text. Extended-mode decoding already drops \0; this guards
+/// the remaining paths at the one place that hands text to the control.
+pub fn sanitize_for_edit(text: &[u16]) -> Vec<u16> {
+    text.iter().copied().filter(|&ch| ch != 0).collect()
 }
 
 /// Decode common backslash escapes (\n, \r, \t, \\) in regex replacement strings
@@ -206,11 +222,36 @@ pub fn find_with_mode(
                 }
                 Ok(None)
             } else {
+                // Search the full haystack up to the selection start, so ^ and $
+                // keep their true line-boundary meaning. An empty match exactly
+                // at the start does not count: returning it would leave the
+                // caret where it was, so repeated Find Previous with x* or a?
+                // would stick on that spot forever.
                 let to_u16 = sel.0.min(text.len());
                 let to_b = utf16_to_utf8_offset(&hay, to_u16);
-                if let Some(m) = re.find_iter(&hay[..to_b]).last() {
-                    let s = utf8_to_utf16_offset(&hay, m.start());
-                    let e = utf8_to_utf16_offset(&hay, m.end());
+                let mut prev: Option<(usize, usize)> = None;
+                let mut pos = 0usize;
+                while pos < to_b {
+                    match re.find_at(&hay, pos) {
+                        Some(m) if m.start() < to_b => {
+                            let next = if m.end() > m.start() {
+                                m.end()
+                            } else if m.end() < hay.len() {
+                                m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
+                            } else {
+                                break;
+                            };
+                            if m.end() <= to_b && !(m.start() == m.end() && m.end() == to_b) {
+                                prev = Some((m.start(), m.end()));
+                            }
+                            pos = next;
+                        }
+                        _ => break,
+                    }
+                }
+                if let Some((s_b, e_b)) = prev {
+                    let s = utf8_to_utf16_offset(&hay, s_b);
+                    let e = utf8_to_utf16_offset(&hay, e_b);
                     return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
                 }
                 if opts.wrap {
@@ -236,16 +277,16 @@ pub fn count_matches(
     if pat.is_empty() {
         return Ok(0);
     }
-    let slice = match range {
+    let (slice, range_u16) = match range {
         Some((s, e)) => {
             let a = s.min(text.len());
             let b = e.min(text.len());
             if a >= b {
                 return Ok(0);
             }
-            &text[a..b]
+            (&text[a..b], Some((a, b)))
         }
-        None => text,
+        None => (text, None),
     };
     match opts.mode {
         SearchMode::Normal | SearchMode::Extended => {
@@ -271,9 +312,31 @@ pub fn count_matches(
             Ok(count)
         }
         SearchMode::Regex => {
+            // Run on the full document, bounded by the range: ^ and $ must
+            // keep their true line-boundary meaning at the selection edges.
             let re = build_regex(pat, opts)?;
-            let hay = String::from_utf16_lossy(slice);
-            Ok(re.find_iter(&hay).count())
+            let hay = String::from_utf16_lossy(text);
+            let (lo_b, hi_b) = match range_u16 {
+                Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
+                None => (0, hay.len()),
+            };
+            let mut count = 0usize;
+            let mut pos = lo_b;
+            while pos <= hi_b {
+                let Some(m) = re.find_at(&hay, pos) else { break };
+                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
+                    break;
+                }
+                count += 1;
+                pos = if m.end() > m.start() {
+                    m.end()
+                } else if m.end() < hay.len() {
+                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
+                } else {
+                    break;
+                };
+            }
+            Ok(count)
         }
     }
 }
@@ -333,16 +396,16 @@ pub fn replace_all_with_mode(
     opts: SearchOpts,
     range: Option<(usize, usize)>,
 ) -> Result<(Vec<u16>, usize), String> {
-    let slice = match range {
+    let (slice, range_u16) = match range {
         Some((s, e)) => {
             let a = s.min(text.len());
             let b = e.min(text.len());
             if a >= b {
                 return Ok((Vec::new(), 0));
             }
-            &text[a..b]
+            (&text[a..b], Some((a, b)))
         }
-        None => text,
+        None => (text, None),
     };
     if pat.is_empty() {
         return Ok((slice.to_vec(), 0));
@@ -362,21 +425,38 @@ pub fn replace_all_with_mode(
             Ok(replace_all(slice, &pat_u16, &with_u16, opts.match_case))
         }
         SearchMode::Regex => {
+            // Full haystack, bounded by the range: ^ and $ keep their true
+            // line-boundary meaning (see count_matches).
             let re = build_regex(pat, opts)?;
-            let hay = String::from_utf16_lossy(slice);
+            let hay = String::from_utf16_lossy(text);
+            let (lo_b, hi_b) = match range_u16 {
+                Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
+                None => (0, hay.len()),
+            };
             let rep = unescape_regex_replacement(with);
-            let mut out = String::with_capacity(hay.len());
-            let mut last = 0usize;
+            let mut out = String::new();
+            let mut last = lo_b;
             let mut count = 0usize;
-            for caps in re.captures_iter(&hay) {
-                if let Some(m) = caps.get(0) {
-                    out.push_str(&hay[last..m.start()]);
-                    caps.expand(&rep, &mut out);
-                    last = m.end();
-                    count += 1;
+            let mut pos = lo_b;
+            while pos <= hi_b {
+                let Some(caps) = re.captures_at(&hay, pos) else { break };
+                let Some(m) = caps.get(0) else { break };
+                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
+                    break;
                 }
+                out.push_str(&hay[last..m.start()]);
+                caps.expand(&rep, &mut out);
+                last = m.end();
+                count += 1;
+                pos = if m.end() > m.start() {
+                    m.end()
+                } else if m.end() < hay.len() {
+                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
+                } else {
+                    break;
+                };
             }
-            out.push_str(&hay[last..]);
+            out.push_str(&hay[last..hi_b]);
             Ok((out.encode_utf16().collect(), count))
         }
     }
@@ -717,7 +797,7 @@ mod tests {
 
     #[test]
     fn unescape_extended_handles_all_escapes() {
-        assert_eq!(unescape_extended(r"a\nb\rc\td\0e\\f\x41\x62"), "a\nb\rc\td\0e\\fAb");
+        assert_eq!(unescape_extended(r"a\nb\rc\td\0e\\f\x41\x62"), "a\nb\rc\tde\\fAb");
         assert_eq!(unescape_extended(r"\q\xZZ\x1\"), r"\q\xZZ\x1\");
     }
 
@@ -781,5 +861,60 @@ mod tests {
         assert_eq!((h1.start, h1.len, h1.wrapped), (0, 5, false));
         let h2 = find_with_mode(&doc, r"cat \d", (0, 5), false, opts).unwrap().unwrap();
         assert_eq!((h2.start, h2.len, h2.wrapped), (12, 5, true));
+    }
+
+    #[test]
+    fn regex_upward_empty_match_advances_past_caret() {
+        let doc = w("abx");
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        let h1 = find_with_mode(&doc, "x*", (3, 3), false, opts).unwrap().unwrap();
+        assert_eq!((h1.start, h1.len, h1.wrapped), (2, 1, false));
+        let h2 = find_with_mode(&doc, "x*", (h1.start, h1.start + h1.len), false, opts).unwrap().unwrap();
+        assert_eq!((h2.start, h2.len, h2.wrapped), (1, 0, false));
+        let h3 = find_with_mode(&doc, "x*", (h2.start, h2.start + h2.len), false, opts).unwrap().unwrap();
+        assert_eq!((h3.start, h3.len, h3.wrapped), (0, 0, false));
+        let h4 = find_with_mode(&doc, "x*", (0, 0), false, opts).unwrap().unwrap();
+        assert_eq!((h4.start, h4.len, h4.wrapped), (2, 1, true));
+        let opts_nowrap = SearchOpts { wrap: false, ..opts };
+        assert_eq!(find_with_mode(&doc, "x*", (0, 0), false, opts_nowrap).unwrap(), None);
+        let doc2 = w("bb");
+        let g1 = find_with_mode(&doc2, "a?", (2, 2), false, opts).unwrap().unwrap();
+        assert_eq!((g1.start, g1.len), (1, 0));
+        let g2 = find_with_mode(&doc2, "a?", (g1.start, g1.start + g1.len), false, opts).unwrap().unwrap();
+        assert_eq!((g2.start, g2.len), (0, 0));
+    }
+
+    #[test]
+    fn regex_range_keeps_true_line_anchors() {
+        let doc = w("one\ntwox\nthree");
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false };
+        assert_eq!(count_matches(&doc, "^wo", opts, Some((5, 9))).unwrap(), 0);
+        assert_eq!(count_matches(&doc, "^two", opts, Some((4, 9))).unwrap(), 1);
+        assert_eq!(count_matches(&doc, "two$", opts, Some((4, 7))).unwrap(), 0);
+        assert_eq!(count_matches(&doc, "twox$", opts, Some((4, 9))).unwrap(), 1);
+        let (slice_out, n) = replace_all_with_mode(&doc, "^wo", "WO", opts, Some((5, 9))).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(String::from_utf16(&slice_out).unwrap(), "wox\n");
+        let (slice_out, n) = replace_all_with_mode(&doc, "^two", "TWO", opts, Some((4, 9))).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(String::from_utf16(&slice_out).unwrap(), "TWOx\n");
+        let (slice_out, n) = replace_all_with_mode(&doc, "two$", "TWO", opts, Some((4, 7))).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(String::from_utf16(&slice_out).unwrap(), "two");
+    }
+
+    #[test]
+    fn extended_nul_escape_does_not_truncate_replacement() {
+        assert_eq!(unescape_extended(r"a\0b"), "ab");
+        assert_eq!(unescape_extended(r"a\x00b"), "ab");
+        assert_eq!(sanitize_for_edit(&[97, 0, 98]), vec![97, 98]);
+        let doc = w("one two");
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Extended, dot_matches_newline: false };
+        let (out, n) = replace_all_with_mode(&doc, " ", r"X\0Y", opts, None).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(String::from_utf16(&out).unwrap(), "oneXYtwo");
+        let rep = replace_selection_with_mode(&w("two"), "two", r"X\0Y", opts).unwrap().unwrap();
+        assert_eq!(String::from_utf16(&rep).unwrap(), "XY");
+        assert!(!rep.contains(&0));
     }
 }
