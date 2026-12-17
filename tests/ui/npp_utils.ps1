@@ -72,6 +72,33 @@ try {
   Cmd $main $IDM_ENC_UTF8
   Check 'Encoding switched back to UTF-8' ((StatusText $main).Contains('UTF-8')) $true
 
+  # Encoding switch on an unmodified tab marks it modified; same-encoding is a no-op.
+  # The tab above is dirty from typing, so use a second --test-instance process.
+  $encFile = Join-Path $env:TEMP 'renotepad-enc-switch.txt'
+  [IO.File]::WriteAllText($encFile, "enc-switch`r`nsecond")
+  # --test-instance never forwards (ipc::should_forward), so this is an
+  # independent window; capture its PID from Start-Process -PassThru.
+  $pEnc = Start-Process $Exe -ArgumentList @('--test-instance', $encFile) -WindowStyle Hidden -PassThru
+  Start-Sleep -Milliseconds 900
+  $mainEnc = Wait-Top $pEnc.Id 'RENotepad' ([NullString]::Value)
+  if ($mainEnc -ne [IntPtr]::Zero) {
+    Show-Ghost $mainEnc 952 607
+    $eEnc = [Q]::VisibleEdit($mainEnc)
+    Check 'Encoding switch file opens unmodified' ([int][Q]::SendMessageW($eEnc, $EM_GETMODIFY, [IntPtr]::Zero, [IntPtr]::Zero)) 0
+    Cmd $mainEnc $IDM_ENC_UTF8
+    Check 'Same-encoding switch keeps unmodified tab clean' ([int][Q]::SendMessageW($eEnc, $EM_GETMODIFY, [IntPtr]::Zero, [IntPtr]::Zero)) 0
+    Cmd $mainEnc $IDM_ENC_UTF16_LE
+    Check 'Encoding switch on unmodified tab marks modified' ([int][Q]::SendMessageW($eEnc, $EM_GETMODIFY, [IntPtr]::Zero, [IntPtr]::Zero)) 1
+    Check 'Encoding switch shows * in title' ((Title $mainEnc).StartsWith('*')) $true
+    Check 'Encoding switch updates status bar' ((StatusText $mainEnc).Contains('UTF-16 LE')) $true
+    [Q]::PostMessageW($mainEnc, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 500
+    if (!$pEnc.HasExited) { Stop-Process -Id $pEnc.Id -Force -ErrorAction SilentlyContinue }
+  } else {
+    Check 'Encoding switch file window found' $false $true
+  }
+  Remove-Item $encFile -ErrorAction SilentlyContinue
+
   # 2. Line Operations + Undo
   $srcLines = "cherry   `r`n`r`n   `r`napple`r`ncherry   `r`nbanana	"
   SetContent $e $srcLines
