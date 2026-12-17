@@ -301,6 +301,7 @@ struct State {
     fg_color: COLORREF,
     muted_color: COLORREF,
     pad_x: i32,
+    bar_inset: i32,
     indent_step: i32,
     line_col_w: i32,
     accent_w: i32,
@@ -373,6 +374,7 @@ pub fn show(owner: HWND, headings: &[Heading]) -> Option<usize> {
             fg_color: pal.text,
             muted_color: pal.text_secondary,
             pad_x: s(10),
+            bar_inset: s(3).max(1),
             indent_step: s(14),
             line_col_w: s(56),
             accent_w: s(3).max(2),
@@ -615,9 +617,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if selected {
                 let bar = RECT {
                     left: dis.rcItem.left,
-                    top: dis.rcItem.top + 3,
+                    top: dis.rcItem.top + st.bar_inset,
                     right: dis.rcItem.left + st.accent_w,
-                    bottom: dis.rcItem.bottom - 3,
+                    bottom: dis.rcItem.bottom - st.bar_inset,
                 };
                 FillRect(dis.hDC, &bar, st.accent_brush);
             }

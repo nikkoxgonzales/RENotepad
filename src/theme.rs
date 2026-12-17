@@ -974,8 +974,15 @@ mod tests {
         }
     }
 
+    static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn theme_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn glass_cache_reuses_handles_and_clears_pixels_between_frames() {
+        let _guard = theme_test_lock();
         unsafe {
             let hdc = GetDC(std::ptr::null_mut());
             let mut cache = GlassCache::empty();
@@ -1012,6 +1019,7 @@ mod tests {
 
     #[test]
     fn glass_cache_rebuilds_on_theme_epoch_change() {
+        let _guard = theme_test_lock();
         unsafe {
             let hdc = GetDC(std::ptr::null_mut());
             let mut cache = GlassCache::empty();
