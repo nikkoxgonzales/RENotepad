@@ -14,7 +14,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFre
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::{DestinationList, ICustomDestinationList, IShellItem, SHCreateItemFromParsingName, KDC_RECENT, SIGDN_DESKTOPABSOLUTEPARSING};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_APP};
 
 /// Never change it: the taskbar button, the Start menu shortcut and the jump
 /// list (pins included) all hang off this string.
@@ -151,12 +151,7 @@ fn ensure_recent_category(app_id: &str) -> windows::core::Result<()> {
     use std::sync::{Mutex, OnceLock};
     static REGISTERED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
     let lock = REGISTERED.get_or_init(|| Mutex::new(Vec::new()));
-    if let Ok(seen) = lock.lock() {
-        if seen.iter().any(|s| s.eq_ignore_ascii_case(app_id)) {
-            return Ok(());
-        }
-    }
-    unsafe {
+    ensure_recent_once(lock, app_id, |app_id| unsafe {
         let cdl: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
         let id = wide(app_id);
         cdl.SetAppID(PCWSTR(id.as_ptr()))?;
@@ -164,12 +159,24 @@ fn ensure_recent_category(app_id: &str) -> windows::core::Result<()> {
         let _removed: IObjectArray = cdl.BeginList(&mut max_slots)?;
         cdl.AppendKnownCategory(KDC_RECENT)?;
         cdl.CommitList()?;
+        Ok(())
+    })
+}
+
+/// Runs registrar for app_id at most once across concurrent callers. The lock
+/// is held across the check, the registrar, and recording success, so two
+/// threads can never interleave a registration sequence.
+fn ensure_recent_once(
+    seen: &std::sync::Mutex<Vec<String>>,
+    app_id: &str,
+    registrar: impl FnOnce(&str) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    let mut guard = seen.lock().map_err(|_| windows::core::Error::empty())?;
+    if guard.iter().any(|s| s.eq_ignore_ascii_case(app_id)) {
+        return Ok(());
     }
-    if let Ok(mut seen) = lock.lock() {
-        if !seen.iter().any(|s| s.eq_ignore_ascii_case(app_id)) {
-            seen.push(app_id.to_string());
-        }
-    }
+    registrar(app_id)?;
+    guard.push(app_id.to_string());
     Ok(())
 }
 
@@ -259,7 +266,11 @@ pub fn run_async(hwnd: HWND, what: usize, args: Vec<String>) {
     let target = hwnd as usize;
     std::thread::spawn(move || {
         let code = run_child(&args).unwrap_or(FAILED);
-        unsafe { PostMessageW(target as HWND, WM_JUMPLIST_RESULT, what as WPARAM, code as LPARAM) };
+        unsafe {
+            if IsWindow(target as HWND) != 0 {
+                PostMessageW(target as HWND, WM_JUMPLIST_RESULT, what as WPARAM, code as LPARAM);
+            }
+        }
     });
 }
 
@@ -404,6 +415,41 @@ mod tests {
         }
         assert_eq!(Tally::from_code(FAILED), None);
         assert_eq!(Tally::from_code(0xC000_0005), None); // access violation
+    }
+
+    #[test]
+    fn concurrent_ensure_recent_once_registers_single_entry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let seen = Arc::clone(&seen);
+            let calls = Arc::clone(&calls);
+            threads.push(std::thread::spawn(move || {
+                ensure_recent_once(&seen, "Test.AppID", |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    Ok(())
+                })
+            }));
+        }
+        for t in threads {
+            assert!(t.join().unwrap().is_ok());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "registrar must run once under concurrency");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ensure_recent_once_retries_after_registrar_failure() {
+        use std::sync::Mutex;
+        let seen = Mutex::new(Vec::new());
+        assert!(ensure_recent_once(&seen, "Test.AppID", |_| Err(windows::core::Error::empty())).is_err());
+        assert!(seen.lock().unwrap().is_empty(), "a failed registration must not be recorded");
+        assert!(ensure_recent_once(&seen, "Test.AppID", |_| Ok(())).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
