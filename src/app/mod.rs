@@ -5662,8 +5662,9 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && a.preview().is_null() {
             if msg == WM_KEYDOWN {
-                if let Some(cmd) = bookmark_key_command(wparam as u16, GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) >= 0, GetKeyState(VK_MENU as i32) >= 0) {
-                    PostMessageW(GetParent(hwnd), WM_COMMAND, cmd as usize, 0);
+                // GetKeyState: < 0 means the key is down.
+                if let Some(cmd) = bookmark_key_command(wparam as u16, GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) < 0, GetKeyState(VK_MENU as i32) < 0) {
+                    PostMessageW(a.hwnd, WM_COMMAND, cmd as usize, 0);
                     return 0;
                 }
             }

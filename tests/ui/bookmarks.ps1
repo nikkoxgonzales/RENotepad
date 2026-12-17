@@ -49,6 +49,8 @@ $EM_SETSEL = 0x00B1
 $EM_FILELINEFROMCHAR = 0x1513
 $EM_FILELINEINDEX = 0x1514
 $WM_LBUTTONDOWN = 0x0201
+$WM_KEYDOWN = 0x0100
+$VK_F2 = 0x71
 $script:failed = $false
 
 function Find-Gutter($main) {
@@ -147,6 +149,13 @@ try {
   Check 'F2 wraps from line 5 to line 2' (Caret-Line $edit) 2
   Cmd $main $IDM_BOOKMARK_PREV
   Check 'Shift+F2 wraps from line 2 to line 5' (Caret-Line $edit) 5
+
+  # Real key path: WM_KEYDOWN VK_F2 sent to the editor itself (not WM_COMMAND to
+  # the window). Exercises the editor subclass mapping F2 -> next bookmark.
+  Set-Line $edit 1
+  [Q]::PostMessageW($edit, $WM_KEYDOWN, [IntPtr]$VK_F2, [IntPtr]1) | Out-Null
+  Start-Sleep -Milliseconds 400
+  Check 'F2 keydown in the editor jumps from line 1 to line 2' (Caret-Line $edit) 2
 
   # Verify gutter click toggles line 1 bookmark on and off
   $lp = [IntPtr]((20 -shl 16) -bor 10)
