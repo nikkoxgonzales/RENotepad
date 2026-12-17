@@ -5634,6 +5634,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            a.explorer.shutdown();
             a.cancel_smooth_scroll();
             for id in [AUTOSAVE_TIMER, PREVIEW_TIMER, LIVE_PREVIEW_TIMER, STARTUP_DEFER_TIMER] {
                 KillTimer(hwnd, id);
