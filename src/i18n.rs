@@ -567,10 +567,10 @@ pub const EN: Strings = Strings {
 
     find_title: "Find",
     replace_title: "Replace",
-    find_what: "Fi&nd what:",
+    find_what: "Find what:",
     replace_with: "Re&place with:",
     find_match_case: "Match &case",
-    find_wrap_around: "Wra&p around",
+    find_wrap_around: "W&rap around",
     find_direction: "Direction",
     find_up: "&Up",
     find_down: "&Down",
@@ -836,7 +836,7 @@ pub const ZH_CN: Strings = Strings {
 
     find_title: "查找",
     replace_title: "替换",
-    find_what: "查找内容(&N):",
+    find_what: "查找内容:",
     replace_with: "替换为(&P):",
     find_match_case: "区分大小写(&C)",
     find_wrap_around: "循环(&G)",
@@ -1305,7 +1305,18 @@ mod tests {
             check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
             check(lang, "tree-root", &[("tree_open_folder", s.tree_open_folder), ("tree_refresh", s.tree_refresh), ("tree_collapse_all", s.tree_collapse_all), ("tree_show_hidden", s.tree_show_hidden), ("tree_close_folder", s.tree_close_folder), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder)]);
             check(lang, "split", &[("split_single", s.split_single), ("split_columns", s.split_columns), ("split_rows", s.split_rows), ("split_grid", s.split_grid), ("split_bsp", s.split_bsp), ("split_main_stack", s.split_main_stack), ("view_split_markdown", s.view_split_markdown), ("split_add_pane", s.split_add_pane), ("split_close_pane", s.split_close_pane)]);
-            check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_wrap_around", s.find_wrap_around), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_count_btn", s.find_count_btn), ("find_in_selection", s.find_in_selection), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+            // Find and Replace are separate templates (find_template in app/find.rs), so check each dialog on its own.
+            // Find dialog: 100% collision-free; EN keeps classic Notepad's W&rap around (Alt+R).
+            check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_wrap_around", s.find_wrap_around), ("find_in_selection", s.find_in_selection), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+            // Replace dialog: EN keeps classic Notepad's Re&place with:, &Replace, Replace &All and W&rap around.
+            // Note: &Replace and W&rap around share Alt+R here, exactly as in classic Windows 10/11 Notepad;
+            // the dialog uses the first match (the checkbox), and pressing Alt+R again reaches the button.
+            // zh-CN Replace has no shared letter: 替换(&R) is unique (循环 uses (&G)).
+            check(lang, "replace-dialog", &[("replace_with", s.replace_with), ("find_match_case", s.find_match_case), ("find_in_selection", s.find_in_selection), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+            // The Find-what label carries no mnemonic: its old &N collided with &Normal in both dialogs (Replace-with keeps classic Re&place with:).
+            if lang == Lang::En {
+                assert!(mnemonic(s.find_what).is_none() && mnemonic(s.replace_with) == Some('P'));
+            }
         }
     }
 
