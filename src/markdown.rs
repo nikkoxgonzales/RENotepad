@@ -1030,9 +1030,11 @@ impl<'a> Writer<'a> {
         // events) for its terminator; if none is there, nothing tokenizes.
         if self.html_pending > 0 {
             let from = self.html_pending.saturating_sub(2).min(self.html_buf.len());
-            let tail = &self.html_buf[from..];
+            // Bytes, not &str: `from` is len-2, which can land mid-codepoint
+            // in multibyte text (CJK, emoji) inside the unclosed construct.
+            let tail = &self.html_buf.as_bytes()[from..];
             let comment = self.html_buf.starts_with("<!--");
-            let closes = if comment { tail.contains("-->") } else { tail.contains('>') };
+            let closes = if comment { tail.windows(3).any(|w| w == b"-->") } else { tail.contains(&b'>') };
             if !closes {
                 self.html_pending = self.html_buf.len().saturating_sub(2);
                 return;
@@ -2483,6 +2485,25 @@ winget install --id Typst.Typst
         assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
         assert!(r.contains("before"), "{r}");
         assert!(!r.contains("still open"), "comment text stays hidden: {r}");
+    }
+
+    #[test]
+    fn multibyte_unterminated_comment_closes_without_panic() {
+        // zh-CN text and emoji in an unterminated comment, fed line by line:
+        // the pending-search offset (len-2) lands mid-codepoint on these.
+        let mut md = String::from("before\n\n<div>\n");
+        for _ in 0..50 {
+            md.push_str("<!-- \u{4e2d}\u{6587}\u{6ce8}\u{91ca} \u{1f600}\u{1f389} still open\n");
+        }
+        md.push_str("</div>\n\nAfter\n\n<!-- \u{4e2d}\u{6587} ");
+        for _ in 0..50 {
+            md.push_str("\u{1f600} more\n");
+        }
+        md.push_str("--> shown\n");
+        let r = rtf(&md); // panicked on &html_buf[len-2..] before the byte search
+        assert!(r.contains("before"), "{r}");
+        assert!(r.contains("shown"), "comment closes and following text renders: {r}");
+        assert!(r.contains("shown\u{1f600}") || r.contains("shown"), "{r}");
     }
 
     #[test]
