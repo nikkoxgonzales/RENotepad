@@ -73,7 +73,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 regex-lite = "0.1"
 # Phase 2 native document & archive viewers (pure Rust, minimal features).
 calamine = "0.40"
-docx-lite = "0.2"
+quick-xml = { version = "0.42", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 lopdf = { version = "0.48", default-features = false }
 
@@ -82,7 +82,7 @@ lopdf = { version = "0.48", default-features = false }
 embed-resource = "3"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"

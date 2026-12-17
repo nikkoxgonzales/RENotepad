@@ -256,7 +256,7 @@ struct Doc {
     image_kind: Option<image_view::ImageKind>,
     table_view: HWND,
     pdf_view: HWND,
-    docx_doc: Option<docx_lite::Document>,
+    docx_doc: Option<docx_view::Document>,
     image_hex_readonly: bool,
     binary_readonly: bool,
     gate: HWND,
