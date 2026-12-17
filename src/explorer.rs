@@ -982,6 +982,13 @@ impl Explorer {
         n.name = name.clone();
         n.wname = wide(&name);
         n.path = new.clone();
+        // A listing in flight answers under the old path, which find() no
+        // longer matches: its result is dropped and would leave `listing` set
+        // for good, so each later relist only coalesced and the folder froze.
+        let mut relist = Vec::new();
+        if n.listing {
+            relist.push(id);
+        }
         let mut text = wide(&name);
         let it = TVITEMW { mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_HANDLE, hItem: item, pszText: text.as_mut_ptr(), iImage: image, iSelectedImage: image, ..Default::default() };
         unsafe { SendMessageW(self.hwnd, TVM_SETITEMW, 0, &it as *const _ as isize) };
@@ -997,15 +1004,33 @@ impl Explorer {
                             updated.push(comp);
                         }
                         cn.path = updated;
+                        if cn.listing {
+                            relist.push(cid);
+                        }
                     }
                     stack.extend(self.children(citem));
                 }
             }
         }
+        self.relist_moved(&relist);
         let parent = unsafe { SendMessageW(self.hwnd, TVM_GETNEXTITEM, TVGN_PARENT as usize, item) };
         self.sort_children(if parent == 0 { TVI_ROOT } else { parent });
         unsafe { SendMessageW(self.hwnd, TVM_ENSUREVISIBLE, 0, item) };
         Ok(Some((old, new)))
+    }
+
+    /// Folders whose path changed while a listing was in flight: forget that
+    /// listing (its result comes back under the old path and is dropped) and
+    /// list again under the new path.
+    fn relist_moved(&mut self, ids: &[isize]) {
+        for &id in ids {
+            if let Some(n) = self.nodes.get_mut(&id) {
+                n.listing = false;
+                n.pending_relist = false;
+                n.want = 0;
+            }
+            self.list(id);
+        }
     }
 
     /// Remove the item of a deleted path at once (the watcher may be slow or off).
@@ -1409,6 +1434,26 @@ mod tests {
         assert!(ex.list(7), "follow-up spawns exactly one thread");
         assert!(ex.nodes[&7].listing && !ex.nodes[&7].pending_relist && ex.nodes[&7].want != seq1);
         assert!(!ex.list(7) && ex.nodes[&7].pending_relist, "asks during the follow-up coalesce again");
+    }
+
+    #[test]
+    fn a_rename_during_a_listing_lists_again_under_the_new_path() {
+        // v0.22.0: the in-flight result came back under the old path, was
+        // dropped, and left `listing` set: every later relist coalesced.
+        let dir = scratch("rename-listing");
+        std::fs::create_dir(dir.join("old")).unwrap();
+        let mut ex = Explorer::empty();
+        ex.nodes.insert(3, Node { item: 0, path: dir.join("old"), wname: wide("old"), name: "old".into(), kind: Kind::Dir, load: Load::Done, want: 0, listing: false, pending_relist: false });
+        assert!(ex.list(3));
+        let seq_old = ex.nodes[&3].want;
+        assert!(!ex.list(3), "coalesced while in flight");
+        ex.rename(3, "new").expect("rename");
+        let n = &ex.nodes[&3];
+        assert_eq!(n.path, dir.join("new"));
+        assert!(n.listing && n.want != seq_old && !n.pending_relist, "a fresh listing for the new path");
+        // The old listing's result is stale: find() misses its path.
+        assert!(ex.find(&dir.join("old")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

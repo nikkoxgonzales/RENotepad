@@ -91,7 +91,7 @@ $F4 = Join-Path $Dir 'delta.txt'
 [IO.File]::WriteAllText($F4, "Delta pane 4`r`n")
 
 $script:failed = $false
-$IDM_DARK = 43
+$IDM_DARK = 44
 $IDM_BACKDROP_NONE = 68
 $IDM_BACKDROP_MICA = 69
 $IDM_LANG_EN = 78
@@ -253,6 +253,79 @@ try {
 
   Cmd $main $IDM_SPLIT_OFF
   Check 'split off returns to 1 edit' ([Z.SplitHelp]::VisibleByClass($main, 'Edit').Count) 1
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 250
+
+  # 5. Folder pane > Display in split view (v0.22.0 regressions). Starts from
+  #    one untouched Untitled tab, the way a folder argument opens.
+  #    - one tab + "Pane 2" made [a, a]: the left pane stayed blank
+  #    - 3-4 panes split 50/25/12.5/12.5
+  #    - the title kept the closed pane's file
+  #    - a table/image viewer covered every pane
+  $Dir2 = Join-Path $Dir 'tree'
+  New-Item -ItemType Directory -Force $Dir2 | Out-Null
+  foreach ($n in 1..3) { [IO.File]::WriteAllText((Join-Path $Dir2 "p$n.txt"), "pane file $n`r`n") }
+  [IO.File]::WriteAllText((Join-Path $Dir2 't.csv'), "name,qty`r`napple,3`r`n")
+  $p = Start-Process $Exe -ArgumentList "`"$Dir2`"" -WindowStyle Hidden -PassThru
+  $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value)
+  Start-Sleep -Milliseconds 700
+  Show-Ghost $main 1300 720
+  $tree = [Z.SplitHelp]::VisibleByClass($main, 'SysTreeView32')
+  Check 'display in split: folder argument shows the tree' $tree.Count 1
+  # Tree order: p1.txt, p2.txt, p3.txt, t.csv (top-level items; the root is the header).
+  function Pick-Tree($i) {
+    $it = [Q]::SendMessageW($tree[0], 0x110A, [IntPtr]0, [IntPtr]::Zero)        # TVGN_ROOT
+    for ($k = 0; $k -lt $i; $k++) { $it = [Q]::SendMessageW($tree[0], 0x110A, [IntPtr]1, $it) } # TVGN_NEXT
+    [Q]::SendMessageW($tree[0], 0x110B, [IntPtr]9, $it) | Out-Null              # TVGN_CARET
+    Start-Sleep -Milliseconds 150
+  }
+  # The width of each pane: an Edit plus the gutter at its left, if any.
+  function Pane-Widths() {
+    $g = [Z.SplitHelp]::VisibleByClass($main, 'RENotepadGutter')
+    $gr = if ($g.Count -eq 1) { [Z.SplitHelp]::ClientRectOf($main, $g[0]) } else { $null }
+    $rs = Get-Rects $main ([Z.SplitHelp]::VisibleByClass($main, 'Edit')) 0
+    ,@($rs | ForEach-Object { $w = $_[2] - $_[0]; if ($gr -and $gr[2] -eq $_[0]) { $w += $gr[2] - $gr[0] }; $w })
+  }
+  $CMD_SPLIT_PANE_2 = 217; $CMD_SPLIT_PANE_4 = 219; $CMD_SPLIT_NEW_PANE = 220
+
+  Pick-Tree 0; Cmd $main $CMD_SPLIT_PANE_2
+  $ed = [Z.SplitHelp]::VisibleByClass($main, 'Edit')
+  Check 'display in split: one tab + Pane 2 shows 2 editors (no blank pane)' $ed.Count 2
+  $rs = Get-Rects $main $ed 0
+  Assert-NoOverlap 'display in split: Pane 2 non-overlapping' $rs
+  Check 'display in split: Pane 2 title' (Title $main) 'p1.txt - RENotepad'
+
+  Pick-Tree 1; Cmd $main $CMD_SPLIT_PANE_4
+  $ed = [Z.SplitHelp]::VisibleByClass($main, 'Edit')
+  Check 'display in split: Pane 4 with 3 tabs shows 3 editors, no repeat' $ed.Count 3
+  Assert-NoOverlap 'display in split: Pane 4 non-overlapping' (Get-Rects $main $ed 0)
+
+  Pick-Tree 2; Cmd $main $CMD_SPLIT_NEW_PANE
+  $ed = [Z.SplitHelp]::VisibleByClass($main, 'Edit')
+  Check 'display in split: new pane reaches 4 editors' $ed.Count 4
+  $w = Pane-Widths
+  $spread = ($w | Measure-Object -Maximum).Maximum - ($w | Measure-Object -Minimum).Minimum
+  Check "display in split: 4 columns share the width equally ($($w -join '/'))" ($spread -le 3) $true
+  Snap $main (Join-Path $Shots 'split-display-in-split-4.png')
+
+  Check 'display in split: title follows p3' (Title $main) 'p3.txt - RENotepad'
+  Cmd $main $IDM_SPLIT_CLOSE_PANE
+  Check 'display in split: close pane leaves 3 editors' ([Z.SplitHelp]::VisibleByClass($main, 'Edit').Count) 3
+  Check 'display in split: title leaves the closed p3' ((Title $main) -ne 'p3.txt - RENotepad') $true
+  $w = Pane-Widths
+  $spread = ($w | Measure-Object -Maximum).Maximum - ($w | Measure-Object -Minimum).Minimum
+  Check "display in split: 3 columns equal after close ($($w -join '/'))" ($spread -le 3) $true
+
+  Pick-Tree 3; Cmd $main $CMD_SPLIT_NEW_PANE
+  $tv = [Z.SplitHelp]::VisibleByClass($main, 'RENotepadTableView')
+  Check 'display in split: the CSV table shows' $tv.Count 1
+  if ($tv.Count -eq 1) {
+    $tr = [Z.SplitHelp]::ClientRectOf($main, $tv[0])
+    $er = Get-Rects $main ([Z.SplitHelp]::VisibleByClass($main, 'Edit')) 0
+    Check 'display in split: 3 editors beside the table' $er.Count 3
+    Assert-NoOverlap 'display in split: the table stays in its pane' (@($er) + ,$tr)
+  }
+  Snap $main (Join-Path $Shots 'split-display-in-split-table.png')
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue

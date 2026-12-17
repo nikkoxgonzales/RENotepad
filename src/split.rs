@@ -9,6 +9,10 @@
 pub const MIN_RATIO: f32 = 0.20;
 pub const MAX_RATIO: f32 = 0.80;
 pub const DEFAULT_RATIO: f32 = 0.50;
+/// A handle the user did not move. `split_span_1d` gives it 1/remaining panes,
+/// so untouched panes share their span equally; Bsp and MainStack clamp it to
+/// DEFAULT_RATIO.
+pub const AUTO_RATIO: f32 = f32::NAN;
 pub const MAIN_PANE_RATIO: f32 = 1.65 / 2.65;
 pub const MIN_PANE_PX: i32 = 160;
 pub const MAX_PANES: usize = 4;
@@ -109,7 +113,7 @@ impl Default for SplitState {
         Self {
             mode: SplitMode::Off,
             ratio: DEFAULT_RATIO,
-            ratios: [DEFAULT_RATIO; 4],
+            ratios: [AUTO_RATIO; 4],
         }
     }
 }
@@ -196,12 +200,25 @@ impl SplitState {
         }
     }
 
+    /// Back to the default sizes. Each handle gets AUTO_RATIO, so n panes in a
+    /// row share the span equally (1/3 each for 3, not 1/2, 1/4, 1/4).
     pub fn reset_ratios(&mut self, layout: SplitLayout) {
-        self.ratios = [DEFAULT_RATIO; 4];
+        self.ratios = [AUTO_RATIO; 4];
         if layout == SplitLayout::MainStack {
             self.ratios[0] = MAIN_PANE_RATIO;
         }
-        self.ratio = self.ratios[0];
+        self.ratio = Self::clamp_ratio(self.ratios[0]);
+    }
+
+    /// Reset one handle to its default size (double-click on the handle).
+    pub fn reset_handle_ratio(&mut self, index: usize) {
+        let main = index == 0 && self.layout_kind() == Some(SplitLayout::MainStack);
+        if index < self.ratios.len() {
+            self.ratios[index] = if main { MAIN_PANE_RATIO } else { AUTO_RATIO };
+        }
+        if index == 0 {
+            self.ratio = Self::clamp_ratio(self.ratios[0]);
+        }
     }
 
     /// Compute a clamped split ratio from a horizontal drag position `cursor_x`.
@@ -321,18 +338,30 @@ impl SplitState {
     }
 
     /// Activate a specific Nanobot split layout with the given tab indices (2..=4).
+    /// Each tab shows in one pane at most: one Edit control cannot fill two
+    /// panes, and a repeat leaves the other pane blank. A repeated tab is
+    /// dropped (the first one stays). Fewer than 2 distinct tabs turns split off.
+    /// The active pane follows its tab when a repeat before it is dropped.
     pub fn set_multi_layout(&mut self, layout: SplitLayout, panes: Vec<usize>, active_pane: usize) {
-        let panes: Vec<usize> = panes.into_iter().take(MAX_PANES).collect();
-        if panes.len() < 2 {
+        let active_tab = panes.get(active_pane).copied();
+        let mut unique: Vec<usize> = Vec::with_capacity(MAX_PANES);
+        for t in panes {
+            if !unique.contains(&t) {
+                unique.push(t);
+            }
+        }
+        unique.truncate(MAX_PANES);
+        if unique.len() < 2 {
             self.mode = SplitMode::Off;
             return;
         }
-        let reset = self.layout_kind() != Some(layout);
+        // A new layout or a new pane count makes the old sizes meaningless.
+        let reset = self.layout_kind() != Some(layout) || self.panes().len() != unique.len();
         if reset {
             self.reset_ratios(layout);
         }
-        let active = active_pane.min(panes.len() - 1);
-        self.mode = SplitMode::Multi { layout, panes, active_pane: active };
+        let active = active_tab.and_then(|t| unique.iter().position(|&u| u == t)).unwrap_or(active_pane).min(unique.len() - 1);
+        self.mode = SplitMode::Multi { layout, panes: unique, active_pane: active };
     }
 
     /// Set which pane is currently active (if in multi-pane mode).
@@ -374,7 +403,12 @@ impl SplitState {
                     } else if *active_pane >= panes.len() {
                         *active_pane = panes.len() - 1;
                     }
-                    Some(panes[*active_pane])
+                    let keep = panes[*active_pane];
+                    // The remaining panes share the space again.
+                    if let Some(layout) = self.layout_kind() {
+                        self.reset_ratios(layout);
+                    }
+                    Some(keep)
                 }
             }
         }
@@ -400,12 +434,18 @@ impl SplitState {
             if updated.len() < 2 {
                 self.mode = SplitMode::Off;
             } else {
+                let dropped = updated.len() != panes.len();
                 *panes = updated;
                 if *active_pane >= panes.len() {
                     *active_pane = panes.len() - 1;
                 }
                 if !panes.contains(&new_cur) {
                     panes[*active_pane] = new_cur;
+                }
+                if dropped {
+                    if let Some(layout) = self.layout_kind() {
+                        self.reset_ratios(layout);
+                    }
                 }
             }
         }
@@ -418,21 +458,12 @@ impl SplitState {
                 self.mode = SplitMode::Off;
                 return;
             }
+            let _ = prev_cur;
             if let Some(pos) = panes.iter().position(|&t| t == new_cur) {
-                if pos != *active_pane {
-                    // Swap active pane and the pane holding new_cur when switching tabs via tab strip.
-                    let replacement = if prev_cur < tab_count && prev_cur != new_cur {
-                        prev_cur
-                    } else if new_cur + 1 < tab_count && !panes.contains(&(new_cur + 1)) {
-                        new_cur + 1
-                    } else if new_cur > 0 && !panes.contains(&(new_cur - 1)) {
-                        new_cur - 1
-                    } else {
-                        panes[*active_pane]
-                    };
-                    panes[pos] = replacement;
-                    panes[*active_pane] = new_cur;
-                }
+                // The tab strip shows the active pane's tab: bring new_cur into
+                // the active pane and move that pane's tab to where new_cur was.
+                // A swap of two entries keeps each tab in one pane only.
+                panes.swap(pos, *active_pane);
             } else {
                 panes[*active_pane] = new_cur;
             }
@@ -442,6 +473,79 @@ impl SplitState {
     pub fn close(&mut self) {
         self.mode = SplitMode::Off;
     }
+}
+
+/// Where the folder pane's *Display in split view* puts tab `opened`.
+/// `start` is the current pane list (or the active tab alone when split is
+/// off). `slot` is the chosen pane (0-based), None for a new pane. Returns the
+/// new pane list and the pane that shows `opened`. Each tab shows in one pane
+/// at most. Missing panes before `slot` fill with other tabs (`prefer` first);
+/// with no other tab the pane goes at the end. Fewer than 2 entries = no split.
+pub fn place_in_pane(start: Vec<usize>, opened: usize, slot: Option<usize>, tab_count: usize, prefer: usize) -> (Vec<usize>, usize) {
+    let mut panes: Vec<usize> = Vec::with_capacity(MAX_PANES);
+    for t in start {
+        if t < tab_count && !panes.contains(&t) && panes.len() < MAX_PANES {
+            panes.push(t);
+        }
+    }
+    let other = |panes: &[usize]| {
+        let ok = |t: usize| t < tab_count && t != opened && !panes.contains(&t);
+        if ok(prefer) { Some(prefer) } else { (0..tab_count).find(|&t| ok(t)) }
+    };
+    let existing = panes.iter().position(|&t| t == opened);
+    let mut target = match slot {
+        Some(s) => {
+            let s = s.min(MAX_PANES - 1);
+            match existing {
+                Some(e) if s < panes.len() => {
+                    panes.swap(e, s);
+                    s
+                }
+                Some(e) => {
+                    panes.remove(e);
+                    panes.push(opened);
+                    panes.len() - 1
+                }
+                None if s < panes.len() => {
+                    panes[s] = opened;
+                    s
+                }
+                None => {
+                    while panes.len() < s {
+                        match other(&panes) {
+                            Some(t) => panes.push(t),
+                            None => break,
+                        }
+                    }
+                    panes.push(opened);
+                    panes.len() - 1
+                }
+            }
+        }
+        None => match existing {
+            Some(e) => e,
+            None if panes.len() < MAX_PANES => {
+                panes.push(opened);
+                panes.len() - 1
+            }
+            None => {
+                let last = panes.len() - 1;
+                panes[last] = opened;
+                last
+            }
+        },
+    };
+    if panes.len() < 2 {
+        if let Some(t) = other(&panes) {
+            if slot.is_some_and(|s| s > 0) {
+                panes.insert(0, t);
+                target += 1;
+            } else {
+                panes.push(t);
+            }
+        }
+    }
+    (panes, target)
 }
 
 type Span1dResult = (Vec<(i32, i32)>, Vec<(i32, usize, i32, i32)>);
@@ -748,6 +852,115 @@ mod tests {
         assert_eq!(SplitState::clamp_ratio(-1.0), MIN_RATIO);
         assert_eq!(SplitState::clamp_ratio(2.5), MAX_RATIO);
         assert_eq!(SplitState::clamp_ratio(f32::NAN), DEFAULT_RATIO);
+    }
+
+    #[test]
+    fn a_tab_shows_in_one_pane_at_most() {
+        // The folder pane's "Display in split view" built [a, a] with one tab
+        // open: one Edit cannot fill two panes, so the other pane stayed blank.
+        let mut s = SplitState::default();
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 0], 1);
+        assert!(!s.is_open(), "one distinct tab is no split");
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 1, 1, 1], 3);
+        assert_eq!(s.panes(), &[0, 1]);
+        assert_eq!(s.active_pane(), 1, "the active pane follows its tab");
+        s.set_multi_layout(SplitLayout::Grid, vec![2, 0, 2, 1, 3], 0);
+        assert_eq!(s.panes(), &[2, 0, 1, 3]);
+        assert_eq!(s.active_pane(), 0);
+        // Tab strip switches only swap: never a repeat.
+        s.on_active_tab_changed(2, 1, 4);
+        assert_eq!(s.panes(), &[1, 0, 2, 3]);
+        s.on_active_tab_changed(1, 3, 5);
+        assert_eq!(s.panes(), &[3, 0, 2, 1]);
+        s.on_active_tab_changed(3, 4, 5);
+        assert_eq!(s.panes(), &[4, 0, 2, 1]);
+        let mut seen = s.panes().to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn display_in_split_view_places_each_tab_once() {
+        let unique = |v: &[usize]| { let mut w = v.to_vec(); w.sort_unstable(); w.dedup(); w.len() == v.len() };
+        // One Untitled (0) kept as partner, a.txt opened as tab 1, "Pane 2".
+        assert_eq!(place_in_pane(vec![0], 1, Some(1), 2, 0), (vec![0, 1], 1));
+        // "Pane 1" with the same start: opened goes left, partner right.
+        assert_eq!(place_in_pane(vec![0], 1, Some(0), 2, 0), (vec![1, 0], 0));
+        // "Pane 4" with only 2 tabs: no repeats, the pane goes at the end.
+        assert_eq!(place_in_pane(vec![0, 1], 1, Some(3), 2, 0), (vec![0, 1], 1));
+        assert_eq!(place_in_pane(vec![0], 1, Some(3), 2, 0), (vec![0, 1], 1));
+        // "Pane 4" with 4 tabs: fills with other tabs, prev first.
+        let (p, t) = place_in_pane(vec![2], 3, Some(3), 4, 2);
+        assert_eq!((p.clone(), t), (vec![2, 0, 1, 3], 3));
+        assert!(unique(&p));
+        // A tab already in a pane moves (swap), it does not repeat.
+        assert_eq!(place_in_pane(vec![0, 1, 2], 0, Some(2), 3, 0), (vec![2, 1, 0], 2));
+        // Replace the tab of an existing pane.
+        assert_eq!(place_in_pane(vec![0, 1, 2], 3, Some(1), 4, 0), (vec![0, 3, 2], 1));
+        // New pane: appends up to 4, then replaces the last.
+        assert_eq!(place_in_pane(vec![0, 1], 2, None, 3, 0), (vec![0, 1, 2], 2));
+        assert_eq!(place_in_pane(vec![0, 1, 2, 3], 4, None, 5, 0), (vec![0, 1, 2, 4], 3));
+        // New pane for a tab already shown: focus it, no repeat.
+        assert_eq!(place_in_pane(vec![0, 1], 1, None, 2, 0), (vec![0, 1], 1));
+        // Repeats and stale tabs in the start list are dropped.
+        let (p, _) = place_in_pane(vec![0, 0, 9, 1], 2, Some(3), 3, 0);
+        assert!(unique(&p) && p.iter().all(|&t| t < 3), "{p:?}");
+        // Only one tab in the window: no partner, no split.
+        assert_eq!(place_in_pane(vec![0], 0, Some(1), 1, 0).0.len(), 1);
+        // Every result keeps each tab in one pane.
+        for n in 1..=6usize {
+            for opened in 0..n {
+                for slot in [None, Some(0), Some(1), Some(2), Some(3), Some(7)] {
+                    for start in [vec![], vec![0], vec![0, 1], vec![1, 0, 2], vec![3, 2, 1, 0]] {
+                        let (p, t) = place_in_pane(start.clone(), opened, slot, n, 0);
+                        assert!(unique(&p) && p.len() <= MAX_PANES && p.iter().all(|&x| x < n), "{start:?} {opened} {slot:?} {n}: {p:?}");
+                        assert_eq!(p.get(t), Some(&opened), "{start:?} {opened} {slot:?} {n}: {p:?} {t}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn untouched_panes_share_their_span_equally() {
+        // v0.22.0 gave 3 columns 50/25/25 and 4 columns 50/25/12.5/12.5.
+        let area = PaneRect::new(0, 0, 1205, 800);
+        for layout in [SplitLayout::Columns, SplitLayout::Rows] {
+            for n in 2..=MAX_PANES {
+                let mut s = SplitState::default();
+                s.set_multi_layout(layout, (0..n).collect(), 0);
+                let g = s.compute_multi_layout(area, 5, MIN_PANE_PX).expect("fits");
+                let sizes: Vec<i32> = g.panes.iter().map(|p| if layout == SplitLayout::Columns { p.width() } else { p.height() }).collect();
+                let (lo, hi) = (*sizes.iter().min().unwrap(), *sizes.iter().max().unwrap());
+                assert!(hi - lo <= 2, "{layout:?} n={n}: {sizes:?}");
+            }
+        }
+        // Adding a pane to a 2-pane split with a dragged handle resets to equal.
+        let mut s = SplitState::default();
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 1], 0);
+        s.set_handle_ratio(0, 0.7);
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 1, 2], 2);
+        let g = s.compute_multi_layout(area, 5, MIN_PANE_PX).expect("fits");
+        let w: Vec<i32> = g.panes.iter().map(PaneRect::width).collect();
+        assert!(w.iter().max().unwrap() - w.iter().min().unwrap() <= 2, "{w:?}");
+        // Same count, same layout: the dragged size stays.
+        s.set_handle_ratio(0, 0.6);
+        s.set_multi_layout(SplitLayout::Columns, vec![2, 1, 0], 0);
+        assert!((s.ratios[0] - 0.6).abs() < 1e-6);
+        // Closing a pane gives the rest equal space again.
+        s.close_pane(0);
+        let g = s.compute_multi_layout(area, 5, MIN_PANE_PX).expect("fits");
+        assert!((g.panes[0].width() - g.panes[1].width()).abs() <= 1);
+        // Double-click reset of one handle goes back to auto.
+        s.set_multi_layout(SplitLayout::Columns, vec![0, 1, 2], 0);
+        s.set_handle_ratio(0, 0.7);
+        s.reset_handle_ratio(0);
+        assert!(s.ratios[0].is_nan());
+        s.set_multi_layout(SplitLayout::MainStack, vec![0, 1, 2], 0);
+        s.set_handle_ratio(0, 0.3);
+        s.reset_handle_ratio(0);
+        assert!((s.ratios[0] - MAIN_PANE_RATIO).abs() < 1e-6);
     }
 
     #[test]

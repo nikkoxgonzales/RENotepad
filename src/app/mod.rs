@@ -1033,24 +1033,19 @@ impl App {
     }
 
     fn view(&self) -> HWND {
-        let g = self.gate();
-        if !g.is_null() {
-            return g;
+        self.doc_view(self.cur)
+    }
+
+    /// What tab `k` shows: its gate, PDF, table or image viewer, its Markdown
+    /// preview (not in the live split), else its editor.
+    fn doc_view(&self, k: usize) -> HWND {
+        let Some(d) = self.docs.get(k) else { return std::ptr::null_mut() };
+        for h in [d.gate, d.pdf_view, d.table_view, d.image_view] {
+            if !h.is_null() {
+                return h;
+            }
         }
-        let pdf = self.pdf_view();
-        if !pdf.is_null() {
-            return pdf;
-        }
-        let tv = self.table_view();
-        if !tv.is_null() {
-            return tv;
-        }
-        let iv = self.image_view();
-        if !iv.is_null() {
-            return iv;
-        }
-        let p = self.preview();
-        if p.is_null() || self.view_split.is_markdown_live() { self.edit() } else { p }
+        if d.preview.is_null() || self.view_split.is_markdown_live() { d.edit } else { d.preview }
     }
 
     fn make_font(&mut self) {
@@ -1321,6 +1316,7 @@ impl App {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
             }
 
+            let multi_on = self.view_split.is_multi() && multi_geo.is_some();
             if let (true, Some(ref mg)) = (self.view_split.is_multi(), &multi_geo) {
                 let panes = self.view_split.panes().to_vec();
                 let active_pane = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
@@ -1328,6 +1324,13 @@ impl App {
                     if pane_idx < mg.panes.len() && tab_idx < self.docs.len() {
                         let pr = mg.panes[pane_idx];
                         let h = self.docs[tab_idx].edit;
+                        // A viewer (table, image, PDF, gate, preview) fills
+                        // its own pane, not the whole editor area.
+                        let top = self.doc_view(tab_idx);
+                        if !top.is_null() && top != h {
+                            defer(top, pr.left, pr.top, pr.width(), pr.height(), flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+                            continue;
+                        }
                         if !h.is_null() {
                             let (ex, ew) = if pane_idx == active_pane && gw > 0 {
                                 (pr.left + gw, (pr.width() - gw).max(0))
@@ -1343,7 +1346,7 @@ impl App {
                 let ef = if dragging { flags | SWP_NOCOPYBITS } else { flags };
                 defer(edit, x, y, w, h, ef);
             }
-            if !p.is_null() {
+            if !p.is_null() && !multi_on {
                 // RichEdit re-wraps on a resize but repaints only the new strip;
                 // without NOCOPYBITS the old wrap stays on screen while the user drags.
                 let (px, pw) = match (self.view_split.is_markdown_live(), split_geo) {
@@ -1353,17 +1356,11 @@ impl App {
                 defer(p, px, top, pw, height, flags | SWP_NOCOPYBITS);
             }
             if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
-            if !iv.is_null() {
-                defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !tv.is_null() {
-                defer(tv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !pdf.is_null() {
-                defer(pdf, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !g.is_null() {
-                defer(g, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            // In a multi-pane split the pane loop above placed the viewers.
+            for v in [iv, tv, pdf, g] {
+                if !v.is_null() && !multi_on {
+                    defer(v, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+                }
             }
             if !dragging {
                 let st_vis = GetWindowLongW(self.status.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
@@ -1568,8 +1565,14 @@ impl App {
                     || !d.gate.is_null();
                 let show_edit = (k == self.cur || in_multi) && !has_overlay;
                 ShowWindow(d.edit, if show_edit { SW_SHOW } else { SW_HIDE });
-                if k != self.cur && !d.preview.is_null() {
-                    ShowWindow(d.preview, SW_HIDE);
+                // A tab in a split pane shows its viewer there (layout places
+                // it); a tab that left the panes hides its viewer.
+                if k != self.cur && !in_multi {
+                    for v in [d.preview, d.image_view, d.table_view, d.pdf_view, d.gate] {
+                        if !v.is_null() {
+                            ShowWindow(v, SW_HIDE);
+                        }
+                    }
                 }
             }
         }
@@ -1578,6 +1581,10 @@ impl App {
         }
         self.layout();
         self.fit_scrollbars();
+        // A pane change can change the active tab (close pane, display in
+        // split view): the title and the folder pane's bold file follow it.
+        self.update_title();
+        self.follow_tab();
         self.invalidate_chrome();
         self.update_status();
     }
@@ -1733,16 +1740,29 @@ impl App {
             return;
         }
         if let Some(&tab_idx) = self.view_split.panes().get(pane) {
-            if tab_idx < self.docs.len() {
-                self.cur = tab_idx;
-                self.view_split.set_active_pane(pane);
-                self.layout();
-                self.fit_scrollbars();
-                self.update_title();
-                self.invalidate_chrome();
-                self.update_status();
-            }
+            self.focus_split_pane(tab_idx, pane);
         }
+    }
+
+    /// Make split pane `pane` (showing tab `tab_idx`) the active one: the
+    /// gutter, title, status bar and the folder pane's bold file follow it.
+    fn focus_split_pane(&mut self, tab_idx: usize, pane: usize) {
+        if tab_idx >= self.docs.len() || (tab_idx == self.cur && self.view_split.active_pane() == pane) {
+            return;
+        }
+        // Same reset switch_to does on a tab switch: a pending g/d/y (and
+        // Helix anchor/head) from the other pane must not survive the move.
+        if tab_idx != self.cur && self.settings.modal_mode.is_enabled() {
+            self.vim.reset_to_normal();
+        }
+        self.cur = tab_idx;
+        self.view_split.set_active_pane(pane);
+        self.layout();
+        self.fit_scrollbars();
+        self.update_title();
+        self.follow_tab();
+        self.invalidate_chrome();
+        self.update_status();
     }
 
     /// Show the editor/preview context menu in split view with standard edit
@@ -1849,13 +1869,33 @@ impl App {
         }
     }
 
+    /// The folder pane's *Display in split view*: open `path` and show it in
+    /// split pane `slot` (0-based), or in a new pane when `slot` is None.
+    /// Each tab shows in one pane at most (see `split::place_in_pane`).
     pub(super) fn open_path_in_split_pane(&mut self, path: &str, slot: Option<usize>) {
         let prev_cur = self.cur;
+        let prev_mode = self.view_split.mode.clone();
         let prev_layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
+        let prev_panes: Vec<usize> = self.view_split.panes().to_vec();
         let was_multi = self.view_split.is_multi();
-        let prev_panes = self.view_split.panes().to_vec();
+        // A split needs a second tab. open_path reuses an untouched Untitled
+        // tab; when that tab is the only one, keep it as the partner pane.
+        if self.docs.len() == 1 && self.is_pristine(self.cur) {
+            self.new_tab();
+        }
+        let tabs_before = self.docs.len();
         self.open_path(path, None);
-        let opened_tab = self.cur;
+        let opened = self.cur;
+        let ok = self.docs.get(opened).and_then(|d| d.path.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case(path));
+        if !ok {
+            // The open failed (the error was shown): put the split back as it was.
+            if self.docs.len() < tabs_before && prev_cur < self.docs.len() {
+                self.cur = prev_cur;
+            }
+            self.view_split.mode = prev_mode;
+            self.apply_split_visibility();
+            return;
+        }
         if self.view_split.is_markdown_live() {
             unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
             let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
@@ -1864,58 +1904,20 @@ impl App {
             }
         }
         self.destroy_split_clone_edit();
-        let mut panes = if was_multi {
+        let start = if was_multi {
             prev_panes
-        } else if prev_cur != opened_tab && prev_cur < self.docs.len() {
-            vec![prev_cur, opened_tab]
+        } else if prev_cur < self.docs.len() {
+            vec![prev_cur]
         } else {
-            vec![opened_tab]
+            Vec::new()
         };
-        let target_pane = match slot {
-            Some(s) => {
-                let s = s.min(split::MAX_PANES - 1);
-                while panes.len() <= s {
-                    if let Some(other) = (0..self.docs.len()).find(|i| !panes.contains(i) && *i != opened_tab) {
-                        panes.push(other);
-                    } else {
-                        panes.push(opened_tab);
-                    }
-                }
-                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
-                    if existing != s {
-                        panes.swap(existing, s);
-                    }
-                } else {
-                    panes[s] = opened_tab;
-                }
-                s
-            }
-            None => {
-                if let Some(existing) = panes.iter().position(|&t| t == opened_tab) {
-                    if panes.len() == 1 {
-                        if let Some(other) = (0..self.docs.len()).find(|&i| i != opened_tab) {
-                            panes.insert(0, other);
-                            1
-                        } else {
-                            existing
-                        }
-                    } else {
-                        existing
-                    }
-                } else if panes.len() < split::MAX_PANES {
-                    panes.push(opened_tab);
-                    panes.len() - 1
-                } else {
-                    let last = panes.len() - 1;
-                    panes[last] = opened_tab;
-                    last
-                }
-            }
-        };
+        let (panes, target) = split::place_in_pane(start, opened, slot, self.docs.len(), prev_cur);
         if panes.len() >= 2 {
-            self.view_split.set_multi_layout(prev_layout, panes, target_pane);
+            self.view_split.set_multi_layout(prev_layout, panes, target);
+        } else {
+            self.view_split.close();
         }
-        self.cur = opened_tab;
+        self.cur = opened;
         self.apply_split_visibility();
         unsafe { SetFocus(self.view()) };
     }
@@ -3316,8 +3318,9 @@ impl App {
             } else {
                 ShowWindow(self.view(), SW_SHOW);
                 for &tab_idx in self.view_split.panes() {
-                    if tab_idx < self.docs.len() {
-                        ShowWindow(self.docs[tab_idx].edit, SW_SHOW);
+                    let v = self.doc_view(tab_idx);
+                    if !v.is_null() {
+                        ShowWindow(v, SW_SHOW);
                     }
                 }
                 self.restore_top_line(saved_top);
@@ -5114,12 +5117,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Some(h_idx) = a.hit_split_handle(x, y) {
                 if let Some(mg) = a.multi_split_geo() {
                     if let Some(handle) = mg.handles.get(h_idx) {
-                        let def = if handle.ratio_index == 0 && a.view_split.layout_kind() == Some(split::SplitLayout::MainStack) {
-                            split::MAIN_PANE_RATIO
-                        } else {
-                            split::DEFAULT_RATIO
-                        };
-                        a.view_split.set_handle_ratio(handle.ratio_index, def);
+                        a.view_split.reset_handle_ratio(handle.ratio_index);
                         a.layout();
                         a.fit_scrollbars();
                     }
@@ -5419,19 +5417,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
                         if tab_idx != a.cur {
                             if let Some(pane_idx) = a.view_split.panes().iter().position(|&t| t == tab_idx) {
-                                a.cur = tab_idx;
-                                // Same reset switch_to does on a tab switch:
-                                // a pending g/d/y (and Helix anchor/head) from
-                                // the other pane must not survive the focus move.
-                                if a.settings.modal_mode.is_enabled() {
-                                    a.vim.reset_to_normal();
-                                }
-                                a.view_split.set_active_pane(pane_idx);
-                                a.layout();
-                                a.fit_scrollbars();
-                                a.update_title();
-                                a.invalidate_chrome();
-                                a.update_status();
+                                a.focus_split_pane(tab_idx, pane_idx);
                             }
                         }
                     }
