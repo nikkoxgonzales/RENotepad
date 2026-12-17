@@ -63,6 +63,9 @@ $WM_KEYDOWN = 0x0100
 $VK_RETURN = 0x0D
 $VK_ESCAPE = 0x1B
 $LB_GETCOUNT = 0x018B
+$LB_GETITEMHEIGHT = 0x01A1
+$WM_LBUTTONDOWN = 0x0201
+$WM_LBUTTONUP = 0x0202
 $EM_GETSEL = 0x00B0
 $EM_GETMODIFY = 0x00B8
 $EM_FILELINEFROMCHAR = 0x1513
@@ -167,6 +170,30 @@ try {
   $filter = [Z.OutlineWin]::FindWindowExW($dlg, [IntPtr]::Zero, 'EDIT', $null)
   [Q]::PostMessageW($filter, $WM_KEYDOWN, [IntPtr]$VK_ESCAPE, [IntPtr]1) | Out-Null
   Check 'outline closes on Escape' (Wait-Closed $p.Id 'RENotepadOutline') $true
+
+  # Regression: clicking empty space below the last heading must not accept/jump.
+  [Q]::PostMessageW($main, $WM_COMMAND, [IntPtr]$IDM_OUTLINE, [IntPtr]::Zero) | Out-Null
+  $dlg = Wait-Top $p.Id 'RENotepadOutline' ([NullString]::Value)
+  Start-Sleep -Milliseconds 250
+  $list = [Z.OutlineWin]::FindWindowExW($dlg, [IntPtr]::Zero, 'LISTBOX', $null)
+  $lrc = New-Object int[] 4; [Q]::GetClientRect($list, $lrc) | Out-Null
+  $lw = $lrc[2] - $lrc[0]; $lh = $lrc[3] - $lrc[1]
+  $emptyLp = [IntPtr]((($lh - 5) -shl 16) -bor 10)
+  [Q]::PostMessageW($list, $WM_LBUTTONDOWN, [IntPtr]1, $emptyLp) | Out-Null
+  [Q]::PostMessageW($list, $WM_LBUTTONUP, [IntPtr]0, $emptyLp) | Out-Null
+  Start-Sleep -Milliseconds 300
+  Check 'empty-space click keeps outline open' ([Q]::Top($p.Id, 'RENotepadOutline', [NullString]::Value) -ne [IntPtr]::Zero) $true
+
+  # Clicking an actual heading (2nd item) still jumps and closes.
+  $ih = [int][Q]::SendMessageW($list, $LB_GETITEMHEIGHT, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  $itemLp = [IntPtr]((($ih + [int]($ih / 2)) -shl 16) -bor 10)
+  [Q]::PostMessageW($list, $WM_LBUTTONDOWN, [IntPtr]1, $itemLp) | Out-Null
+  [Q]::PostMessageW($list, $WM_LBUTTONUP, [IntPtr]0, $itemLp) | Out-Null
+  Check 'outline closes on heading click' (Wait-Closed $p.Id 'RENotepadOutline') $true
+  Start-Sleep -Milliseconds 200
+  Check 'caret jumped to Architecture on click (line 4)' (Caret-Line $edit) 4
+
+  # Reopen for the zh-CN check below.
 
   # zh-CN localization check
   Cmd $main $IDM_LANG_ZH_CN

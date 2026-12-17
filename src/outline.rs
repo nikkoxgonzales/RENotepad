@@ -145,6 +145,30 @@ fn is_org_end_src(line: &str) -> bool {
     t.len() == 9 && t.as_bytes().eq_ignore_ascii_case(b"#+END_SRC")
 }
 
+/// Split `text` into lines on CRLF, LF or bare CR, matching the editor.
+/// `str::lines` only handles CRLF/LF, so a CR-only file would be one line.
+fn split_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let bytes = rest.as_bytes();
+        let end = bytes.iter().position(|&b| b == b'\n' || b == b'\r').unwrap_or(bytes.len());
+        let line = &rest[..end];
+        // Skip the break: CRLF is one break, bare CR or LF is one break.
+        let skip = if end >= bytes.len() {
+            end
+        } else if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+            end + 2
+        } else {
+            end + 1
+        };
+        rest = &rest[skip..];
+        Some(line)
+    })
+}
+
 /// Extract Markdown and/or Org-mode headings from `text` in memory without mutating it.
 /// Skips headings inside Markdown fenced code blocks and Org `#+BEGIN_SRC` blocks.
 pub fn extract_headings(text: &str, mode: OutlineMode) -> Vec<Heading> {
@@ -155,9 +179,7 @@ pub fn extract_headings(text: &str, mode: OutlineMode) -> Vec<Heading> {
     let mut md_fence: Option<(u8, usize)> = None;
     let mut in_org_src = false;
 
-    for (idx, raw_line) in text.lines().enumerate() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-
+    for (idx, line) in split_lines(text).enumerate() {
         if let Some((fch, flen)) = md_fence {
             if let Some((c, l, only_ws)) = parse_md_fence(line) {
                 if c == fch && l >= flen && only_ws {
@@ -547,8 +569,13 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
     let r = CallWindowProcW(st.orig_list_proc, hwnd, msg, wp, lp);
     if msg == WM_LBUTTONUP {
-        let idx = SendMessageW(st.list, 0x0188u32 /* LB_GETCURSEL */, 0, 0);
-        if idx >= 0 && (idx as usize) < st.shown.len() {
+        // Accept only when the click hit an actual item. LB_ITEMFROMPOINT:
+        // low word = index, high word = 0 inside an item, nonzero outside.
+        let hit = SendMessageW(st.list, 0x01A9u32 /* LB_ITEMFROMPOINT */, 0, lp);
+        let idx = (hit & 0xFFFF) as usize;
+        let inside = ((hit >> 16) & 0xFFFF) == 0 && idx < st.shown.len();
+        if inside {
+            SendMessageW(st.list, 0x0186u32 /* LB_SETCURSEL */, idx as WPARAM, 0);
             accept(st);
         }
     }
@@ -774,6 +801,27 @@ Body line
         assert_eq!(cjk[0].line, 40);
 
         assert!(filter_headings(&hs, "zzzzz", 50).is_empty());
+    }
+
+    #[test]
+    fn extracts_cr_only_markdown_headings() {
+        let doc = "# One\rBody\r## Two\r```\r# Hidden\r```\r### Three\r";
+        let hs = extract_headings(doc, OutlineMode::Markdown);
+        assert_eq!(hs, vec![Heading { level: 1, line: 1, title: "One".into() }, Heading { level: 2, line: 3, title: "Two".into() }, Heading { level: 3, line: 7, title: "Three".into() }]);
+    }
+
+    #[test]
+    fn extracts_cr_only_org_headings() {
+        let doc = "* One\rBody\r#+BEGIN_SRC org\r* Hidden\r#+END_SRC\r** Two\r";
+        let hs = extract_headings(doc, OutlineMode::Org);
+        assert_eq!(hs, vec![Heading { level: 1, line: 1, title: "One".into() }, Heading { level: 2, line: 6, title: "Two".into() }]);
+    }
+
+    #[test]
+    fn extracts_mixed_line_endings_with_editor_line_numbers() {
+        let doc = "# A\r\n\n## B\r### C\n#### D\r\n";
+        let hs = extract_headings(doc, OutlineMode::Markdown);
+        assert_eq!(hs, vec![Heading { level: 1, line: 1, title: "A".into() }, Heading { level: 2, line: 3, title: "B".into() }, Heading { level: 3, line: 4, title: "C".into() }, Heading { level: 4, line: 5, title: "D".into() }]);
     }
 
     #[test]
