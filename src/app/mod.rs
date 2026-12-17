@@ -1033,24 +1033,19 @@ impl App {
     }
 
     fn view(&self) -> HWND {
-        let g = self.gate();
-        if !g.is_null() {
-            return g;
+        self.doc_view(self.cur)
+    }
+
+    /// What tab `k` shows: its gate, PDF, table or image viewer, its Markdown
+    /// preview (not in the live split), else its editor.
+    fn doc_view(&self, k: usize) -> HWND {
+        let Some(d) = self.docs.get(k) else { return std::ptr::null_mut() };
+        for h in [d.gate, d.pdf_view, d.table_view, d.image_view] {
+            if !h.is_null() {
+                return h;
+            }
         }
-        let pdf = self.pdf_view();
-        if !pdf.is_null() {
-            return pdf;
-        }
-        let tv = self.table_view();
-        if !tv.is_null() {
-            return tv;
-        }
-        let iv = self.image_view();
-        if !iv.is_null() {
-            return iv;
-        }
-        let p = self.preview();
-        if p.is_null() || self.view_split.is_markdown_live() { self.edit() } else { p }
+        if d.preview.is_null() || self.view_split.is_markdown_live() { d.edit } else { d.preview }
     }
 
     fn make_font(&mut self) {
@@ -1321,6 +1316,7 @@ impl App {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
             }
 
+            let multi_on = self.view_split.is_multi() && multi_geo.is_some();
             if let (true, Some(ref mg)) = (self.view_split.is_multi(), &multi_geo) {
                 let panes = self.view_split.panes().to_vec();
                 let active_pane = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
@@ -1328,6 +1324,13 @@ impl App {
                     if pane_idx < mg.panes.len() && tab_idx < self.docs.len() {
                         let pr = mg.panes[pane_idx];
                         let h = self.docs[tab_idx].edit;
+                        // A viewer (table, image, PDF, gate, preview) fills
+                        // its own pane, not the whole editor area.
+                        let top = self.doc_view(tab_idx);
+                        if !top.is_null() && top != h {
+                            defer(top, pr.left, pr.top, pr.width(), pr.height(), flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+                            continue;
+                        }
                         if !h.is_null() {
                             let (ex, ew) = if pane_idx == active_pane && gw > 0 {
                                 (pr.left + gw, (pr.width() - gw).max(0))
@@ -1343,7 +1346,7 @@ impl App {
                 let ef = if dragging { flags | SWP_NOCOPYBITS } else { flags };
                 defer(edit, x, y, w, h, ef);
             }
-            if !p.is_null() {
+            if !p.is_null() && !multi_on {
                 // RichEdit re-wraps on a resize but repaints only the new strip;
                 // without NOCOPYBITS the old wrap stays on screen while the user drags.
                 let (px, pw) = match (self.view_split.is_markdown_live(), split_geo) {
@@ -1353,17 +1356,11 @@ impl App {
                 defer(p, px, top, pw, height, flags | SWP_NOCOPYBITS);
             }
             if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
-            if !iv.is_null() {
-                defer(iv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !tv.is_null() {
-                defer(tv, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !pdf.is_null() {
-                defer(pdf, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
-            }
-            if !g.is_null() {
-                defer(g, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+            // In a multi-pane split the pane loop above placed the viewers.
+            for v in [iv, tv, pdf, g] {
+                if !v.is_null() && !multi_on {
+                    defer(v, left, top, (rc.right - left).max(0), height, flags | SWP_NOCOPYBITS);
+                }
             }
             if !dragging {
                 let st_vis = GetWindowLongW(self.status.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
@@ -1568,8 +1565,14 @@ impl App {
                     || !d.gate.is_null();
                 let show_edit = (k == self.cur || in_multi) && !has_overlay;
                 ShowWindow(d.edit, if show_edit { SW_SHOW } else { SW_HIDE });
-                if k != self.cur && !d.preview.is_null() {
-                    ShowWindow(d.preview, SW_HIDE);
+                // A tab in a split pane shows its viewer there (layout places
+                // it); a tab that left the panes hides its viewer.
+                if k != self.cur && !in_multi {
+                    for v in [d.preview, d.image_view, d.table_view, d.pdf_view, d.gate] {
+                        if !v.is_null() {
+                            ShowWindow(v, SW_HIDE);
+                        }
+                    }
                 }
             }
         }
@@ -3315,8 +3318,9 @@ impl App {
             } else {
                 ShowWindow(self.view(), SW_SHOW);
                 for &tab_idx in self.view_split.panes() {
-                    if tab_idx < self.docs.len() {
-                        ShowWindow(self.docs[tab_idx].edit, SW_SHOW);
+                    let v = self.doc_view(tab_idx);
+                    if !v.is_null() {
+                        ShowWindow(v, SW_SHOW);
                     }
                 }
                 self.restore_top_line(saved_top);
