@@ -244,7 +244,7 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
 pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&str) -> Result<(), String>) -> Option<String> {
     let tr = crate::i18n::tr();
     let title = if folder { tr.dlg_new_folder } else { tr.dlg_new_file };
-    let text = format!("Name (in {dir_label})");
+    let text = format!("{}{}{}", tr.dlg_name_in_prefix, dir_label, tr.dlg_name_in_suffix);
     let spec = Spec {
         title,
         text: &text,

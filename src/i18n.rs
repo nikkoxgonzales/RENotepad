@@ -248,6 +248,8 @@ pub struct Strings {
     pub dlg_create: &'static str,
     pub dlg_new_file: &'static str,
     pub dlg_new_folder: &'static str,
+    pub dlg_name_in_prefix: &'static str,
+    pub dlg_name_in_suffix: &'static str,
 
     // Status bar & tab labels
     pub untitled: &'static str,
@@ -260,11 +262,23 @@ pub struct Strings {
     pub status_hex_ro: &'static str,
     pub status_binary_ro: &'static str,
     pub status_org_preview: &'static str,
+    pub status_rtf_preview: &'static str,
+    pub status_docx_preview: &'static str,
+    pub status_md_preview: &'static str,
     pub status_eol_crlf: &'static str,
     pub status_eol_lf: &'static str,
     pub status_eol_cr: &'static str,
     pub status_word_match_one: &'static str,
     pub status_word_match_many_suffix: &'static str,
+
+    // Modal editing status labels (Vim / Helix presets)
+    pub mode_vim_normal: &'static str,
+    pub mode_vim_insert: &'static str,
+    pub mode_vim_visual: &'static str,
+    pub mode_vim_select: &'static str,
+    pub mode_helix_normal: &'static str,
+    pub mode_helix_insert: &'static str,
+    pub mode_helix_select: &'static str,
 
     // Common dialog buttons
     pub dlg_ok: &'static str,
@@ -363,7 +377,7 @@ pub const EN: Strings = Strings {
     menu_view: "&View",
 
     file_new_tab: "&New tab\tCtrl+N",
-    file_new_window: "New &window\tCtrl+Shift+N",
+    file_new_window: "New &window	Ctrl+Shift+N",
     file_open: "&Open...\tCtrl+O",
     file_open_folder: "Op&en folder...",
     file_quick_open: "&Quick open...\tCtrl+Shift+P",
@@ -379,19 +393,19 @@ pub const EN: Strings = Strings {
     file_exit: "E&xit",
 
     edit_undo: "&Undo\tCtrl+Z",
-    edit_redo: "&Redo\tCtrl+Y",
+    edit_redo: "&Redo	Ctrl+Y",
     edit_cut: "Cu&t\tCtrl+X",
     edit_copy: "&Copy\tCtrl+C",
     edit_paste: "&Paste\tCtrl+V",
     edit_delete: "De&lete\tDel",
     edit_find: "&Find...\tCtrl+F",
     edit_find_next: "Find &next\tF3",
-    edit_find_prev: "Find pre&vious\tShift+F3",
-    edit_replace: "&Replace...\tCtrl+H",
+    edit_find_prev: "Find pre&vious	Shift+F3",
+    edit_replace: "R&eplace...	Ctrl+H",
     edit_goto: "&Go to...\tCtrl+G",
     edit_select_all: "Select &all\tCtrl+A",
     edit_time_date: "Time/&date\tF5",
-    edit_duplicate: "Duplicate &line\tCtrl+D",
+    edit_duplicate: "Dupl&icate line	Ctrl+D",
     edit_format_json: "Format &JSON\tShift+Alt+F",
     edit_bookmarks: "&Bookmarks",
     edit_bookmark_toggle: "&Toggle bookmark\tCtrl+F2",
@@ -400,12 +414,12 @@ pub const EN: Strings = Strings {
     edit_bookmark_clear: "&Clear all bookmarks",
     edit_bookmark_delete_lines: "&Delete bookmarked lines",
     edit_bookmark_remove_unbookmarked: "&Remove unbookmarked lines",
-    edit_line_ops: "&Line operations",
+    edit_line_ops: "Line operation&s",
     edit_line_remove_empty: "Remove &empty lines",
     edit_line_remove_blank: "Remove &blank lines",
     edit_line_remove_dupes: "Remove &duplicate lines",
     edit_line_sort_asc: "Sort lines &ascending",
-    edit_line_sort_desc: "Sort lines &descending",
+    edit_line_sort_desc: "Sort &lines descending",
     edit_line_trim_trailing: "&Trim trailing whitespace\tAlt+Shift+S",
     edit_font: "F&ont...",
 
@@ -420,9 +434,9 @@ pub const EN: Strings = Strings {
     view_line_numbers: "&Line numbers",
     view_outline: "&Outline...\tCtrl+Shift+O",
     view_folder_pane: "&Folder pane\tCtrl+B",
-    view_reveal_file: "Reveal active &file in pane",
+    view_reveal_file: "Reveal &active file in pane",
     view_markdown_preview: "&Markdown preview\tCtrl+Shift+M",
-    view_split_markdown: "Markdown &live preview split\tCtrl+Alt+M",
+    view_split_markdown: "Markdown liv&e preview split	Ctrl+Alt+M",
     view_split_tabs: "Split &view (side by side)\tCtrl+Alt+S",
 
     btn_preview: "Preview",
@@ -440,7 +454,7 @@ pub const EN: Strings = Strings {
     tree_expand: "&Expand",
     tree_set_root: "Set as &root",
     tree_open_folder: "Open &folder...",
-    tree_refresh: "R&efresh\tF5",
+    tree_refresh: "R&efresh	F5",
     tree_collapse_all: "Co&llapse all",
     tree_show_hidden: "Show &hidden items",
     tree_close_folder: "&Close folder",
@@ -450,7 +464,7 @@ pub const EN: Strings = Strings {
     tree_new_file: "&New file",
     tree_new_folder: "New fol&der",
     tree_rename: "Rena&me\tF2",
-    tree_delete: "&Delete\tDel",
+    tree_delete: "De&lete	Del",
 
     settings_dark_mode: "&Dark mode",
     settings_backdrop: "&Backdrop",
@@ -479,8 +493,8 @@ pub const EN: Strings = Strings {
     settings_auto_updates: "Check for updates at &startup",
     settings_format_json: "&Format minified JSON files on open",
     settings_open_in_existing: "Open files in &existing window",
-    settings_autosave: "&Autosave and restore session",
-    settings_smooth_scroll: "&Smooth scrolling",
+    settings_autosave: "Autosave and &restore session",
+    settings_smooth_scroll: "Smooth s&crolling",
     settings_modal_mode: "&Modal editing",
     settings_modal_off: "&Off",
     settings_modal_vim: "&Vim",
@@ -498,7 +512,7 @@ pub const EN: Strings = Strings {
     tree_split_pane: "Pane",
     tree_split_new_pane: "Open in new split pane",
     settings_import_pins: "&Import pinned files from Notepad",
-    settings_file_assoc: "File &associations...",
+    settings_file_assoc: "File associa&tions...",
     settings_about_prefix: "&About",
 
     dlg_goto_title: "Go to line",
@@ -509,6 +523,8 @@ pub const EN: Strings = Strings {
     dlg_create: "Create",
     dlg_new_file: "New file",
     dlg_new_folder: "New folder",
+    dlg_name_in_prefix: "Name (in ",
+    dlg_name_in_suffix: ")",
 
     untitled: "Untitled",
     status_ln: "Ln",
@@ -520,11 +536,21 @@ pub const EN: Strings = Strings {
     status_hex_ro: "hex, read-only",
     status_binary_ro: "binary, read-only",
     status_org_preview: "Org preview",
+    status_rtf_preview: "RTF preview",
+    status_docx_preview: "DOCX preview",
+    status_md_preview: "Markdown preview",
     status_eol_crlf: "Windows (CRLF)",
     status_eol_lf: "Unix (LF)",
     status_eol_cr: "Classic Mac (CR)",
     status_word_match_one: "1 match",
     status_word_match_many_suffix: "matches",
+    mode_vim_normal: "NORMAL",
+    mode_vim_insert: "INSERT",
+    mode_vim_visual: "VISUAL",
+    mode_vim_select: "SELECT",
+    mode_helix_normal: "HELIX NOR",
+    mode_helix_insert: "HELIX INS",
+    mode_helix_select: "HELIX SEL",
 
     dlg_ok: "OK",
     dlg_yes: "&Yes",
@@ -544,18 +570,18 @@ pub const EN: Strings = Strings {
     find_what: "Fi&nd what:",
     replace_with: "Re&place with:",
     find_match_case: "Match &case",
-    find_wrap_around: "W&rap around",
+    find_wrap_around: "Wra&p around",
     find_direction: "Direction",
     find_up: "&Up",
     find_down: "&Down",
     find_next_btn: "&Find Next",
     find_replace_btn: "&Replace",
     find_replace_all_btn: "Replace &All",
-    find_count_btn: "Cou&nt",
+    find_count_btn: "Coun&t",
     find_in_selection: "In &selection",
     find_search_mode: "Search Mode",
     find_mode_normal: "&Normal",
-    find_mode_extended: "E&xtended (\\n, \\r, \\t, \\0, \\x...)",
+    find_mode_extended: "&Extended (\\n, \\r, \\t, \\0, \\x...)",
     find_mode_regex: "Regular e&xpression",
     find_dot_newline: ". matches ne&wline",
     find_matches_one: "1 match",
@@ -634,11 +660,11 @@ pub const ZH_CN: Strings = Strings {
     file_exit: "退出(&X)",
 
     edit_undo: "撤销(&U)\tCtrl+Z",
-    edit_redo: "重做(&R)\tCtrl+Y",
+    edit_redo: "重做(&Y)\tCtrl+Y",
     edit_cut: "剪切(&T)\tCtrl+X",
     edit_copy: "复制(&C)\tCtrl+C",
     edit_paste: "粘贴(&P)\tCtrl+V",
-    edit_delete: "删除(&L)\tDel",
+    edit_delete: "删除(&E)\tDel",
     edit_find: "查找(&F)...\tCtrl+F",
     edit_find_next: "查找下一个(&N)\tF3",
     edit_find_prev: "查找上一个(&V)\tShift+F3",
@@ -646,7 +672,7 @@ pub const ZH_CN: Strings = Strings {
     edit_goto: "转到(&G)...\tCtrl+G",
     edit_select_all: "全选(&A)\tCtrl+A",
     edit_time_date: "时间/日期(&D)\tF5",
-    edit_duplicate: "复制当前行(&L)\tCtrl+D",
+    edit_duplicate: "复制当前行(&H)\tCtrl+D",
     edit_format_json: "格式化 JSON(&J)\tShift+Alt+F",
     edit_bookmarks: "书签(&B)",
     edit_bookmark_toggle: "切换书签(&T)\tCtrl+F2",
@@ -662,7 +688,7 @@ pub const ZH_CN: Strings = Strings {
     edit_line_sort_asc: "按升序排列行(&A)",
     edit_line_sort_desc: "按降序排列行(&Z)",
     edit_line_trim_trailing: "清除行尾空格(&T)\tAlt+Shift+S",
-    edit_font: "字体(&F)...",
+    edit_font: "字体(&Z)...",
 
     view_zoom: "缩放(&Z)",
     view_zoom_in: "放大(&I)\tCtrl+Plus",
@@ -675,10 +701,10 @@ pub const ZH_CN: Strings = Strings {
     view_line_numbers: "行号(&L)",
     view_outline: "大纲(&O)...\tCtrl+Shift+O",
     view_folder_pane: "文件夹面板(&F)\tCtrl+B",
-    view_reveal_file: "在面板中定位当前文件(&F)",
+    view_reveal_file: "在面板中定位当前文件(&R)",
     view_markdown_preview: "Markdown 预览(&M)\tCtrl+Shift+M",
-    view_split_markdown: "Markdown 分屏实时预览(&L)\tCtrl+Alt+M",
-    view_split_tabs: "拆分视图（左右并排）(&S)\tCtrl+Alt+S",
+    view_split_markdown: "Markdown 分屏实时预览(&K)\tCtrl+Alt+M",
+    view_split_tabs: "拆分视图（左右并排）(&B)\tCtrl+Alt+S",
 
     btn_preview: "预览",
     btn_edit: "编辑",
@@ -705,12 +731,12 @@ pub const ZH_CN: Strings = Strings {
     tree_new_file: "新建文件(&N)",
     tree_new_folder: "新建文件夹(&D)",
     tree_rename: "重命名(&M)\tF2",
-    tree_delete: "删除(&D)\tDel",
+    tree_delete: "删除(&S)\tDel",
 
     settings_dark_mode: "深色模式(&D)",
     settings_backdrop: "窗口背景效果(&B)",
     settings_backdrop_none: "无（经典）(&N)",
-    settings_backdrop_mica: "云母 Mica (Windows 11)(&M)",
+    settings_backdrop_mica: "云母 Mica (Windows 11)(&C)",
     settings_backdrop_acrylic: "亚克力 Acrylic (Windows 11)(&A)",
     settings_opacity: "不透明度(&O)...",
     dlg_opacity_title: "不透明度",
@@ -753,8 +779,8 @@ pub const ZH_CN: Strings = Strings {
     tree_split_pane: "窗格",
     tree_split_new_pane: "在新的分屏窗格中打开",
     settings_import_pins: "从记事本导入固定文件(&I)",
-    settings_file_assoc: "文件关联(&A)...",
-    settings_about_prefix: "关于(&A)",
+    settings_file_assoc: "文件关联(&T)...",
+    settings_about_prefix: "关于(&G)",
 
     dlg_goto_title: "转到行",
     dlg_goto_label: "行号",
@@ -764,6 +790,8 @@ pub const ZH_CN: Strings = Strings {
     dlg_create: "创建",
     dlg_new_file: "新建文件",
     dlg_new_folder: "新建文件夹",
+    dlg_name_in_prefix: "名称（位于",
+    dlg_name_in_suffix: "）",
 
     untitled: "无标题",
     status_ln: "行",
@@ -775,11 +803,23 @@ pub const ZH_CN: Strings = Strings {
     status_hex_ro: "十六进制，只读",
     status_binary_ro: "二进制，只读",
     status_org_preview: "Org 预览",
+    status_rtf_preview: "RTF 预览",
+    status_docx_preview: "DOCX 预览",
+    status_md_preview: "Markdown 预览",
+    // EOL labels stay as technical names (Windows (CRLF) / Unix (LF) / Classic Mac (CR)):
+    // Windows 10/11 Notepad in zh-CN shows the same line-ending names untranslated.
     status_eol_crlf: "Windows (CRLF)",
     status_eol_lf: "Unix (LF)",
     status_eol_cr: "Classic Mac (CR)",
     status_word_match_one: "1 个匹配",
     status_word_match_many_suffix: "个匹配",
+    mode_vim_normal: "普通",
+    mode_vim_insert: "插入",
+    mode_vim_visual: "可视",
+    mode_vim_select: "选择",
+    mode_helix_normal: "Helix 普通",
+    mode_helix_insert: "Helix 插入",
+    mode_helix_select: "Helix 选择",
 
     dlg_ok: "确定",
     dlg_yes: "是(&Y)",
@@ -799,7 +839,7 @@ pub const ZH_CN: Strings = Strings {
     find_what: "查找内容(&N):",
     replace_with: "替换为(&P):",
     find_match_case: "区分大小写(&C)",
-    find_wrap_around: "循环(&R)",
+    find_wrap_around: "循环(&G)",
     find_direction: "方向",
     find_up: "向上(&U)",
     find_down: "向下(&D)",
@@ -821,7 +861,7 @@ pub const ZH_CN: Strings = Strings {
     find_invalid_regex_prefix: "无效的正则表达式:",
     find_cannot_find_prefix: "找不到",
     find_wrapped_top: "已从顶部查找下一个",
-    find_wrapped_bottom: "已从底部查找上一个",
+    find_wrapped_bottom: "已从底部查找下一个",
 
     pwd_title: "需要密码",
     pwd_empty_err: "请输入文档密码。",
@@ -1017,6 +1057,8 @@ mod tests {
             ("dlg_create", s.dlg_create),
             ("dlg_new_file", s.dlg_new_file),
             ("dlg_new_folder", s.dlg_new_folder),
+            ("dlg_name_in_prefix", s.dlg_name_in_prefix),
+            ("dlg_name_in_suffix", s.dlg_name_in_suffix),
             ("untitled", s.untitled),
             ("status_ln", s.status_ln),
             ("status_col", s.status_col),
@@ -1027,11 +1069,21 @@ mod tests {
             ("status_hex_ro", s.status_hex_ro),
             ("status_binary_ro", s.status_binary_ro),
             ("status_org_preview", s.status_org_preview),
+            ("status_rtf_preview", s.status_rtf_preview),
+            ("status_docx_preview", s.status_docx_preview),
+            ("status_md_preview", s.status_md_preview),
             ("status_eol_crlf", s.status_eol_crlf),
             ("status_eol_lf", s.status_eol_lf),
             ("status_eol_cr", s.status_eol_cr),
             ("status_word_match_one", s.status_word_match_one),
             ("status_word_match_many_suffix", s.status_word_match_many_suffix),
+            ("mode_vim_normal", s.mode_vim_normal),
+            ("mode_vim_insert", s.mode_vim_insert),
+            ("mode_vim_visual", s.mode_vim_visual),
+            ("mode_vim_select", s.mode_vim_select),
+            ("mode_helix_normal", s.mode_helix_normal),
+            ("mode_helix_insert", s.mode_helix_insert),
+            ("mode_helix_select", s.mode_helix_select),
             ("dlg_ok", s.dlg_ok),
             ("dlg_yes", s.dlg_yes),
             ("dlg_no", s.dlg_no),
@@ -1210,4 +1262,76 @@ mod tests {
             assert!(has_cjk(val), "ZH_CN.{name} must contain localized Chinese text, got: {val}");
         }
     }
+
+    #[test]
+    fn menu_accelerators_are_unique_per_menu_in_en_and_zh_cn() {
+        fn mnemonic(s: &str) -> Option<char> {
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c == '\t' { break; }
+                if c == '&' {
+                    let n = chars.next()?;
+                    if n == '&' { continue; }
+                    return Some(n.to_ascii_uppercase());
+                }
+            }
+            None
+        }
+        fn check(lang: Lang, group: &str, items: &[(&str, &str)]) {
+            let mut seen: Vec<(char, &str)> = Vec::new();
+            for (name, text) in items {
+                if let Some(m) = mnemonic(text) {
+                    if let Some((_, prev)) = seen.iter().find(|(c, _)| *c == m) {
+                        panic!("{lang:?} {group}: accelerator {m} duplicated: {prev} and {name} ({text})");
+                    }
+                    seen.push((m, name));
+                }
+            }
+        }
+        for lang in [Lang::En, Lang::ZhCn] {
+            let s = strings_for(lang);
+            check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about_prefix)]);
+            check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit)]);
+            check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font)]);
+            check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
+            check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
+            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view)]);
+            check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
+            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
+            check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
+            check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
+            check(lang, "modal", &[("settings_modal_off", s.settings_modal_off), ("settings_modal_vim", s.settings_modal_vim), ("settings_modal_helix", s.settings_modal_helix)]);
+            check(lang, "tree-file", &[("tree_open", s.tree_open), ("tree_display_in_split", s.tree_display_in_split), ("tree_open_new_window", s.tree_open_new_window), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
+            check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
+            check(lang, "tree-root", &[("tree_open_folder", s.tree_open_folder), ("tree_refresh", s.tree_refresh), ("tree_collapse_all", s.tree_collapse_all), ("tree_show_hidden", s.tree_show_hidden), ("tree_close_folder", s.tree_close_folder), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder)]);
+            check(lang, "split", &[("split_single", s.split_single), ("split_columns", s.split_columns), ("split_rows", s.split_rows), ("split_grid", s.split_grid), ("split_bsp", s.split_bsp), ("split_main_stack", s.split_main_stack), ("view_split_markdown", s.view_split_markdown), ("split_add_pane", s.split_add_pane), ("split_close_pane", s.split_close_pane)]);
+            check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_wrap_around", s.find_wrap_around), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_count_btn", s.find_count_btn), ("find_in_selection", s.find_in_selection), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+        }
+    }
+
+    #[test]
+    fn zh_cn_find_wrapped_and_mode_labels_match_english_meaning() {
+        assert_eq!(ZH_CN.find_wrapped_bottom, "已从底部查找下一个");
+        assert!(!ZH_CN.find_wrapped_bottom.contains('上'));
+        assert_eq!(EN.mode_vim_normal, "NORMAL");
+        assert_eq!(EN.mode_helix_normal, "HELIX NOR");
+        assert_eq!(ZH_CN.mode_vim_normal, "普通");
+        assert_eq!(ZH_CN.mode_vim_insert, "插入");
+        assert_eq!(ZH_CN.mode_vim_visual, "可视");
+        assert_eq!(ZH_CN.mode_vim_select, "选择");
+        assert_eq!(ZH_CN.mode_helix_insert, "Helix 插入");
+        assert_eq!(ZH_CN.dlg_name_in_prefix, "名称（位于");
+        assert_eq!(ZH_CN.dlg_name_in_suffix, "）");
+        assert_eq!(EN.dlg_name_in_prefix, "Name (in ");
+        assert_eq!(EN.dlg_name_in_suffix, ")");
+    }
+
+    #[test]
+    fn eol_status_labels_match_classic_notepad_in_zh_cn() {
+        // Windows 10/11 Notepad in zh-CN keeps these technical line-ending names.
+        assert_eq!(ZH_CN.status_eol_crlf, "Windows (CRLF)");
+        assert_eq!(ZH_CN.status_eol_lf, "Unix (LF)");
+        assert_eq!(ZH_CN.status_eol_cr, "Classic Mac (CR)");
+    }
+
 }

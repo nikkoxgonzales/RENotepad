@@ -3,7 +3,7 @@
 # - Window-targeted WM_CHAR / WM_KEYDOWN to hidden EDIT HWND (never global SendKeys):
 #   i -> insert -> Esc -> gg -> w -> d -> e -> c -> insert -> Esc -> o -> insert -> Esc ->
 #   gg -> x -> y -> p -> u -> U -> v -> w -> Esc
-# - Status bar HELIX NOR / HELIX INS / HELIX SEL indicator verification
+# - Status bar Helix mode indicator verification (zh-CN labels; this script runs in zh-CN)
 # - Dark & Light screenshot capture + programmatic status bar text contrast check
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -95,20 +95,20 @@ try {
   Check 'zh-CN modal Helix label contains Helix' ($sbHelix.ToString().Contains('Helix')) $true
   Check 'Modal editing Off defaults checked' (($stateOff -band 0x8) -ne 0) $true
   Check 'Modal editing Helix defaults unchecked' (($stateHelix -band 0x8) -eq 0) $true
-  Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('HELIX')) $true
+  Check 'Status bar hides mode indicator when disabled' (-not (Status-Text $main).Contains('Helix')) $true
 
   # Enable Modal editing › Helix (IDM_MODAL_HELIX = 95)
   Cmd $main 95
   Start-Sleep -Milliseconds 150
-  Check 'Status bar displays HELIX NOR when enabled' (Status-Text $main).StartsWith('HELIX NOR') $true
+  Check 'Status bar displays zh HELIX NOR when enabled' (Status-Text $main).StartsWith('Helix 普通') $true
 
   $edit = [Q]::VisibleEdit($main)
   # i -> insert text -> Esc
   Send-Char $edit 'i'
-  Check 'Status bar displays HELIX INS after i' (Status-Text $main).StartsWith('HELIX INS') $true
+  Check 'Status bar displays zh HELIX INS after i' (Status-Text $main).StartsWith('Helix 插入') $true
   foreach ($c in 'alpha beta gamma'.ToCharArray()) { Send-Char $edit $c }
   Send-Key $edit 0x1B
-  Check 'Status bar returns to HELIX NOR after Esc' (Status-Text $main).StartsWith('HELIX NOR') $true
+  Check 'Status bar returns to zh HELIX NOR after Esc' (Status-Text $main).StartsWith('Helix 普通') $true
   Check 'Inserted text present' (Text $edit) 'alpha beta gamma'
 
   # gg -> w (select "alpha ") -> d (delete selection directly)
@@ -120,7 +120,7 @@ try {
   # e (select "beta") -> c (change -> HELIX INS) -> type "delta" -> Esc
   Send-Char $edit 'e'
   Send-Char $edit 'c'
-  Check 'c enters HELIX INS mode' (Status-Text $main).StartsWith('HELIX INS') $true
+  Check 'c enters zh HELIX INS mode' (Status-Text $main).StartsWith('Helix 插入') $true
   foreach ($c in 'delta'.ToCharArray()) { Send-Char $edit $c }
   Send-Key $edit 0x1B
   Check 'c + type + Esc replaces selected word' (Text $edit) 'delta gamma'
@@ -146,7 +146,7 @@ try {
 
   # v toggles SELECT mode (HELIX SEL)
   Send-Char $edit 'v'
-  Check 'Status bar displays HELIX SEL after v' (Status-Text $main).StartsWith('HELIX SEL') $true
+  Check 'Status bar displays zh HELIX SEL after v' (Status-Text $main).StartsWith('Helix 选择') $true
 
   # Capture Dark mode screenshot (with HELIX SEL in status bar)
   Snap $main $shotDark
@@ -155,10 +155,10 @@ try {
 
   # Esc collapses selection & returns to HELIX NOR; switch to Light mode & capture Light screenshot
   Send-Key $edit 0x1B
-  Check 'Status bar returns to HELIX NOR after Esc from SELECT' (Status-Text $main).StartsWith('HELIX NOR') $true
+  Check 'Status bar returns to zh HELIX NOR after Esc from SELECT' (Status-Text $main).StartsWith('Helix 普通') $true
   Cmd $main 44
   Start-Sleep -Milliseconds 250
-  Check 'Status bar displays HELIX NOR in Light mode' (Status-Text $main).StartsWith('HELIX NOR') $true
+  Check 'Status bar displays zh HELIX NOR in Light mode' (Status-Text $main).StartsWith('Helix 普通') $true
   Snap $main $shotLight
   Crop-ToFrame $main $shotLight
   Check-Shot $shotLight 'Light'
