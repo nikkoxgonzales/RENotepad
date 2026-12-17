@@ -131,8 +131,15 @@ pub fn print(owner: HWND, job: &Job, ask: bool) -> Result<(), String> {
         pd.hDevNames = DEVNAMES.get();
         pd.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
         if !ask {
-            // Silent /P print: no dialog, default printer, saved handles in.
+            // Silent /P print: no dialog, default printer. MSDN requires
+            // hDevMode and hDevNames to be NULL when PD_RETURNDEFAULT is
+            // set, or PrintDlgW fails with PDERR_RETDEFFAILURE. The saved
+            // Page Setup handles therefore stay out of the dialog; handles
+            // PrintDlgW allocates for the default printer are freed by
+            // adopt_handles/discard_dialog_handles below.
             pd.Flags |= PD_RETURNDEFAULT;
+            pd.hDevMode = std::ptr::null_mut();
+            pd.hDevNames = std::ptr::null_mut();
         }
         if PrintDlgW(&mut pd) == 0 {
             discard_dialog_handles(pd.hDevMode, pd.hDevNames);
@@ -358,8 +365,15 @@ where
             pd.nToPage = max_p;
         }
         if !ask {
-            // Silent /P print: no dialog, default printer, saved handles in.
+            // Silent /P print: no dialog, default printer. MSDN requires
+            // hDevMode and hDevNames to be NULL when PD_RETURNDEFAULT is
+            // set, or PrintDlgW fails with PDERR_RETDEFFAILURE. The saved
+            // Page Setup handles therefore stay out of the dialog; handles
+            // PrintDlgW allocates for the default printer are freed by
+            // adopt_handles/discard_dialog_handles below.
             pd.Flags |= PD_RETURNDEFAULT;
+            pd.hDevMode = std::ptr::null_mut();
+            pd.hDevNames = std::ptr::null_mut();
         }
         if PrintDlgW(&mut pd) == 0 {
             discard_dialog_handles(pd.hDevMode, pd.hDevNames);
