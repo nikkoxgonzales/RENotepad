@@ -117,8 +117,10 @@ const IDM_SPLIT_MAIN_STACK: u16 = 87;
 const IDM_SPLIT_ADD_PANE: u16 = 88;
 const IDM_SPLIT_CLOSE_PANE: u16 = 89;
 const IDM_SMOOTH_SCROLL: u16 = 90;
-const IDM_VIM_MODE: u16 = 91;
 const IDM_OPACITY_DIALOG: u16 = 92;
+const IDM_MODAL_OFF: u16 = 93;
+const IDM_MODAL_VIM: u16 = 94;
+const IDM_MODAL_HELIX: u16 = 95;
 const IDM_EOL_CRLF: u16 = 120;
 const IDM_EOL_LF: u16 = 121;
 const IDM_EOL_CR: u16 = 122;
@@ -480,6 +482,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         };
         RegisterClassExW(&wc);
 
+        let initial_modal = settings.modal_mode;
         let a = Box::new(App {
             hwnd: std::ptr::null_mut(),
             docs: Vec::new(),
@@ -548,7 +551,11 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
-            vim: vim::VimState::default(),
+            vim: vim::VimState::with_preset(if initial_modal == settings::ModalMode::Helix {
+                vim::Preset::Helix
+            } else {
+                vim::Preset::Vim
+            }),
             pinned_paths: std::collections::HashSet::new(),
             pending_pin_path: None,
         });
@@ -814,7 +821,12 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
         add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
-        add(settings, IDM_VIM_MODE, tr.settings_vim_mode);
+        let modal_menu = CreatePopupMenu();
+        add(modal_menu, IDM_MODAL_OFF, tr.settings_modal_off);
+        add(modal_menu, IDM_MODAL_VIM, tr.settings_modal_vim);
+        add(modal_menu, IDM_MODAL_HELIX, tr.settings_modal_helix);
+        let mw = wide(tr.settings_modal_mode);
+        AppendMenuW(settings, MF_POPUP, modal_menu as usize, mw.as_ptr());
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
@@ -2185,8 +2197,8 @@ impl App {
             self.status.set(status::EOL, "");
             self.status.set(status::ENCODING, "");
         } else {
-            if self.settings.vim_mode && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
-                self.status.set(status::MODE, self.vim.mode().label());
+            if self.settings.modal_mode.is_enabled() && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
+                self.status.set(status::MODE, self.vim.mode_label());
             } else {
                 self.status.set(status::MODE, "");
             }
@@ -2901,7 +2913,7 @@ impl App {
     fn switch_to(&mut self, i: usize) {
         self.cancel_smooth_scroll();
         self.span_cache.invalidate();
-        if self.settings.vim_mode {
+        if self.settings.modal_mode.is_enabled() {
             self.vim.reset_to_normal();
         }
         if i >= self.docs.len() {
@@ -3803,7 +3815,9 @@ impl App {
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
-            ck(IDM_VIM_MODE, self.settings.vim_mode);
+            ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
+            ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
+            ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
             ck(IDM_FOLDER_PANE, self.pane_on());
             en(IDM_REVEAL_FILE, self.doc().path.is_some());
         }
@@ -4103,11 +4117,19 @@ impl App {
                         self.cancel_smooth_scroll();
                     }
                 }
-                IDM_VIM_MODE => {
-                    self.settings.vim_mode = !self.settings.vim_mode;
-                    if self.settings.vim_mode {
-                        self.vim.reset_to_normal();
-                    }
+                IDM_MODAL_OFF => {
+                    self.settings.modal_mode = settings::ModalMode::Off;
+                    self.vim.reset_to_normal();
+                    self.update_status();
+                }
+                IDM_MODAL_VIM => {
+                    self.settings.modal_mode = settings::ModalMode::Vim;
+                    self.vim.set_preset(vim::Preset::Vim);
+                    self.update_status();
+                }
+                IDM_MODAL_HELIX => {
+                    self.settings.modal_mode = settings::ModalMode::Helix;
+                    self.vim.set_preset(vim::Preset::Helix);
                     self.update_status();
                 }
                 IDM_IMPORT_PINS => {
@@ -5482,7 +5504,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             }
         }
         if hwnd == a.edit() && a.preview().is_null() {
-            if a.settings.vim_mode && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
+            if a.settings.modal_mode.is_enabled() && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {
                     WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
                         if a.handle_vim_key(vim::VimKey::Esc) {
