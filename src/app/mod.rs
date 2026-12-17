@@ -6284,6 +6284,9 @@ mod tests {
         // No stamp remembered: a chosen Save As path is never second-guessed.
         assert_eq!(save_guard(None, before), SaveGuard::Unchanged);
         assert_eq!(save_guard(None, None), SaveGuard::Unchanged);
+    }
+
+    #[test]
     fn failed_flush_keeps_dirty_state_and_successful_flush_commits_it() {
         // Exercises the real flush_session path against a hidden EDIT control.
         // A read-only session dir makes save_snapshot_to fail: the rev must not
