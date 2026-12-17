@@ -139,13 +139,41 @@ fn push_general_ref(out: &mut String, name: &str) {
     }
 }
 
+/// Maximum decompressed size of one DOCX XML entry. A small compressed DOCX
+/// can claim gigabytes here (zip bomb); reading it unbounded OOM-kills the UI
+/// thread, so every entry is rejected past this size.
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 fn read_zip_entry<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
-    let mut entry = archive.by_name(name).map_err(|e| format!("Missing {name}: {e}"))?;
-    let mut out = String::new();
+    read_zip_entry_capped(archive, name, MAX_ZIP_ENTRY_BYTES)
+}
+
+fn read_zip_entry_capped<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    cap: u64,
+) -> Result<String, String> {
+    let entry = archive.by_name(name).map_err(|e| format!("Missing {name}: {e}"))?;
+    if entry.size() > cap {
+        return Err(format!(
+            "Entry {name} is too large ({}) to open safely (limit {} bytes of XML).",
+            entry.size(),
+            cap
+        ));
+    }
+    // Read through take(cap + 1) so a ZIP header that lies about its size
+    // still cannot make us allocate or decompress past the cap.
+    let mut bytes = Vec::new();
     entry
-        .read_to_string(&mut out)
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read {name}: {e}"))?;
-    Ok(out)
+    if bytes.len() as u64 > cap {
+        return Err(format!(
+            "Entry {name} is too large to open safely (limit {cap} bytes of XML)."
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("Entry {name} is not valid UTF-8 XML: {e}"))
 }
 
 fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
@@ -961,5 +989,53 @@ mod tests {
         assert_eq!(doc.lists[0].number.as_deref(), Some("1"));
         assert_eq!(doc.tables.len(), 1);
         assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
+    }
+
+    #[test]
+    fn read_zip_entry_rejects_entry_over_cap() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(&vec![b'a'; 1024 * 1024]).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut archive = zip::ZipArchive::new(buf).unwrap();
+        let err = read_zip_entry_capped(&mut archive, "word/document.xml", 4096).unwrap_err();
+        assert!(err.contains("too large"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn read_zip_entry_accepts_entry_at_cap() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(b"<w:document/>").unwrap();
+            zw.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut archive = zip::ZipArchive::new(buf).unwrap();
+        let xml = read_zip_entry_capped(&mut archive, "word/document.xml", 4096).unwrap();
+        assert_eq!(xml, "<w:document/>");
+    }
+
+    #[test]
+    fn parse_docx_rejects_zip_bomb_document_xml() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(&vec![b'0'; (MAX_ZIP_ENTRY_BYTES + 1) as usize]).unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(buf.get_ref().len() < 1024 * 1024, "archive should stay small");
+        buf.set_position(0);
+        let err = parse_docx_reader(buf).unwrap_err();
+        assert!(err.contains("too large"), "unexpected error: {err}");
     }
 }

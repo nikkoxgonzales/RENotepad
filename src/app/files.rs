@@ -73,19 +73,35 @@ impl App {
             }
         };
         if forced.is_none() {
+            // Large native files gate like Image/Rtf: the viewer parses the
+            // whole file into memory up front, so an explicit "Open anyway"
+            // confirms that cost. Pdf (WinRT renders on demand / metadata
+            // only) and Zip (central-directory listing only, entries are
+            // never decompressed) stay ungated at any size below MAX_FILE.
+            let large = len >= gate::threshold();
             match route_doc_kind(path) {
-                DocKind::Image(kind) if len < gate::threshold() => return self.load_image(path, kind),
+                DocKind::Image(kind) if !large => return self.load_image(path, kind),
                 DocKind::Pdf => return self.load_pdf(path),
-                DocKind::Spreadsheet => return self.load_spreadsheet(path),
+                DocKind::Spreadsheet if !large => return self.load_spreadsheet(path),
                 DocKind::Zip => return self.load_zip(path),
-                DocKind::Docx => return self.load_docx(path),
-                DocKind::Csv => return self.load_csv(path),
-                DocKind::Rtf if len < gate::threshold() => return self.load_rtf(path),
+                DocKind::Docx if !large => return self.load_docx(path),
+                DocKind::Csv if !large => return self.load_csv(path),
+                DocKind::Rtf if !large => return self.load_rtf(path),
                 _ => {}
             }
         }
         let gate_kind = if forced.is_none() {
-            gate::classify(path, len)
+            // A native viewer file over the threshold gets the plain Large
+            // card ("Open file"), not the Binary card classify() would give
+            // its extension; "Open anyway" re-enters the viewer.
+            match route_doc_kind(path) {
+                DocKind::Spreadsheet | DocKind::Docx | DocKind::Csv | DocKind::Rtf
+                    if len >= gate::threshold() =>
+                {
+                    Some(gate::GateKind::Large)
+                }
+                _ => gate::classify(path, len),
+            }
         } else if len >= gate::threshold() {
             Some(gate::GateKind::Large)
         } else {
