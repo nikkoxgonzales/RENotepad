@@ -293,6 +293,7 @@ impl App {
         // The toggled `<details>` numbers belong to the text that this load replaced.
         d.details.clear();
         d.hist.reset();
+        d.bookmarks.clear();
         d.brackets = None;
         let log = text::is_log_file(&content);
         let end = content.len();

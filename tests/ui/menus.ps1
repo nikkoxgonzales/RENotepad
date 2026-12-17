@@ -12,7 +12,7 @@ $p = Start-Process $Exe -WindowStyle Hidden -PassThru
 $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
 Show-Ghost $main
 
-# Items in the open popup: File 18, Edit 21, View 14, settings 18.
+# Items in the open popup: File 18, Edit 22, View 14, settings 18.
 function OpenMenuItems {
   Start-Sleep -Milliseconds 400
   $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value)
@@ -23,7 +23,7 @@ function Key($vk) { [Q]::PostMessageW($main, 0x100, [IntPtr]$vk, [IntPtr]::Zero)
 
 [Q]::PostMessageW($main, 0x112, [IntPtr]0xF100, [IntPtr][int][char]'f') | Out-Null # SC_KEYMENU, Alt+F
 Check 'Alt+F opens File' (OpenMenuItems) 18
-Key 0x27; Check 'Right moves to Edit' (OpenMenuItems) 21
+Key 0x27; Check 'Right moves to Edit' (OpenMenuItems) 22
 Key 0x27; Check 'Right moves to View' (OpenMenuItems) 14
 Key 0x25; Key 0x25; Check 'Left twice is back on File' (OpenMenuItems) 18
 Key 0x25; Check 'Left from File wraps to the gear' (OpenMenuItems) 18
