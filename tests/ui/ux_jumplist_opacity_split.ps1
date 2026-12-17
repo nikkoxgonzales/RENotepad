@@ -37,6 +37,26 @@ public static int MeasureTextW(string face, int px, uint dpi, string text) {
     return r[2];
   } catch { return 0; }
 }
+[DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr hMenu, uint id, int[] rc);
+[DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, int[] pt);
+[DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h);
+[DllImport("user32.dll")] public static extern bool CloseClipboard();
+[DllImport("user32.dll")] public static extern bool EmptyClipboard();
+[DllImport("user32.dll")] public static extern IntPtr SetClipboardData(uint fmt, IntPtr hData);
+[DllImport("kernel32.dll")] public static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+[DllImport("kernel32.dll")] public static extern IntPtr GlobalLock(IntPtr h);
+[DllImport("kernel32.dll")] public static extern bool GlobalUnlock(IntPtr h);
+public static void SetClipText(string s) {
+  if (!OpenClipboard(IntPtr.Zero)) return;
+  EmptyClipboard();
+  var bytes = System.Text.Encoding.Unicode.GetBytes(s + "\0");
+  IntPtr h = GlobalAlloc(0x0002, (UIntPtr)bytes.Length);
+  IntPtr p = GlobalLock(h);
+  System.Runtime.InteropServices.Marshal.Copy(bytes, 0, p, bytes.Length);
+  GlobalUnlock(h);
+  SetClipboardData(13, h);
+  CloseClipboard();
+}
 delegate bool Cb(IntPtr h, IntPtr l);
 public static IntPtr[] VisibleByClass(IntPtr main, string cls) {
   var list = new System.Collections.Generic.List<IntPtr>();
@@ -231,6 +251,86 @@ try {
     Cmd $main2 12; Start-Sleep -Milliseconds 100
   }
   Check 'closing split pane preserves unsaved tab content' $foundUnsaved $true
+
+  # ------------------------------------------------------------------
+  # 4. Split pane context menu edits stay in sync with shadow/undo (#58/#63).
+  # Paste/Cut/Delete/Undo from a pane's context menu must go through App
+  # capture/undo, so the pane doc's shadow, undo history and modified flag
+  # move with the control text. A raw message to an inactive pane desyncs
+  # all three: the title stays clean and Undo has nothing to undo.
+  # Fresh process: a 2-tab Columns split, right pane = second tab.
+  # ------------------------------------------------------------------
+  $fa = Join-Path $dir 'ctx-a.txt'; $fb = Join-Path $dir 'ctx-b.txt'
+  [IO.File]::WriteAllText($fa, "ALPHA_BASE`r`n")
+  [IO.File]::WriteAllText($fb, "BRAVO_ORIGINAL`r`n")
+  $p3 = Track (Start-Process $Exe -ArgumentList "`"$fa`" `"$fb`"" -WindowStyle Hidden -PassThru)
+  $main3 = Wait-Top $p3.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 400
+  Show-Ghost $main3 1100 700
+  Cmd $main3 83; Start-Sleep -Milliseconds 300 # IDM_SPLIT_COLUMNS
+  function VisEdits($m) { [Z.UxHelp]::VisibleByClass($m, 'Edit') }
+  function ByX($m) { VisEdits $m | Sort-Object { $r = New-Object int[] 4; [Z.UxHelp]::GetWindowRect($_, $r) | Out-Null; $r[0] } }
+  function RightPane($m) { (ByX $m)[-1] }
+  function LeftPane($m) { (ByX $m)[0] }
+  # Invoke a context menu item by posting Up/Down + Enter to the popup: a
+  # SendMessage from this thread blocks against the modal menu loop.
+  function CtxCmd($proc, $target, $ups) {
+    [Q]::PostMessageW($target, 0x007B, $target, [IntPtr](-1)) | Out-Null
+    Start-Sleep -Milliseconds 350
+    $pop = [Q]::Top($proc.Id, '#32768', [NullString]::Value)
+    if ($pop -eq [IntPtr]::Zero) { return $false }
+    for ($i = 0; $i -lt $ups; $i++) { [Q]::PostMessageW($pop, 0x0100, [IntPtr]0x26, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 60 }
+    [Q]::PostMessageW($pop, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 400
+    return $true
+  }
+  # Menu order: Undo, -, Cut, Copy, Paste, Delete, -, Select all, -, Close this pane.
+  # Up-steps from no selection land on: 1=Close,2=Select all,3=Delete,4=Paste,5=Copy,6=Cut,7=Undo.
+  $rp = RightPane $main3
+  $beforeRp = Text $rp
+  Check 'ctx sync setup: right pane is not the active tab' ($beforeRp -notmatch 'BRAVO_ORIGINAL') $true
+  [Z.UxHelp]::SetClipText('CTX_PASTED_77')
+  $nR = [int][Q]::SendMessageW($rp, 0x0E, [IntPtr]::Zero, [IntPtr]::Zero)
+  [Q]::SendMessageW($rp, 0xB1, [IntPtr]$nR, [IntPtr]$nR) | Out-Null
+  CtxCmd $p3 $rp 4 | Out-Null # Paste
+  Check 'paste via secondary pane ctx menu lands in that pane' ((Text $rp) -match 'CTX_PASTED_77') $true
+  Check 'paste via ctx menu marks the pane tab modified' ((Title $main3).StartsWith('*')) $true
+  CtxCmd $p3 $rp 7 | Out-Null # Undo
+  Check 'undo via ctx menu removes the paste' ((Text $rp) -notmatch 'CTX_PASTED_77') $true
+  Check 'undo via ctx menu restores pre-paste text' ((Text $rp) -eq $beforeRp) $true
+  Check 'undo via ctx menu clears modified flag at save point' ((Title $main3).StartsWith('*')) $false
+  # Seed the pane, then exercise Delete/Cut from its context menu.
+  Type-Text $rp 'CTX_SEED_55'
+  [Q]::SendMessageW($rp, 0xB1, [IntPtr]0, [IntPtr]4) | Out-Null
+  CtxCmd $p3 $rp 3 | Out-Null # Delete
+  Check 'delete via ctx menu removes selection' ((Text $rp) -notmatch 'CTX_') $true
+  CtxCmd $p3 $rp 7 | Out-Null # Undo
+  Check 'undo restores deleted text' ((Text $rp) -match 'CTX_SEED_55') $true
+  [Q]::SendMessageW($rp, 0xB1, [IntPtr]0, [IntPtr](-1)) | Out-Null
+  CtxCmd $p3 $rp 6 | Out-Null # Cut
+  Check 'cut via ctx menu empties pane' ((Text $rp).Trim()) ''
+  CtxCmd $p3 $rp 7 | Out-Null # Undo
+  Check 'undo restores cut text' ((Text $rp) -match 'CTX_SEED_55') $true
+  Cmd $main3 82; Start-Sleep -Milliseconds 200 # IDM_SPLIT_OFF
+
+  # 4b. Same-document clone: paste/undo in the right viewport syncs the left.
+  $p4 = Track (Start-Process $Exe -ArgumentList "`"$fb`"" -WindowStyle Hidden -PassThru)
+  $main4 = Wait-Top $p4.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 400
+  Show-Ghost $main4 1100 700
+  Cmd $main4 81; Start-Sleep -Milliseconds 300 # IDM_SPLIT_TABS: 1 tab -> SameDoc clone
+  $lp = LeftPane $main4; $rp4 = RightPane $main4
+  Check 'same-doc clone: 2 visible edits' ((VisEdits $main4).Count) 2
+  Check 'same-doc clone: both viewports show the text' ((Text $lp) -match 'BRAVO_ORIGINAL' -and (Text $rp4) -match 'BRAVO_ORIGINAL') $true
+  [Z.UxHelp]::SetClipText('CLONE_SYNC_9')
+  $nC = [int][Q]::SendMessageW($rp4, 0x0E, [IntPtr]::Zero, [IntPtr]::Zero)
+  [Q]::SendMessageW($rp4, 0xB1, [IntPtr]$nC, [IntPtr]$nC) | Out-Null
+  CtxCmd $p4 $rp4 4 | Out-Null # Paste
+  Check 'clone paste appears in clone' ((Text $rp4) -match 'CLONE_SYNC_9') $true
+  Check 'clone paste syncs to left viewport' ((Text $lp) -match 'CLONE_SYNC_9') $true
+  Check 'clone paste marks doc modified' ((Title $main4).StartsWith('*')) $true
+  CtxCmd $p4 $rp4 7 | Out-Null # Undo
+  Check 'clone undo removes paste from clone' ((Text $rp4) -notmatch 'CLONE_SYNC_9') $true
+  Check 'clone undo removes paste from left viewport' ((Text $lp) -notmatch 'CLONE_SYNC_9') $true
+  Cmd $main4 82; Start-Sleep -Milliseconds 150 # IDM_SPLIT_OFF
 } finally {
   $env:RENOTEPAD_PINS_TO = $null
   foreach ($proc in $tracked) {

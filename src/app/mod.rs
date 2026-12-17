@@ -1607,6 +1607,27 @@ impl App {
         None
     }
 
+    /// Make the tab shown in split pane `pane` the active tab, as the
+    /// EN_SETFOCUS case in WM_COMMAND does, so capture()/undo() (which track
+    /// self.edit()) act on that pane's document. No-op for the same-document
+    /// clone and the Markdown-live preview: both already track the active tab.
+    fn activate_split_pane(&mut self, pane: usize) {
+        if self.view_split.is_same_doc() || self.view_split.is_markdown_live() {
+            return;
+        }
+        if let Some(&tab_idx) = self.view_split.panes().get(pane) {
+            if tab_idx < self.docs.len() {
+                self.cur = tab_idx;
+                self.view_split.set_active_pane(pane);
+                self.layout();
+                self.fit_scrollbars();
+                self.update_title();
+                self.invalidate_chrome();
+                self.update_status();
+            }
+        }
+    }
+
     /// Show the editor/preview context menu in split view with standard edit
     /// actions plus "Close this pane".
     unsafe fn show_split_pane_context_menu(&mut self, target: HWND, pane: usize, lparam: LPARAM) {
@@ -1626,7 +1647,16 @@ impl App {
         }
         let style = GetWindowLongW(target, GWL_STYLE) as u32;
         let readonly = (style & ES_READONLY as u32) != 0 || target == self.preview();
-        let can_undo = !readonly && SendMessageW(target, EM_CANUNDO, 0, 0) != 0;
+        // The control's own undo buffer is emptied at each capture, so ask the
+        // document history of the pane's tab, not EM_CANUNDO on the control.
+        let can_undo = !readonly
+            && if self.view_split.is_same_doc() {
+                self.doc().hist.can_undo()
+            } else if let Some(&tab_idx) = self.view_split.panes().get(pane) {
+                self.docs.get(tab_idx).is_some_and(|d| d.hist.can_undo())
+            } else {
+                SendMessageW(target, EM_CANUNDO, 0, 0) != 0
+            };
         let (mut sel_s, mut sel_e) = (0u32, 0u32);
         SendMessageW(target, EM_GETSEL, &mut sel_s as *mut u32 as usize, &mut sel_e as *mut u32 as isize);
         let has_sel = sel_e > sel_s;
@@ -1660,21 +1690,39 @@ impl App {
 
         let chosen = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, x, y, self.hwnd, std::ptr::null()) as u32;
         DestroyMenu(menu);
+        // Route edits through App: capture()/undo() track only self.edit(), so a
+        // raw message to a non-active pane's control would desync its shadow,
+        // history, bookmarks and modified state. Activate the pane's tab first
+        // (multi-pane), then let EN_CHANGE capture as usual. The same-document
+        // clone stays on its own control: its EN_CHANGE goes through
+        // sync_split_edit(true), which captures against the one document.
+        let clone_pane = self.view_split.is_same_doc() && pane == 1 && target == self.split_clone_edit;
         match chosen {
             CMD_UNDO => {
-                SendMessageW(target, EM_UNDO, 0, 0);
+                self.activate_split_pane(pane);
+                self.undo(false);
+                if self.view_split.is_same_doc() {
+                    self.sync_split_edit(false);
+                }
+                SetFocus(target);
             }
             CMD_CUT => {
-                SendMessageW(target, WM_CUT, 0, 0);
+                self.activate_split_pane(pane);
+                SendMessageW(if clone_pane { target } else { self.edit() }, WM_CUT, 0, 0);
+                SetFocus(target);
             }
             CMD_COPY => {
                 SendMessageW(target, WM_COPY, 0, 0);
             }
             CMD_PASTE => {
-                SendMessageW(target, WM_PASTE, 0, 0);
+                self.activate_split_pane(pane);
+                SendMessageW(if clone_pane { target } else { self.edit() }, WM_PASTE, 0, 0);
+                SetFocus(target);
             }
             CMD_DELETE => {
-                SendMessageW(target, WM_CLEAR, 0, 0);
+                self.activate_split_pane(pane);
+                SendMessageW(if clone_pane { target } else { self.edit() }, WM_CLEAR, 0, 0);
+                SetFocus(target);
             }
             CMD_SELECT_ALL => {
                 SendMessageW(target, EM_SETSEL, 0, -1);
