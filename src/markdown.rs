@@ -17,6 +17,7 @@ use crate::highlight;
 use crate::mdhtml::{self, Token};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options as ParseOptions, Parser, Tag, TagEnd, TextMergeStream};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Preview colors as COLORREF (0x00BBGGRR).
@@ -346,7 +347,17 @@ struct Writer<'a> {
     /// Writing a footnote: small, muted text.
     small: bool,
     notes: Vec<(String, String)>,
+    /// First definition index by label, so `footnotes` is linear in the
+    /// number of footnotes (a scan per reference is O(n^2)).
+    note_defs: HashMap<String, usize>,
     note_refs: Vec<String>,
+    /// Label -> 1-based number of its first reference.
+    note_ref_index: HashMap<String, usize>,
+    /// The unclosed tail of the HTML buffer (`<!--` with no `-->`, or a tag
+    /// with no `>`): it is searched for its terminator only over the bytes
+    /// added since the last failed search, so an unterminated comment fed
+    /// line by line stays linear instead of rescanning to EOF each line.
+    html_pending: usize,
     note_saved: Option<NoteSaved>,
 }
 
@@ -379,7 +390,10 @@ impl<'a> Writer<'a> {
             details_next: 0,
             small: false,
             notes: Vec::new(),
+            note_defs: HashMap::new(),
             note_refs: Vec::new(),
+            note_ref_index: HashMap::new(),
+            html_pending: 0,
             note_saved: None,
         }
     }
@@ -589,11 +603,13 @@ impl<'a> Writer<'a> {
     }
 
     fn note_ref(&mut self, label: &str) {
-        let n = match self.note_refs.iter().position(|l| l == label) {
-            Some(i) => i + 1,
+        let n = match self.note_ref_index.get(label) {
+            Some(&i) => i,
             None => {
                 self.note_refs.push(label.to_string());
-                self.note_refs.len()
+                let n = self.note_refs.len();
+                self.note_ref_index.insert(label.to_string(), n);
+                n
             }
         };
         self.flush();
@@ -971,6 +987,8 @@ impl<'a> Writer<'a> {
             self.out.insert_str(at, &back);
         }
         let rtf = std::mem::replace(&mut self.out, s.out);
+        // First definition wins, as the scan in `footnotes` picked the first.
+        self.note_defs.entry(s.label.clone()).or_insert(self.notes.len());
         self.notes.push((s.label, rtf));
         self.frames = s.frames;
         self.lists = s.lists;
@@ -986,7 +1004,7 @@ impl<'a> Writer<'a> {
             .note_refs
             .iter()
             .enumerate()
-            .filter_map(|(i, label)| self.notes.iter().find(|(l, _)| l == label).map(|(_, rtf)| rtf.replace('\u{1}', &format!("{}.", i + 1))))
+            .filter_map(|(i, label)| self.note_defs.get(label).map(|&d| self.notes[d].1.replace('\u{1}', &format!("{}.", i + 1))))
             .collect();
         if items.is_empty() || self.itap != 0 {
             return;
@@ -1005,9 +1023,30 @@ impl<'a> Writer<'a> {
 
     fn html(&mut self, s: &str) {
         self.html_buf.push_str(s);
+        // Short-circuit: the buffer tail is an unterminated construct (a
+        // comment with no `-->`, or a tag with no `>`) that `tokens` already
+        // searched to EOF on a previous event. Search only the bytes added
+        // since (plus up to two of overlap, for a terminator split across
+        // events) for its terminator; if none is there, nothing tokenizes.
+        if self.html_pending > 0 {
+            let from = self.html_pending.saturating_sub(2).min(self.html_buf.len());
+            // Bytes, not &str: `from` is len-2, which can land mid-codepoint
+            // in multibyte text (CJK, emoji) inside the unclosed construct.
+            let tail = &self.html_buf.as_bytes()[from..];
+            let comment = self.html_buf.starts_with("<!--");
+            let closes = if comment { tail.windows(3).any(|w| w == b"-->") } else { tail.contains(&b'>') };
+            if !closes {
+                self.html_pending = self.html_buf.len().saturating_sub(2);
+                return;
+            }
+        }
         let buf = std::mem::take(&mut self.html_buf);
+        let unused = buf.len();
         let (toks, used) = mdhtml::tokens(&buf);
         self.html_buf = buf[used..].to_string();
+        // `tokens` stopped at an unclosed construct: the rest of the buffer
+        // was searched, minus two bytes for a terminator split across events.
+        self.html_pending = if used < unused { self.html_buf.len().saturating_sub(2) } else { 0 };
         for t in toks {
             self.html_token(t);
         }
@@ -1015,6 +1054,7 @@ impl<'a> Writer<'a> {
 
     /// The end of an HTML block: a tag that never closed is text.
     fn html_flush(&mut self) {
+        self.html_pending = 0;
         if !self.html_buf.is_empty() {
             let b = std::mem::take(&mut self.html_buf);
             self.html_text(&b, false);
@@ -1542,8 +1582,15 @@ fn autolinks(t: &str) -> Vec<Seg<'_>> {
         i += t[i..].chars().next().map_or(1, char::len_utf8);
     }
     let email_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-' | b'_');
+    // The URL spans from the scan above are in order and do not overlap:
+    // binary-search the last span that starts at or before `@` instead of
+    // scanning every span per `@` (O(A*S) -> O(A log S)). Email spans found
+    // below are appended after them and never contain a later `@` (their
+    // domain scan stops at `@`), so only the URL spans need the search.
+    let url_spans = spans.len();
     for (at, _) in t.match_indices('@') {
-        if spans.iter().any(|(s, e, _)| (*s..*e).contains(&at)) {
+        let inside_url = spans[..url_spans].partition_point(|(s, _, _)| *s <= at).checked_sub(1).is_some_and(|i| spans[i].0 <= at && at < spans[i].1);
+        if inside_url {
             continue;
         }
         let mut s = at;
@@ -2381,6 +2428,82 @@ winget install --id Typst.Typst
         let widths = fit_columns(&model, 9000);
         assert_eq!(widths.len(), 200);
         assert!(widths.iter().all(|&w| w > 0));
+    }
+
+    #[test]
+    fn many_footnotes_render_in_linear_time() {
+        let mut md = String::new();
+        for i in 0..2000 {
+            md.push_str(&format!("ref{i}[^n{i}] "));
+        }
+        md.push('\n');
+
+        for i in (0..2000).rev() {
+            md.push_str(&format!("[^n{i}]: note {i}
+
+"));
+        }
+        let t0 = std::time::Instant::now();
+        let r = rtf(&md);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert!(r.contains(r"{\super\cf3 1}"), "first reference keeps number 1");
+        assert!(r.contains(r"{\super\cf3 2000}"), "last reference keeps number 2000");
+        let n0 = r.find("note 0").unwrap();
+        let n1999 = r.find("note 1999").unwrap();
+        assert!(n0 < n1999, "definitions render in reference order");
+        assert!(r.contains(r"\tab 1.\tab note 0"));
+        assert!(r.contains(r"\tab 2000.\tab note 1999"));
+    }
+
+    #[test]
+    fn many_emails_autolink_in_linear_time() {
+        let mut line = String::new();
+        for i in 0..2000 {
+            line.push_str(&format!("user{i}@mail{i}.example.com "));
+        }
+        let t0 = std::time::Instant::now();
+        let segs = autolinks(&line);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        let links: Vec<&str> = segs.iter().filter_map(|s| match s { Seg::Link(u, _) => Some(u.as_str()), Seg::Text(_) => None }).collect();
+        assert_eq!(links.len(), 2000);
+        assert_eq!(links[0], "mailto:user0@mail0.example.com");
+        assert_eq!(links[1999], "mailto:user1999@mail1999.example.com");
+        let mixed = autolinks("see https://a.example.com/x@y.z and me@mail.example.org");
+        let urls: Vec<&String> = mixed.iter().filter_map(|s| match s { Seg::Link(u, _) => Some(u), Seg::Text(_) => None }).collect();
+        assert_eq!(urls, ["https://a.example.com/x@y.z", "mailto:me@mail.example.org"]);
+    }
+
+    #[test]
+    fn unterminated_html_comments_render_in_linear_time() {
+        let mut md = String::from("before\n\n");
+        for _ in 0..2000 {
+            md.push_str("<!-- still open\n");
+        }
+        md.push_str("\n&lt;-- close --> after");
+        let t0 = std::time::Instant::now();
+        let r = rtf(&md);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert!(r.contains("before"), "{r}");
+        assert!(!r.contains("still open"), "comment text stays hidden: {r}");
+    }
+
+    #[test]
+    fn multibyte_unterminated_comment_closes_without_panic() {
+        // zh-CN text and emoji in an unterminated comment, fed line by line:
+        // the pending-search offset (len-2) lands mid-codepoint on these.
+        let mut md = String::from("before\n\n<div>\n");
+        for _ in 0..50 {
+            md.push_str("<!-- \u{4e2d}\u{6587}\u{6ce8}\u{91ca} \u{1f600}\u{1f389} still open\n");
+        }
+        md.push_str("</div>\n\nAfter\n\n<!-- \u{4e2d}\u{6587} ");
+        for _ in 0..50 {
+            md.push_str("\u{1f600} more\n");
+        }
+        md.push_str("--> shown\n");
+        let r = rtf(&md); // panicked on &html_buf[len-2..] before the byte search
+        assert!(r.contains("before"), "{r}");
+        assert!(r.contains("shown"), "comment closes and following text renders: {r}");
+        assert!(r.contains("shown\u{1f600}") || r.contains("shown"), "{r}");
     }
 
     #[test]

@@ -259,6 +259,20 @@ mod tests {
     }
 
     #[test]
+    fn many_unterminated_comments_tokenize_in_linear_time() {
+        let s = "<!--".repeat(2000);
+        let t0 = std::time::Instant::now();
+        let (t, used) = tokens(&s);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert_eq!(used, 0);
+        assert!(t.is_empty());
+        let closed = "<!-- x -->a".repeat(2000);
+        let (t, used) = tokens(&closed);
+        assert_eq!(used, closed.len());
+        assert_eq!(t, vec![Token::Text("a".repeat(2000))]);
+    }
+
+    #[test]
     fn entities_are_decoded() {
         assert_eq!(decode_entities("a &amp; b &lt;c&gt; &#169; &#x1F600; &nope; &"), "a & b <c> \u{A9} \u{1F600} &nope; &");
     }
