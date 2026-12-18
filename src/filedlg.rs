@@ -105,6 +105,52 @@ pub fn save_pdf_as(owner: *mut core::ffi::c_void, current: Option<&str>) -> Opti
     }
 }
 
+/// Save As for an edited image: PNG, JPEG or BMP. A file in another format
+/// (SVG, GIF, WebP...) is offered as a PNG next to it, so its source stays.
+pub fn save_image_as(owner: *mut core::ffi::c_void, current: Option<&str>) -> Option<String> {
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+        let base: IFileDialog = dlg.cast().ok()?;
+        let names = [
+            (HSTRING::from("PNG (*.png)"), HSTRING::from("*.png"), "png"),
+            (HSTRING::from("JPEG (*.jpg;*.jpeg)"), HSTRING::from("*.jpg;*.jpeg;*.jfif"), "jpg"),
+            (HSTRING::from("Bitmap (*.bmp)"), HSTRING::from("*.bmp;*.dib"), "bmp"),
+        ];
+        let specs: Vec<COMDLG_FILTERSPEC> = names.iter().map(|(n, s, _)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) }).collect();
+        base.SetFileTypes(&specs).ok()?;
+        let fmt = current.and_then(crate::image_edit::format_for_path);
+        let idx = match fmt {
+            Some(crate::image_edit::SaveFormat::Jpeg) => 2,
+            Some(crate::image_edit::SaveFormat::Bmp) => 3,
+            _ => 1,
+        };
+        base.SetFileTypeIndex(idx).ok()?;
+        base.SetDefaultExtension(&HSTRING::from(names[idx as usize - 1].2)).ok()?;
+        if let Some(path) = current {
+            let p = std::path::Path::new(path);
+            if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None) {
+                    let _ = base.SetFolder(&item);
+                }
+            }
+            let name = if fmt.is_some() { p.file_name().map(|n| n.to_os_string()) } else { p.file_stem().map(|s| { let mut s = s.to_os_string(); s.push(".png"); s }) };
+            if let Some(name) = name {
+                let _ = base.SetFileName(&HSTRING::from(name));
+            }
+        }
+        dlg.Show(Some(HWND(owner))).ok()?;
+        let mut path = result_path(&dlg.GetResult().ok()?)?;
+        if crate::image_edit::format_for_path(&path).is_none() {
+            let ext = names[(base.GetFileTypeIndex().unwrap_or(1).clamp(1, 3) - 1) as usize].2;
+            path.push('.');
+            path.push_str(ext);
+        }
+        Some(path)
+    }
+}
+
 pub fn pick_folder(owner: *mut core::ffi::c_void, start: Option<&std::path::Path>) -> Option<String> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;

@@ -2347,6 +2347,9 @@ impl App {
         if !self.docs[i].pdf_view.is_null() {
             return pdf_view::is_modified(self.docs[i].pdf_view);
         }
+        if !self.docs[i].image_view.is_null() {
+            return image_view::is_modified(self.docs[i].image_view);
+        }
         unsafe { SendMessageW(self.docs[i].edit, EM_GETMODIFY, 0, 0) != 0 }
     }
 
@@ -3477,6 +3480,19 @@ impl App {
         ok
     }
 
+    /// Ask about every image tab with unsaved edits; false = cancelled.
+    fn confirm_close_images(&mut self) -> bool {
+        for i in 0..self.docs.len() {
+            if !self.docs[i].image_view.is_null() && self.doc_modified(i) {
+                self.switch_to(i);
+                if !self.check_save() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn quit(&mut self) {
         self.flush_pending_shell_recent();
         self.save_placement();
@@ -3781,6 +3797,10 @@ impl App {
         let Some(kind) = self.doc().image_kind else { return };
         let Some(path) = self.doc().path.clone() else { return };
         if !self.image_view().is_null() {
+            // The hex or code view reads the file: unsaved edits would be lost.
+            if self.modified() && !self.check_save() {
+                return;
+            }
             let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
             unsafe { DestroyWindow(iv) };
             let bytes = match std::fs::read(&path) {
@@ -3832,7 +3852,7 @@ impl App {
             };
             unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
             self.doc_mut().image_hex_readonly = false;
-            self.doc_mut().image_view = image_view::create(self.hwnd, kind, &bytes);
+            self.doc_mut().image_view = image_view::create(self.hwnd, kind, &bytes, &path);
             self.switch_to(self.cur);
         }
     }
@@ -4202,6 +4222,13 @@ impl App {
             en(IDM_COPY, has_sel);
             en(IDM_DELETE, editing && has_sel);
             en(IDM_PASTE, editing && IsClipboardFormatAvailable(13 /* CF_UNICODETEXT */) != 0);
+            let iv = self.image_view();
+            if image_view::is_editable(iv) {
+                use image_view::EditCmd;
+                for (id, cmd) in [(IDM_UNDO, EditCmd::Undo), (IDM_REDO, EditCmd::Redo), (IDM_CUT, EditCmd::Cut), (IDM_COPY, EditCmd::Copy), (IDM_PASTE, EditCmd::Paste), (IDM_DELETE, EditCmd::Delete), (IDM_SELECT_ALL, EditCmd::SelectAll)] {
+                    en(id, image_view::can(iv, cmd));
+                }
+            }
             en(IDM_GOTO, editing);
             en(IDM_TIME_DATE, editing);
             ck(IDM_PREVIEW, !editing && !self.view_split.is_markdown_live());
@@ -4282,6 +4309,26 @@ impl App {
         }
         if (explorer::CMD_FIRST..=explorer::CMD_LAST).contains(&id) {
             return self.tree_command(id);
+        }
+        if image_view::is_editable(self.image_view()) {
+            use image_view::EditCmd;
+            let cmd = match id {
+                IDM_UNDO => Some(EditCmd::Undo),
+                IDM_REDO => Some(EditCmd::Redo),
+                IDM_SELECT_ALL => Some(EditCmd::SelectAll),
+                IDM_CUT => Some(EditCmd::Cut),
+                IDM_COPY => Some(EditCmd::Copy),
+                IDM_PASTE => Some(EditCmd::Paste),
+                IDM_DELETE => Some(EditCmd::Delete),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                image_view::command(self.image_view(), cmd);
+                self.update_title();
+                self.invalidate_chrome();
+                self.update_status();
+                return;
+            }
         }
         const EDITING_ONLY: [u16; 26] = [
             IDM_UNDO, IDM_REDO, IDM_DUPLICATE, IDM_FORMAT_JSON,
@@ -5635,7 +5682,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.open_gated_hex(wparam as HWND);
             0
         }
-        image_view::WM_IMAGE_STATUS | table_view::WM_TABLE_STATUS | pdf_view::WM_PDF_STATUS => {
+        image_view::WM_IMAGE_STATUS => {
+            a.update_status();
+            a.update_title();
+            a.invalidate_chrome();
+            0
+        }
+        table_view::WM_TABLE_STATUS | pdf_view::WM_PDF_STATUS => {
             a.update_status();
             a.invalidate_chrome();
             0
@@ -5735,6 +5788,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_CLOSE => {
             if a.settings.autosave {
+                // The session keeps text, not pixels: unsaved image edits still ask.
+                if !a.confirm_close_images() {
+                    return 0;
+                }
                 KillTimer(hwnd, AUTOSAVE_TIMER);
                 a.flush_session();
                 a.quit();
