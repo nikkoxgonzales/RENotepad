@@ -40,6 +40,7 @@ mod print;
 mod quick_open;
 mod session;
 mod settings;
+mod setup;
 mod smooth_scroll;
 mod split;
 mod status;
@@ -77,6 +78,11 @@ pub fn muldiv(a: i32, b: i32, c: i32) -> i32 {
 fn main() {
     unsafe {
         CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        // RENotepad-<version>-setup.exe is this exe: it installs or uninstalls itself.
+        if let Some(code) = setup::dispatch() {
+            CoUninitialize();
+            std::process::exit(code);
+        }
         let cmdline = {
             let p = GetCommandLineW();
             let mut n = 0;

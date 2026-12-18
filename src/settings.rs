@@ -92,7 +92,7 @@ fn root_kind(chosen: Option<i32>) -> RootKind {
 
 /// Test hook: RENOTEPAD_KEY replaces the key, so the UI tests never touch the
 /// real settings or recent files.
-fn key_path() -> String {
+pub(crate) fn key_path() -> String {
     std::env::var("RENOTEPAD_KEY").unwrap_or_else(|_| KEY.to_string())
 }
 

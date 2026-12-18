@@ -409,6 +409,29 @@ pub struct Strings {
     pub file_too_large_prefix: &'static str,
     pub file_too_large_mid: &'static str,
     pub file_too_large_suffix: &'static str,
+    pub setup_window_title: &'static str,
+    pub setup_heading: &'static str,
+    pub setup_subtitle: &'static str,
+    pub setup_scope: &'static str,
+    pub setup_scope_me: &'static str,
+    pub setup_scope_all: &'static str,
+    pub setup_dir: &'static str,
+    pub setup_browse: &'static str,
+    pub setup_desktop: &'static str,
+    pub setup_edit_with: &'static str,
+    pub setup_pins: &'static str,
+    pub setup_default_apps: &'static str,
+    pub setup_launch: &'static str,
+    pub setup_install: &'static str,
+    pub setup_failed: &'static str,
+    pub setup_needs_admin: &'static str,
+    pub setup_bad_dir: &'static str,
+    pub setup_done: &'static str,
+    pub uninstall_title: &'static str,
+    pub uninstall_confirm: &'static str,
+    pub uninstall_button: &'static str,
+    pub uninstall_done: &'static str,
+    pub uninstall_not_installed: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -714,6 +737,29 @@ pub const EN: Strings = Strings {
     file_too_large_prefix: "The file ",
     file_too_large_mid: " is too large for ",
     file_too_large_suffix: ".",
+    setup_window_title: "RE:Notepad Setup",
+    setup_heading: "Install RE:Notepad {version}",
+    setup_subtitle: "Windows 10's Notepad, rebuilt in Rust, with the Windows 11 look.",
+    setup_scope: "Install for:",
+    setup_scope_me: "&Just for me (no admin needed)",
+    setup_scope_all: "&All users (needs admin)",
+    setup_dir: "Destination folder:",
+    setup_browse: "&Browse...",
+    setup_desktop: "Create a &desktop shortcut",
+    setup_edit_with: "Add \"&Edit with RENotepad\" to the file context menu",
+    setup_pins: "Bring over Notepad's &pinned files",
+    setup_default_apps: "Open &Windows Default apps settings after install",
+    setup_launch: "&Launch RE:Notepad after install",
+    setup_install: "&Install",
+    setup_failed: "Setup could not finish: ",
+    setup_needs_admin: "Installing for all users needs administrator permission. Choose \"Just for me\" to install without it.",
+    setup_bad_dir: "Enter a full folder path, for example C:\\Apps\\RENotepad.",
+    setup_done: "RE:Notepad {version} is installed.",
+    uninstall_title: "Uninstall RE:Notepad",
+    uninstall_confirm: "Remove RE:Notepad, its shortcuts and its file type entries from this PC? Your settings and your documents stay.",
+    uninstall_button: "Uninstall",
+    uninstall_done: "RE:Notepad was removed from this PC.",
+    uninstall_not_installed: "RE:Notepad is not installed for this user or for all users.",
 };
 
 pub const ZH_CN: Strings = Strings {
@@ -1021,6 +1067,29 @@ pub const ZH_CN: Strings = Strings {
     file_too_large_prefix: "文件 ",
     file_too_large_mid: " 对 ",
     file_too_large_suffix: " 过大，无法打开。",
+    setup_window_title: "RE:Notepad 安装程序",
+    setup_heading: "安装 RE:Notepad {version}",
+    setup_subtitle: "用 Rust 重建的 Windows 10 记事本，采用 Windows 11 外观。",
+    setup_scope: "安装对象：",
+    setup_scope_me: "仅为我安装（无需管理员权限）(&J)",
+    setup_scope_all: "所有用户（需要管理员权限）(&A)",
+    setup_dir: "安装位置：",
+    setup_browse: "浏览(&B)...",
+    setup_desktop: "创建桌面快捷方式(&D)",
+    setup_edit_with: "在文件右键菜单中添加“使用 RENotepad 编辑”(&E)",
+    setup_pins: "导入记事本中已固定的文件(&P)",
+    setup_default_apps: "安装后打开 Windows 默认应用设置(&W)",
+    setup_launch: "安装后启动 RE:Notepad(&L)",
+    setup_install: "安装(&I)",
+    setup_failed: "安装未能完成：",
+    setup_needs_admin: "为所有用户安装需要管理员权限。选择“仅为我安装”即可无需管理员权限安装。",
+    setup_bad_dir: "请输入完整的文件夹路径，例如 C:\\Apps\\RENotepad。",
+    setup_done: "RE:Notepad {version} 已安装。",
+    uninstall_title: "卸载 RE:Notepad",
+    uninstall_confirm: "要从此电脑中移除 RE:Notepad 及其快捷方式和文件类型关联吗？你的设置和文档会保留。",
+    uninstall_button: "卸载",
+    uninstall_done: "已从此电脑中移除 RE:Notepad。",
+    uninstall_not_installed: "RE:Notepad 未为当前用户或所有用户安装。",
 };
 
 #[cfg(test)]
@@ -1318,6 +1387,29 @@ mod tests {
             ("file_too_large_prefix", s.file_too_large_prefix),
             ("file_too_large_mid", s.file_too_large_mid),
             ("file_too_large_suffix", s.file_too_large_suffix),
+            ("setup_window_title", s.setup_window_title),
+            ("setup_heading", s.setup_heading),
+            ("setup_subtitle", s.setup_subtitle),
+            ("setup_scope", s.setup_scope),
+            ("setup_scope_me", s.setup_scope_me),
+            ("setup_scope_all", s.setup_scope_all),
+            ("setup_dir", s.setup_dir),
+            ("setup_browse", s.setup_browse),
+            ("setup_desktop", s.setup_desktop),
+            ("setup_edit_with", s.setup_edit_with),
+            ("setup_pins", s.setup_pins),
+            ("setup_default_apps", s.setup_default_apps),
+            ("setup_launch", s.setup_launch),
+            ("setup_install", s.setup_install),
+            ("setup_failed", s.setup_failed),
+            ("setup_needs_admin", s.setup_needs_admin),
+            ("setup_bad_dir", s.setup_bad_dir),
+            ("setup_done", s.setup_done),
+            ("uninstall_title", s.uninstall_title),
+            ("uninstall_confirm", s.uninstall_confirm),
+            ("uninstall_button", s.uninstall_button),
+            ("uninstall_done", s.uninstall_done),
+            ("uninstall_not_installed", s.uninstall_not_installed),
         ]
     }
 
@@ -1412,6 +1504,15 @@ mod tests {
             ("tree_display_in_split", ZH_CN.tree_display_in_split),
             ("tree_split_pane", ZH_CN.tree_split_pane),
             ("tree_split_new_pane", ZH_CN.tree_split_new_pane),
+            ("setup_scope_me", ZH_CN.setup_scope_me),
+            ("setup_scope_all", ZH_CN.setup_scope_all),
+            ("setup_desktop", ZH_CN.setup_desktop),
+            ("setup_edit_with", ZH_CN.setup_edit_with),
+            ("setup_pins", ZH_CN.setup_pins),
+            ("setup_launch", ZH_CN.setup_launch),
+            ("setup_install", ZH_CN.setup_install),
+            ("uninstall_confirm", ZH_CN.uninstall_confirm),
+            ("uninstall_button", ZH_CN.uninstall_button),
         ] {
             assert!(has_cjk(val), "ZH_CN.{name} must contain localized Chinese text, got: {val}");
         }
@@ -1459,6 +1560,7 @@ mod tests {
             check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
             check(lang, "tree-root", &[("tree_open_folder", s.tree_open_folder), ("tree_refresh", s.tree_refresh), ("tree_collapse_all", s.tree_collapse_all), ("tree_show_hidden", s.tree_show_hidden), ("tree_close_folder", s.tree_close_folder), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder)]);
             check(lang, "split", &[("split_single", s.split_single), ("split_columns", s.split_columns), ("split_rows", s.split_rows), ("split_grid", s.split_grid), ("split_bsp", s.split_bsp), ("split_main_stack", s.split_main_stack), ("view_split_markdown", s.view_split_markdown), ("split_add_pane", s.split_add_pane), ("split_close_pane", s.split_close_pane)]);
+            check(lang, "setup", &[("setup_scope_me", s.setup_scope_me), ("setup_scope_all", s.setup_scope_all), ("setup_browse", s.setup_browse), ("setup_desktop", s.setup_desktop), ("setup_edit_with", s.setup_edit_with), ("setup_pins", s.setup_pins), ("setup_default_apps", s.setup_default_apps), ("setup_launch", s.setup_launch), ("setup_install", s.setup_install)]);
             // Find and Replace are separate templates (find_template in app/find.rs), so check each dialog on its own.
             // Find dialog: 100% collision-free; EN keeps classic Notepad's W&rap around (Alt+R).
             check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_wrap_around", s.find_wrap_around), ("find_in_selection", s.find_in_selection), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
