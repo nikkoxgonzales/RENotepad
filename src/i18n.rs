@@ -378,6 +378,11 @@ pub struct Strings {
     pub explorer_cant_open_prefix: &'static str,
     pub explorer_items_shown: &'static str,
     pub explorer_link_suffix: &'static str,
+    pub explorer_filter_placeholder: &'static str,
+    pub explorer_filter_tip: &'static str,
+    pub explorer_filter_showing: &'static str,
+    pub explorer_filter_none: &'static str,
+    pub explorer_filter_searching: &'static str,
     pub image_render_failed_prefix: &'static str,
     pub image_render_failed_suffix: &'static str,
     pub docx_open_failed_prefix: &'static str,
@@ -706,6 +711,11 @@ pub const EN: Strings = Strings {
     explorer_cant_open_prefix: "Can't open this folder: ",
     explorer_items_shown: "{shown} of {total} items shown",
     explorer_link_suffix: " (link)",
+    explorer_filter_placeholder: "Filter files...",
+    explorer_filter_tip: "Filter files by name or path (Esc clears, Down moves to the results)",
+    explorer_filter_showing: "Showing {shown} of {total} matches",
+    explorer_filter_none: "No matching files",
+    explorer_filter_searching: "Searching...",
     image_render_failed_prefix: "Could not render image: ",
     image_render_failed_suffix: "\nUse the menu bar button to view raw code or hex.",
     docx_open_failed_prefix: "Failed to open DOCX: ",
@@ -1036,6 +1046,11 @@ pub const ZH_CN: Strings = Strings {
     explorer_cant_open_prefix: "无法打开此文件夹：",
     explorer_items_shown: "共 {total} 项，已显示 {shown} 项",
     explorer_link_suffix: "（链接）",
+    explorer_filter_placeholder: "筛选文件...",
+    explorer_filter_tip: "按名称或路径筛选文件（Esc 清除，向下键进入结果）",
+    explorer_filter_showing: "共 {total} 个匹配项，已显示 {shown} 个",
+    explorer_filter_none: "没有匹配的文件",
+    explorer_filter_searching: "正在搜索...",
     image_render_failed_prefix: "无法渲染图片：",
     image_render_failed_suffix: "\n请使用菜单栏按钮查看原始代码或十六进制。",
     docx_open_failed_prefix: "打开 DOCX 失败：",
@@ -1356,6 +1371,11 @@ mod tests {
             ("explorer_cant_open_prefix", s.explorer_cant_open_prefix),
             ("explorer_items_shown", s.explorer_items_shown),
             ("explorer_link_suffix", s.explorer_link_suffix),
+            ("explorer_filter_placeholder", s.explorer_filter_placeholder),
+            ("explorer_filter_tip", s.explorer_filter_tip),
+            ("explorer_filter_showing", s.explorer_filter_showing),
+            ("explorer_filter_none", s.explorer_filter_none),
+            ("explorer_filter_searching", s.explorer_filter_searching),
             ("image_render_failed_prefix", s.image_render_failed_prefix),
             ("image_render_failed_suffix", s.image_render_failed_suffix),
             ("docx_open_failed_prefix", s.docx_open_failed_prefix),
@@ -1504,6 +1524,11 @@ mod tests {
             ("tree_display_in_split", ZH_CN.tree_display_in_split),
             ("tree_split_pane", ZH_CN.tree_split_pane),
             ("tree_split_new_pane", ZH_CN.tree_split_new_pane),
+            ("explorer_filter_placeholder", ZH_CN.explorer_filter_placeholder),
+            ("explorer_filter_tip", ZH_CN.explorer_filter_tip),
+            ("explorer_filter_showing", ZH_CN.explorer_filter_showing),
+            ("explorer_filter_none", ZH_CN.explorer_filter_none),
+            ("explorer_filter_searching", ZH_CN.explorer_filter_searching),
             ("setup_scope_me", ZH_CN.setup_scope_me),
             ("setup_scope_all", ZH_CN.setup_scope_all),
             ("setup_desktop", ZH_CN.setup_desktop),
@@ -1605,6 +1630,12 @@ mod tests {
         assert_eq!(ZH_CN.explorer_items_shown, "共 {total} 项，已显示 {shown} 项");
         assert_eq!(EN.explorer_link_suffix, " (link)");
         assert_eq!(ZH_CN.explorer_link_suffix, "（链接）");
+        assert_eq!(EN.explorer_filter_placeholder, "Filter files...");
+        assert_eq!(ZH_CN.explorer_filter_placeholder, "筛选文件...");
+        for s in [EN.explorer_filter_showing, ZH_CN.explorer_filter_showing] {
+            assert!(s.contains("{shown}") && s.contains("{total}"), "{s}");
+        }
+        assert!(!EN.explorer_filter_tip.contains('&') && !ZH_CN.explorer_filter_tip.contains('&'));
         assert_eq!(EN.image_render_failed_prefix, "Could not render image: ");
         assert_eq!(ZH_CN.image_render_failed_prefix, "无法渲染图片：");
         assert_eq!(ZH_CN.image_render_failed_suffix, "\n请使用菜单栏按钮查看原始代码或十六进制。");

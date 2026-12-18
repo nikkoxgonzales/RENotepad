@@ -128,6 +128,11 @@ pub fn palette() -> &'static Palette {
     }
 }
 
+/// The fill of a text box drawn on the pane surface (the folder pane's filter box).
+pub fn field_color() -> COLORREF {
+    if is_dark() { CONTROL_BG } else { rgb(255, 255, 255) }
+}
+
 /// The editor's syntax colors, indexed by the roles of syntax.rs (0 is the
 /// plain text), and the editor background. The values are the GitHub roles that
 /// the Markdown preview uses for code (preview.rs), so a .json tab and a json

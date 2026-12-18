@@ -27,6 +27,7 @@ every monitor doesn't work: DWM skips it and the capture comes out blank.
 | `scrollbars.ps1` | Word wrap and a 1 px height sweep while typing: the app survives and the vertical bar shows exactly when needed. |
 | `jumplist.ps1` | Jump list helper for `pins.ps1` and `installer.ps1`: pin, read, clear, and the list file name. |
 | `lib.ps1` | Shared helpers: window lookup, message helpers, `Show-Ghost`, `Snap`. It also points the app at the test key `HKCU\Software\RENotepad.Test` (`RENOTEPAD_KEY`) and at a jump list that does not exist for the recent-files import (`RENOTEPAD_PINS_FROM`). |
+| `folder_filter.ps1` | Folder pane filter: the box shows with the pane and an empty box makes no filter view; typing narrows to matching files of all subfolders (names first, case-insensitive, path matches, no `.git` or `node_modules`); no match and the 200-row cap show their note; Down, Enter and *Open* act on the results; Esc clears and the tree comes back with its expanded folders. Exits 1 on any FAIL. |
 | `v18_features.ps1` | v0.18/v0.19 regression suite (hidden/ghost only): tab list dropdown menu, single-instance `WM_COPYDATA` tab forwarding, autosave/session restore round-trip, `zh-CN` language switch, Markdown live split and side-by-side tab split toggles, and Windows 11 Mica/Acrylic backdrop + window opacity toggles. |
 
 ```sh

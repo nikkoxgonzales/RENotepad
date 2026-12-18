@@ -17,7 +17,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const MAX_FILES: usize = 4000;
+/// The walk stops after this many files (also the folder pane filter's cap).
+pub const MAX_FILES: usize = 4000;
 const MAX_DEPTH: usize = 8;
 const MAX_SHOWN: usize = 60;
 
@@ -87,8 +88,10 @@ fn find_icase(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     None
 }
 
-/// Zero-allocation scorer given a pre-lowercased query byte slice.
-pub fn fuzzy_score_lower(q: &[u8], candidate: &str) -> Option<i32> {
+/// Substring tiers only, given a pre-lowercased query: the whole file name,
+/// a name prefix, a name substring, then a substring of the relative path.
+/// A file name match always ranks above a path-only match.
+pub fn substring_score_lower(q: &[u8], candidate: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
@@ -108,6 +111,19 @@ pub fn fuzzy_score_lower(q: &[u8], candidate: &str) -> Option<i32> {
     if let Some(pos) = find_icase(c, q) {
         return Some(4_000 - (pos as i32 * 2) - (c.len() as i32));
     }
+    None
+}
+
+/// Zero-allocation scorer given a pre-lowercased query byte slice.
+pub fn fuzzy_score_lower(q: &[u8], candidate: &str) -> Option<i32> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    if let Some(s) = substring_score_lower(q, candidate) {
+        return Some(s);
+    }
+    let c = candidate.as_bytes();
+    let base_start = c.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
 
     let mut score: i32 = 1_000;
     let mut qi = 0usize;
