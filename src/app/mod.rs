@@ -4201,8 +4201,10 @@ impl App {
                 CheckMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
             };
             let pdf_modified = !self.pdf_view().is_null() && pdf_view::is_modified(self.pdf_view());
-            en(IDM_UNDO, (editing && self.doc().hist.can_undo()) || pdf_modified);
-            en(IDM_REDO, editing && self.doc().hist.can_redo());
+            let pdf = self.pdf_view();
+            let pdf_undo = !pdf.is_null() && (pdf_modified || pdf_view::can_undo(pdf));
+            en(IDM_UNDO, (editing && self.doc().hist.can_undo()) || pdf_undo);
+            en(IDM_REDO, (editing && self.doc().hist.can_redo()) || (!pdf.is_null() && pdf_view::can_redo(pdf)));
             en(IDM_DUPLICATE, editing);
             en(IDM_FORMAT_JSON, has_text);
             en(IDM_BOOKMARK_TOGGLE, editing);
@@ -4382,7 +4384,15 @@ impl App {
                         self.undo(false);
                     }
                 }
-                IDM_REDO => self.undo(true),
+                IDM_REDO => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::redo(self.pdf_view());
+                        self.invalidate_chrome();
+                        self.update_status();
+                    } else {
+                        self.undo(true);
+                    }
+                }
                 IDM_DUPLICATE => {
                     let (s, end) = self.sel();
                     let t = &self.doc().shadow;
@@ -5688,8 +5698,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.invalidate_chrome();
             0
         }
-        table_view::WM_TABLE_STATUS | pdf_view::WM_PDF_STATUS => {
+        table_view::WM_TABLE_STATUS => {
             a.update_status();
+            a.invalidate_chrome();
+            0
+        }
+        pdf_view::WM_PDF_STATUS => {
+            // An annotation change sets or clears the title's unsaved mark, as for images.
+            a.update_status();
+            a.update_title();
             a.invalidate_chrome();
             0
         }

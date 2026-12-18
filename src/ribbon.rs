@@ -92,6 +92,112 @@ pub fn label(dc: HDC, rc: RECT, s: &str, font: HFONT, color: u32) {
     }
 }
 
+/// Ribbon height at 96 DPI, shared by the image and PDF ribbons.
+pub const HEIGHT: i32 = 92;
+
+fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// The background and the bottom hairline of a ribbon `width` px wide.
+pub fn paint_frame(dc: HDC, width: i32, dpi: u32) {
+    let h = crate::muldiv(HEIGHT, dpi as i32, 96);
+    theme::fill(dc, &rc(0, 0, width, h), colors().bg);
+    theme::fill(dc, &rc(0, h - 1, width, 1), theme::palette().line);
+}
+
+/// The font of group labels. The caller deletes it.
+pub fn group_font(dpi: u32) -> HFONT {
+    theme::font(theme::ui_face(), 12, dpi)
+}
+
+/// Group labels under the groups and a separator between two groups.
+/// A group is (label, left, right) in px; `&` marks in a label are dropped.
+pub fn paint_groups(dc: HDC, groups: &[(&str, i32, i32)], font: HFONT, dpi: u32) {
+    let s = |v: i32| crate::muldiv(v, dpi as i32, 96);
+    let col = colors();
+    for (i, (name, x0, x1)) in groups.iter().enumerate() {
+        label(dc, RECT { left: x0 - s(6), top: s(66), right: x1 + s(6), bottom: s(86) }, &name.replace('&', ""), font, col.label);
+        if i + 1 < groups.len() {
+            separator(dc, x1 + s(10), s(8), s(84));
+        }
+    }
+}
+
+/// Where the groups of a ribbon go, and the two scroll arrows when it is wider than the view.
+#[derive(Clone, Copy)]
+pub struct Overflow {
+    /// Where the groups may paint: the whole ribbon, or the part between the arrows.
+    pub clip: RECT,
+    /// 0 = the ribbon fits; else the largest scroll offset.
+    pub scroll_max: i32,
+    pub left: RECT,
+    pub right: RECT,
+}
+
+/// Fits a ribbon of `total` px into `width` px. When it does not fit, it moves the items
+/// and groups by `scroll` (clamped), puts them between two arrows, and drops the items
+/// that are out of view. The caller adds its own arrow hits at `left` and `right`.
+pub fn overflow<H>(items: &mut Vec<(H, RECT)>, groups: &mut [(&'static str, i32, i32)], total: i32, width: i32, scroll: i32, dpi: u32) -> Overflow {
+    let s = |v: i32| crate::muldiv(v, dpi as i32, 96);
+    let h = s(HEIGHT);
+    let zero = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if total <= width {
+        return Overflow { clip: rc(0, 0, width, h), scroll_max: 0, left: zero, right: zero };
+    }
+    let aw = s(16);
+    let view = (width - aw * 2).max(1);
+    let scroll_max = total - view;
+    let dx = aw - scroll.clamp(0, scroll_max);
+    for (_, r) in items.iter_mut() {
+        r.left += dx;
+        r.right += dx;
+    }
+    for g in groups.iter_mut() {
+        g.1 += dx;
+        g.2 += dx;
+    }
+    let clip = rc(aw, 0, view, h);
+    items.retain(|(_, r)| r.right > clip.left && r.left < clip.right);
+    Overflow { clip, scroll_max, left: rc(0, s(4), aw, s(60)), right: rc(width - aw, s(4), aw, s(60)) }
+}
+
+const IC_ARROW_LEFT: u32 = 0xFFFF_0001;
+const IC_ARROW_RIGHT: u32 = 0xFFFF_0002;
+
+/// The left or right chevron of a scroll arrow.
+pub fn arrow_ops(left: bool) -> Vec<Op> {
+    if left {
+        vec![Op::Line(vec![(12.0, 5.0), (7.0, 10.0), (12.0, 15.0)], false, 1.6)]
+    } else {
+        vec![Op::Line(vec![(8.0, 5.0), (13.0, 10.0), (8.0, 15.0)], false, 1.6)]
+    }
+}
+
+/// One scroll arrow of an overflowing ribbon. `live` = it can still scroll that way.
+pub fn paint_arrow(dc: HDC, r: RECT, left: bool, live: bool, hover: bool, dpi: u32) {
+    let s = |v: i32| crate::muldiv(v, dpi as i32, 96);
+    let col = colors();
+    button_bg(dc, r, BtnState { hover: live && hover, pressed: false, selected: false }, s(4));
+    let id = if left { IC_ARROW_LEFT } else { IC_ARROW_RIGHT };
+    icon(dc, r, id, s(12), if live { col.text } else { col.label }, &|| arrow_ops(left));
+}
+
+/// The Windows color dialog, full open, starting at `init` (COLORREF).
+/// `cust` keeps the dialog's 16 custom colors between calls. None = cancelled.
+pub fn choose_color(owner: windows_sys::Win32::Foundation::HWND, init: u32, cust: &mut [u32; 16]) -> Option<u32> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
+    unsafe {
+        let mut cc: CHOOSECOLORW = std::mem::zeroed();
+        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
+        cc.hwndOwner = owner;
+        cc.rgbResult = init;
+        cc.lpCustColors = cust.as_mut_ptr();
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+        (ChooseColorW(&mut cc) != 0).then_some(cc.rgbResult)
+    }
+}
+
 // ------------------------------------------------------------------ icons
 
 /// One drawing step of an icon, in grid units.
@@ -126,6 +232,33 @@ pub fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Vec<(f32, f32)> {
             (cx + r * a.cos(), cy + r * a.sin())
         })
         .collect()
+}
+
+/// A fully saturated color at a hue (degrees), as straight 0xAARRGGBB.
+fn hue(h: f32) -> u32 {
+    let x = 1.0 - ((h / 60.0) % 2.0 - 1.0).abs();
+    let (r, g, b) = match (h / 60.0) as i32 % 6 {
+        0 => (1.0, x, 0.0),
+        1 => (x, 1.0, 0.0),
+        2 => (0.0, 1.0, x),
+        3 => (0.0, x, 1.0),
+        4 => (x, 0.0, 1.0),
+        _ => (1.0, 0.0, x),
+    };
+    image_edit::rgba((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255)
+}
+
+/// The color wheel of an Edit colors button (ChooseColorW).
+pub fn wheel_ops() -> Vec<Op> {
+    let mut v = Vec::new();
+    for k in 0..12 {
+        let (a0, a1) = (k as f32 * 30.0 - 90.0, k as f32 * 30.0 - 58.0);
+        let mut p = vec![(10.0, 10.0)];
+        p.extend(arc(10.0, 10.0, 8.5, a0, a1));
+        v.push(Op::FillColor(p, hue(k as f32 * 30.0)));
+    }
+    v.push(Op::FillColor(circle(10.0, 10.0, 3.0, 3.0), 0xFFFF_FFFF));
+    v
 }
 
 /// A small down chevron (for dropdown buttons).
@@ -239,11 +372,13 @@ pub fn icon(dc: HDC, rc: RECT, id: u32, px: i32, color: u32, ops: &dyn Fn() -> V
     blend(dc, bmp, x, y, px, px);
 }
 
-/// An anti-aliased filled circle (straight 0xAARRGGBB) with a 1px ring, for color swatches.
+/// An anti-aliased filled circle (`color`: straight 0xAARRGGBB) with a 1px ring
+/// (`ring`: a theme COLORREF, as `colors()` gives), for color swatches.
 pub fn swatch(dc: HDC, cx: i32, cy: i32, d: i32, color: u32, ring: u32) {
     if d <= 0 {
         return;
     }
+    let ring = image_edit::from_colorref(ring);
     let ops = vec![Op::FillColor(circle(10.0, 10.0, 9.0, 9.0), color), Op::LineColor(circle(10.0, 10.0, 9.2, 9.2), true, 20.0 / d as f32, ring)];
     let c = render(&ops, d, 0xFF00_0000);
     let bmp = dib_of(&c);
