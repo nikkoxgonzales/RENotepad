@@ -302,7 +302,7 @@ cargo test --locked            # unit, encoding, syntax, Markdown, and invariant
 pwsh scripts/package.ps1       # dist\: installer, portable zip, SHA256SUMS.txt
 ```
 
-`scripts/package.ps1` downloads a pinned, hash-verified portable copy of [Inno Setup](https://jrsoftware.org/isinfo.php) into `.tools\` on first run without modifying system installs. Pushing a `v*` tag triggers GitHub Actions to build and publish x64 and ARM64 installers, portable zips, and `SHA256SUMS.txt`.
+`scripts/package.ps1` builds the release exe and copies it as the setup exe: `RENotepad.exe` installs itself when its file name contains `-setup` (or with `/Install`), so the installer has no separate setup engine and no embedded payload. Pushing a `v*` tag triggers GitHub Actions to build and publish x64 and ARM64 installers, portable zips, and `SHA256SUMS.txt`.
 
 ### UI test suite
 
@@ -335,7 +335,7 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 - `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs`: core text, encoding, and formatting logic.
 - `src/theme.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/jumplist.rs`, `src/update.rs`: Win32 integration modules and durable one-click updater.
 - `assets/`: application icon and `make_icon.py` generator.
-- `installer/RENotepad.iss`: Inno Setup installer definition.
+- `src/setup.rs`: the built-in installer and uninstaller (`RENotepad-<version>-setup.exe` is a copy of `RENotepad.exe`).
 - `scripts/package.ps1`, `scripts/gen-manifests.ps1`: x64/ARM64 release packaging and Scoop/Winget manifest generation.
 - `docs/WIN10-NOTEPAD-SPEC.md`: behavioral specification.
 - `src/pdf_view.rs`, `src/table_view.rs`, `src/image_view.rs`, `src/docx_view.rs`, `src/gate.rs`: native PDF, CSV/TSV/spreadsheet/ZIP table, image/SVG, DOCX viewers, and binary/large-file gate.
@@ -357,7 +357,6 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 
 - Core Windows 10 Notepad behavior was reverse-engineered using [REA](https://github.com/morluto/rea).
 - [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) for Markdown parsing.
-- [Inno Setup](https://jrsoftware.org/isinfo.php) for the Windows installer.
 - Microsoft, for classic Windows Notepad. RE:Notepad is an independent project, not affiliated with or endorsed by Microsoft. Windows and Notepad are trademarks of Microsoft Corporation.
 
 ## License

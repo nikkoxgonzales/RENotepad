@@ -302,7 +302,7 @@ cargo test --locked            # 单元测试、编码、语法高亮、Markdown
 pwsh scripts/package.ps1       # dist\: 安装程序、便携 zip 与 SHA256SUMS.txt
 ```
 
-`scripts/package.ps1` 首次运行时会自动下载固定版本且经哈希校验的便携版 [Inno Setup](https://jrsoftware.org/isinfo.php) 到 `.tools\`，不会改动系统环境。推送 `v*` 标签会自动触发 GitHub Actions 构建并发布 x64 与 ARM64 安装程序、便携 zip 以及 `SHA256SUMS.txt`。
+`scripts/package.ps1` 会构建发布版 exe，并将其复制为安装程序：`RENotepad.exe` 的文件名包含 `-setup`（或使用 `/Install` 参数）时会自行安装，因此安装程序没有独立的安装引擎，也不内嵌任何负载。推送 `v*` 标签会自动触发 GitHub Actions 构建并发布 x64 与 ARM64 安装程序、便携 zip 以及 `SHA256SUMS.txt`。
 
 ### UI 测试套件
 
@@ -335,7 +335,7 @@ pwsh tests/ui/installer.ps1  # 安装程序注册与卸载验证
 - `src/encoding.rs`、`src/text.rs`、`src/lines.rs`、`src/json.rs`、`src/undo.rs`：核心文本、编码与格式化逻辑。
 - `src/theme.rs`、`src/print.rs`、`src/filedlg.rs`、`src/settings.rs`、`src/jumplist.rs`、`src/update.rs`：Win32 系统集成模块与一键应用内更新器。
 - `assets/`：应用图标与 `make_icon.py` 生成脚本。
-- `installer/RENotepad.iss`：Inno Setup 安装包配置。
+- `src/setup.rs`：内置的安装与卸载程序（`RENotepad-<version>-setup.exe` 即 `RENotepad.exe` 的副本）。
 - `scripts/package.ps1`、`scripts/gen-manifests.ps1`：x64/ARM64 发布打包与 Scoop/Winget 清单生成。
 - `docs/WIN10-NOTEPAD-SPEC.md`：经典记事本行为规范文档。
 - `src/pdf_view.rs`、`src/table_view.rs`、`src/image_view.rs`、`src/docx_view.rs`、`src/gate.rs`：原生 PDF、CSV/TSV/电子表格/ZIP 表格、图片/SVG、DOCX 查看器及二进制/大文件门控。
@@ -357,7 +357,6 @@ pwsh tests/ui/installer.ps1  # 安装程序注册与卸载验证
 
 - Windows 10 记事本核心行为使用 [REA](https://github.com/morluto/rea) 进行逆向分析。
 - [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) 提供 Markdown 解析。
-- [Inno Setup](https://jrsoftware.org/isinfo.php) 提供 Windows 安装程序支持。
 - 感谢 Microsoft 打造的经典 Windows 记事本。RE:Notepad 为独立项目，与 Microsoft 无任何关联，亦未获得其认可。Windows 与 Notepad 为 Microsoft Corporation 的商标。
 
 ## 许可证

@@ -2,7 +2,7 @@
 target/
 dist/
 
-# Downloaded tools (Inno Setup, Ghidra, REA): fetched on demand
+# Downloaded tools (Ghidra, REA): fetched on demand
 .tools/
 
 # OS and editor noise
