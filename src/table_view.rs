@@ -159,6 +159,7 @@ impl TableModel {
         }
     }
 
+    #[cfg(test)]
     pub fn status_string(&self) -> String {
         if let Some(ref s) = self.footer_summary {
             return format!("{} · {}", self.kind_label, s);
@@ -1795,13 +1796,78 @@ pub fn set_dpi(hwnd: HWND, dpi: u32) {
     }
 }
 
-pub fn status_text(hwnd: HWND) -> String {
+/// What the status bar shows for a table tab: the inputs of `status_segments`.
+#[derive(Clone, Debug, Default)]
+pub struct TableStatus<'a> {
+    /// "CSV (,)", "TSV", "XLSX", "ZIP": the first word is the format.
+    pub kind: &'a str,
+    /// Rows shown (after the quick filter) and columns.
+    pub rows: usize,
+    pub cols: usize,
+    /// The selected row, 1-based among the rows shown.
+    pub selected: Option<usize>,
+    /// (active sheet 1-based, sheet count) of a workbook.
+    pub sheet: Option<(usize, usize)>,
+    /// The archive summary of a ZIP ("42 files").
+    pub summary: Option<&'a str>,
+    pub file_size: Option<u64>,
+}
+
+/// The six status segments of a table tab (pure).
+pub fn status_segments(t: &crate::i18n::Strings, s: &TableStatus) -> crate::status::Segments {
+    let pos = match s.selected {
+        Some(r) => t.status_row_of.replace("{r}", &format_count(r)).replace("{n}", &format_count(s.rows)),
+        None => t.status_rows_cols.replace("{r}", &format_count(s.rows)).replace("{c}", &s.cols.to_string()),
+    };
+    let chars = match (s.sheet, s.summary) {
+        (Some((i, n)), _) => t.status_sheet_of.replace("{i}", &i.to_string()).replace("{n}", &n.to_string()),
+        (None, Some(sum)) => sum.to_string(),
+        (None, None) => t.status_cols.replace("{c}", &s.cols.to_string()),
+    };
+    crate::status::Segments {
+        pos,
+        chars,
+        message: None,
+        zoom: String::new(),
+        eol: s.file_size.map(crate::status::format_bytes).unwrap_or_default(),
+        encoding: s.kind.split_whitespace().next().unwrap_or("").to_string(),
+        pos_click: false,
+        zoom_click: false,
+    }
+}
+
+/// (rows, columns, format) of the sheet shown, for File > Properties.
+pub fn dims(hwnd: HWND) -> Option<(usize, usize, String)> {
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        let st = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TableState).as_ref()?;
+        let sheet = st.model.current();
+        Some((sheet.map_or(0, |s| s.row_count()), sheet.map_or(0, |s| s.headers.len()), st.model.kind_label.clone()))
+    }
+}
+
+/// The status bar segments of the table view `hwnd`; `file_size` is the size of the tab's file.
+pub fn segments(hwnd: HWND, file_size: Option<u64>) -> crate::status::Segments {
     unsafe {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TableState;
-        match ptr.as_ref() {
-            Some(st) => st.model.status_string(),
-            None => String::new(),
-        }
+        let Some(st) = ptr.as_ref() else { return Default::default() };
+        let m = &st.model;
+        let sheet = m.current();
+        let rows = SendMessageW(st.lv, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
+        let sel = SendMessageW(st.lv, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+        let s = TableStatus {
+            kind: &m.kind_label,
+            rows,
+            cols: sheet.map_or(0, |s| s.headers.len()),
+            // then, not then_some: -1 (no selection) must not reach the addition.
+            selected: (sel >= 0).then(|| sel as usize + 1),
+            sheet: m.show_sheet_bar.then(|| (m.active_sheet + 1, m.sheets.len())),
+            summary: m.footer_summary.as_deref(),
+            file_size,
+        };
+        status_segments(crate::i18n::tr(), &s)
     }
 }
 
@@ -2254,6 +2320,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_NOTIFY => {
             let hdr = &*(lparam as *const NMHDR);
             if hdr.hwndFrom == st.lv {
+                if hdr.code == LVN_ITEMCHANGED {
+                    // The status bar shows the selected row.
+                    let nmlv = &*(lparam as *const NMLISTVIEW);
+                    if (nmlv.uChanged & LVIF_STATE) != 0 && ((nmlv.uNewState ^ nmlv.uOldState) & LVIS_SELECTED) != 0 {
+                        PostMessageW(GetParent(hwnd), WM_TABLE_STATUS, hwnd as usize, 0);
+                    }
+                    return 0;
+                }
                 if hdr.code == LVN_COLUMNCLICK {
                     let nmlv = &*(lparam as *const NMLISTVIEW);
                     if nmlv.iSubItem >= 0 {
@@ -2703,5 +2777,26 @@ David,50,Davao
         assert_eq!(format_excel_serial(-1e20), "");
         assert_eq!(format_excel_serial(f64::MAX), "");
         assert_eq!(format_excel_serial(f64::MIN), "");
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn table_status_shows_rows_cell_sheet_file_and_format() {
+        let en = crate::i18n::strings_for(crate::i18n::Lang::En);
+        let base = TableStatus { kind: "CSV (,)", rows: 1250, cols: 8, file_size: Some(2048), ..Default::default() };
+        let s = status_segments(en, &base);
+        assert_eq!((s.pos.as_str(), s.chars.as_str(), s.zoom.as_str(), s.eol.as_str(), s.encoding.as_str()), ("1,250 rows x 8 cols", "8 columns", "", "2.0 KB", "CSV"));
+        assert_eq!(s.message, None, "a table keeps the app's message");
+        assert!(!s.pos_click && !s.zoom_click);
+        let s = status_segments(en, &TableStatus { selected: Some(1), ..base.clone() });
+        assert_eq!(s.pos, "Row 1 of 1,250");
+        let s = status_segments(en, &TableStatus { kind: "XLSX", sheet: Some((1, 3)), ..base.clone() });
+        assert_eq!((s.chars.as_str(), s.encoding.as_str()), ("Sheet 1 of 3", "XLSX"));
+        let s = status_segments(en, &TableStatus { kind: "ZIP", summary: Some("42 files"), ..base });
+        assert_eq!((s.chars.as_str(), s.encoding.as_str()), ("42 files", "ZIP"));
     }
 }

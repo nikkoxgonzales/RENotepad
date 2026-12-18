@@ -142,6 +142,14 @@ const IDM_BOOKMARK_PREV: u16 = 142;
 const IDM_BOOKMARK_CLEAR: u16 = 143;
 const IDM_BOOKMARK_DELETE_LINES: u16 = 144;
 const IDM_BOOKMARK_REMOVE_UNBOOKMARKED: u16 = 145;
+const IDM_NEW_IMAGE: u16 = 150;
+const IDM_NEW_IMAGE_CLIPBOARD: u16 = 151;
+const IDM_REVEAL_EXPLORER: u16 = 152;
+const IDM_PROPERTIES: u16 = 153;
+const IDM_PASTE_LAYER: u16 = 154;
+const IDM_CLEAR_CANVAS: u16 = 155;
+const IDM_FIT_WINDOW: u16 = 156;
+const IDM_LAYERS_PANEL: u16 = 157;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -401,6 +409,10 @@ pub struct App {
     word_hl_key: Option<paint::WordHlKey>,
     word_hl_count: usize,
     word_hl_msg_active: bool,
+    /// The message part shows a viewer's own text (an image's layer and tool).
+    view_msg: bool,
+    /// Until this tick (GetTickCount64) a viewer leaves an app message in place.
+    msg_hold_until: u64,
     gutter: Gutter,
     explorer: Explorer,
     /// Dragging the pane splitter: (pointer x minus pane width at press, current physical width, starting logical width).
@@ -511,6 +523,8 @@ impl App {
             word_hl_key: None,
             word_hl_count: 0,
             word_hl_msg_active: false,
+            view_msg: false,
+            msg_hold_until: 0,
             gutter: Gutter::empty(),
             explorer: Explorer::empty(),
             split_drag: None,
@@ -622,6 +636,8 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             word_hl_key: None,
             word_hl_count: 0,
             word_hl_msg_active: false,
+            view_msg: false,
+            msg_hold_until: 0,
             gutter: Gutter::empty(),
             explorer: Explorer::empty(),
             split_drag: None,
@@ -795,6 +811,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, b'B' as u16, IDM_FOLDER_PANE),
             (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
             (cs, b'P' as u16, IDM_QUICK_OPEN),
+            (cs, b'V' as u16, IDM_NEW_IMAGE_CLIPBOARD),
             (cs, b'O' as u16, IDM_OUTLINE),
             (c, b'A' as u16, IDM_SELECT_ALL),
             // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
@@ -820,6 +837,11 @@ fn accelerators(global: bool) -> HACCEL {
     unsafe { CreateAcceleratorTableW(table.as_ptr(), table.len() as i32) }
 }
 
+/// Milliseconds since Windows started.
+fn now_ms() -> u64 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+}
+
 /// The popups behind File, Edit, View and the settings gear (sentence case, as in Windows 11).
 fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
     unsafe {
@@ -835,6 +857,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         let file = CreatePopupMenu();
         add(file, IDM_NEW, tr.file_new_tab);
         add(file, IDM_NEW_WINDOW, tr.file_new_window);
+        add(file, IDM_NEW_IMAGE, tr.file_new_image);
+        add(file, IDM_NEW_IMAGE_CLIPBOARD, tr.file_new_image_clipboard);
         add(file, IDM_OPEN, tr.file_open);
         add(file, IDM_OPEN_FOLDER, tr.file_open_folder);
         add(file, IDM_QUICK_OPEN, tr.file_quick_open);
@@ -846,6 +870,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(file, IDM_SAVE_ALL, tr.file_save_all);
         sep(file);
         add(file, IDM_PIN, tr.file_pin);
+        add(file, IDM_REVEAL_EXPLORER, tr.file_reveal_explorer);
+        add(file, IDM_PROPERTIES, tr.file_properties);
         sep(file);
         add(file, IDM_PAGE_SETUP, tr.file_page_setup);
         add(file, IDM_PRINT, tr.file_print);
@@ -861,7 +887,9 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_CUT, tr.edit_cut);
         add(edit, IDM_COPY, tr.edit_copy);
         add(edit, IDM_PASTE, tr.edit_paste);
+        add(edit, IDM_PASTE_LAYER, tr.edit_paste_layer);
         add(edit, IDM_DELETE, tr.edit_delete);
+        add(edit, IDM_CLEAR_CANVAS, tr.edit_clear_canvas);
         sep(edit);
         add(edit, IDM_FIND, tr.edit_find);
         add(edit, IDM_FIND_NEXT, tr.edit_find_next);
@@ -905,6 +933,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(zoom, IDM_ZOOM_RESET, tr.view_zoom_reset);
         let w = wide(tr.view_zoom);
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
+        add(view, IDM_FIT_WINDOW, tr.view_fit_window);
+        add(view, IDM_LAYERS_PANEL, tr.view_layers_panel);
         add(view, IDM_STATUS_BAR, tr.view_status_bar);
         add(view, IDM_WRAP, tr.view_word_wrap);
         add(view, IDM_SYNTAX, tr.view_syntax);
@@ -2438,6 +2468,35 @@ impl App {
         if !self.settings.status_bar || self.docs.is_empty() {
             return;
         }
+        if let Some(mut seg) = self.viewer_segments() {
+            // A viewer's message (the image layer and tool) never covers an
+            // update link or a fresh app message; its own text is cleared when it has none.
+            let ours = seg.message.take();
+            let held = self.status.link || now_ms() < self.msg_hold_until;
+            if !held {
+                match ours {
+                    Some(m) => {
+                        self.view_msg = !m.is_empty();
+                        seg.message = Some(m);
+                    }
+                    None if self.view_msg => {
+                        self.view_msg = false;
+                        seg.message = Some(String::new());
+                    }
+                    None => {}
+                }
+            }
+            self.status.set_segments(&seg);
+        } else {
+            self.update_text_status();
+        }
+        if self.settings.line_numbers {
+            self.gutter.invalidate();
+        }
+    }
+
+    /// The status of a text tab: Ln/Col, characters, zoom, line endings, encoding.
+    fn update_text_status(&mut self) {
         let (ln, col) = self.caret();
         let (sel, total) = self.char_counts();
         let tr = i18n::tr();
@@ -2448,69 +2507,98 @@ impl App {
             3 => tr.status_eol_lf,
             _ => tr.status_eol_crlf,
         };
-        if !self.gate().is_null() {
-            self.status.set(status::MODE, "");
-            self.status.set(status::POS, tr.status_large_file);
-            self.status.set(status::CHARS, "");
-            self.status.set(status::ZOOM, "");
-            self.status.set(status::EOL, "");
-            self.status.set(status::ENCODING, "");
-        } else if !self.pdf_view().is_null() {
-            self.status.set(status::MODE, "");
-            self.status.set(status::POS, &pdf_view::status_text(self.pdf_view()));
-            self.status.set(status::CHARS, "");
-            self.status.set(status::ZOOM, "");
-            self.status.set(status::EOL, "");
-            self.status.set(status::ENCODING, "");
-        } else if !self.table_view().is_null() {
-            self.status.set(status::MODE, "");
-            self.status.set(status::POS, &table_view::status_text(self.table_view()));
-            self.status.set(status::CHARS, "");
-            self.status.set(status::ZOOM, "");
-            self.status.set(status::EOL, "");
-            self.status.set(status::ENCODING, "");
-        } else if !self.image_view().is_null() {
-            self.status.set(status::MODE, "");
-            self.status.set(status::POS, &image_view::status_text(self.image_view()));
-            self.status.set(status::CHARS, "");
-            self.status.set(status::ZOOM, "");
-            self.status.set(status::EOL, "");
-            self.status.set(status::ENCODING, "");
-        } else {
-            if self.settings.modal_mode.is_enabled() && self.preview().is_null() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
-                self.status.set(status::MODE, self.vim.mode_label());
-            } else {
-                self.status.set(status::MODE, "");
+        if self.view_msg {
+            self.view_msg = false;
+            if !self.status.link {
+                self.status.set(status::MESSAGE, "");
             }
-            let pos = if !self.preview().is_null() {
-                match self.doc().kind {
-                    DocKind::Rtf => tr.status_rtf_preview.into(),
-                    DocKind::Docx => self.doc().docx_doc.as_ref().map_or_else(|| tr.status_docx_preview.into(), docx_view::status_text),
-                    _ if self.doc().path.as_deref().is_some_and(org::is_org) => tr.status_org_preview.into(),
-                    _ => tr.status_md_preview.into(),
-                }
-            } else if self.doc().image_hex_readonly {
-                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_hex_ro)
-            } else if self.doc().binary_readonly {
-                format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_binary_ro)
-            } else {
-                format!("{} {ln}, {} {col}", tr.status_ln, tr.status_col)
-            };
-            self.status.set(status::POS, &pos);
-            self.status.set(status::CHARS, &chars);
-            self.status.set(status::ZOOM, &format!("{}%", self.doc().zoom));
-            self.status.set(status::EOL, eol);
-            self.status.set(status::ENCODING, self.doc().encoding.label());
         }
-        if self.settings.line_numbers {
-            self.gutter.invalidate();
+        if self.settings.modal_mode.is_enabled() && !self.doc().image_hex_readonly && !self.doc().binary_readonly {
+            self.status.set(status::MODE, self.vim.mode_label());
+        } else {
+            self.status.set(status::MODE, "");
         }
+        let pos = if self.doc().image_hex_readonly {
+            format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_hex_ro)
+        } else if self.doc().binary_readonly {
+            format!("{} {ln}, {} {col} ({})", tr.status_ln, tr.status_col, tr.status_binary_ro)
+        } else {
+            format!("{} {ln}, {} {col}", tr.status_ln, tr.status_col)
+        };
+        self.status.set(status::POS, &pos);
+        self.status.set(status::CHARS, &chars);
+        self.status.set(status::ZOOM, &format!("{}%", self.doc().zoom));
+        self.status.set(status::EOL, eol);
+        self.status.set(status::ENCODING, self.doc().encoding.label());
+        self.status.set_text_clicks();
+    }
+
+    /// The bytes of the active tab's file on disk.
+    fn file_size(&self) -> Option<u64> {
+        self.doc().path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len())
+    }
+
+    /// The status segments of a tab that is not a text editor: the large-file
+    /// gate, a PDF, a table, an image or a preview. None for a text tab.
+    fn viewer_segments(&self) -> Option<status::Segments> {
+        let tr = i18n::tr();
+        if !self.gate().is_null() {
+            return Some(status::Segments {
+                pos: tr.status_large_file.into(),
+                chars: self.file_size().map(status::format_bytes).unwrap_or_default(),
+                encoding: tr.status_gate_readonly.into(),
+                ..Default::default()
+            });
+        }
+        if !self.pdf_view().is_null() {
+            return Some(pdf_view::segments(self.pdf_view()));
+        }
+        if !self.table_view().is_null() {
+            return Some(table_view::segments(self.table_view(), self.file_size()));
+        }
+        if !self.image_view().is_null() {
+            return Some(image_view::segments(self.image_view()));
+        }
+        if self.preview().is_null() {
+            return None;
+        }
+        let d = self.doc();
+        let (pos, chars, eol, encoding) = match d.kind {
+            DocKind::Docx => {
+                let summary = d.docx_doc.as_ref().map(docx_view::status_text).unwrap_or_default();
+                let summary = summary.strip_prefix("DOCX · ").unwrap_or(&summary).to_string();
+                (tr.status_docx_preview.to_string(), summary, self.file_size().map(status::format_bytes).unwrap_or_default(), "DOCX".to_string())
+            }
+            kind => {
+                let label = if kind == DocKind::Rtf {
+                    tr.status_rtf_preview
+                } else if d.path.as_deref().is_some_and(org::is_org) {
+                    tr.status_org_preview
+                } else {
+                    tr.status_md_preview
+                };
+                let (_, total) = self.char_counts();
+                let noun = if total == 1 { tr.status_char_singular } else { tr.status_char_plural };
+                let words = tr.status_words.replace("{n}", &group(status::count_words(&d.shadow)));
+                let eol = match unsafe { SendMessageW(d.edit, EM_GETENDOFLINE, 0, 0) } {
+                    2 => tr.status_eol_cr,
+                    3 => tr.status_eol_lf,
+                    _ => tr.status_eol_crlf,
+                };
+                let enc = if kind == DocKind::Rtf { format!("RTF · {}", d.encoding.label()) } else { d.encoding.label().to_string() };
+                (label.to_string(), format!("{words} · {} {noun}", group(total)), eol.to_string(), enc)
+            }
+        };
+        Some(status::Segments { pos, chars, message: None, zoom: format!("{}%", d.zoom), eol, encoding, pos_click: false, zoom_click: false })
     }
 
     fn set_message(&mut self, msg: &str) {
         self.status.set(status::MESSAGE, msg);
         self.status.link = false;
         self.word_hl_msg_active = false;
+        self.view_msg = false;
+        // A viewer tab keeps the message up for a while before its own text comes back.
+        self.msg_hold_until = if msg.is_empty() { 0 } else { now_ms() + 4000 };
     }
 
     fn show_eol_menu(&mut self) {
@@ -4231,7 +4319,16 @@ impl App {
                     en(id, image_view::can(iv, cmd));
                 }
             }
-            en(IDM_GOTO, editing);
+            let img_ed = image_view::is_editable(iv);
+            en(IDM_PASTE_LAYER, img_ed && image_view::can_paste_as_layer(iv));
+            en(IDM_CLEAR_CANVAS, img_ed);
+            en(IDM_FIT_WINDOW, img_ed || !pdf.is_null());
+            ck(IDM_FIT_WINDOW, img_ed && image_view::is_fit(iv));
+            en(IDM_LAYERS_PANEL, img_ed);
+            ck(IDM_LAYERS_PANEL, img_ed && image_view::layers_open(iv));
+            en(IDM_NEW_IMAGE_CLIPBOARD, crate::image_edit::clipboard_has_image());
+            en(IDM_REVEAL_EXPLORER, self.doc().path.is_some());
+            en(IDM_GOTO, editing || (!pdf.is_null() && pdf_view::page_info(pdf).1 > 0));
             en(IDM_TIME_DATE, editing);
             ck(IDM_PREVIEW, !editing && !self.view_split.is_markdown_live());
             ck(IDM_SPLIT_MARKDOWN, self.view_split.is_markdown_live());
@@ -4432,6 +4529,46 @@ impl App {
                 }
                 status::EOL_CLICKED => self.show_eol_menu(),
                 status::ENCODING_CLICKED => self.show_encoding_menu(),
+                status::POS_CLICKED => {
+                    if !self.pdf_view().is_null() {
+                        self.pdf_goto();
+                    }
+                }
+                status::ZOOM_CLICKED => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::zoom_toggle_fit(self.pdf_view());
+                    } else if !self.image_view().is_null() {
+                        image_view::zoom_fit_toggle(self.image_view());
+                    }
+                }
+                IDM_NEW_IMAGE => self.new_image(),
+                IDM_NEW_IMAGE_CLIPBOARD => self.new_image_from_clipboard(),
+                IDM_REVEAL_EXPLORER => match self.doc().path.clone() {
+                    Some(p) => explorer::reveal_in_explorer(std::path::Path::new(&p)),
+                    None => self.set_message(crate::i18n::tr().msg_save_first_to_reveal),
+                },
+                IDM_PROPERTIES => self.show_properties(),
+                IDM_PASTE_LAYER | IDM_CLEAR_CANVAS => {
+                    let iv = self.image_view();
+                    if image_view::is_editable(iv) {
+                        if id == IDM_PASTE_LAYER {
+                            image_view::paste_as_layer(iv);
+                        } else {
+                            image_view::clear_canvas(iv);
+                        }
+                        self.update_title();
+                        self.invalidate_chrome();
+                        self.update_status();
+                    }
+                }
+                IDM_FIT_WINDOW => {
+                    if !self.pdf_view().is_null() {
+                        pdf_view::zoom_fit_width(self.pdf_view());
+                    } else if !self.image_view().is_null() {
+                        image_view::zoom_fit(self.image_view());
+                    }
+                }
+                IDM_LAYERS_PANEL => image_view::toggle_layers(self.image_view()),
                 IDM_EOL_CRLF => self.convert_active_eol(EC_ENDOFLINE_CRLF, &[13, 10]),
                 IDM_EOL_LF => self.convert_active_eol(EC_ENDOFLINE_LF, &[10]),
                 IDM_EOL_CR => self.convert_active_eol(EC_ENDOFLINE_CR, &[13]),
@@ -4470,7 +4607,13 @@ impl App {
                 IDM_FIND_PREV => {
                     self.find_next(false);
                 }
-                IDM_GOTO => self.goto(),
+                IDM_GOTO => {
+                    if !self.pdf_view().is_null() {
+                        self.pdf_goto();
+                    } else {
+                        self.goto();
+                    }
+                }
                 IDM_SELECT_ALL => {
                     SendMessageW(e, EM_SETSEL, 0, -1);
                 }
@@ -4502,9 +4645,9 @@ impl App {
                 }
                 IDM_ZOOM_RESET => {
                     if !self.pdf_view().is_null() {
-                        pdf_view::zoom_fit_width(self.pdf_view());
+                        pdf_view::zoom_actual(self.pdf_view());
                     } else if !self.image_view().is_null() {
-                        image_view::zoom_fit_toggle(self.image_view());
+                        image_view::zoom_actual(self.image_view());
                     } else {
                         self.set_zoom(100);
                     }
@@ -5696,6 +5839,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.update_status();
             a.update_title();
             a.invalidate_chrome();
+            0
+        }
+        image_view::WM_IMAGE_POS => {
+            if wparam as HWND == a.image_view() {
+                a.update_status();
+            }
             0
         }
         table_view::WM_TABLE_STATUS => {

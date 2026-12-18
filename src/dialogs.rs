@@ -240,6 +240,58 @@ pub fn goto_line(owner: HWND, current: u32, max: u32) -> Option<u32> {
     if answer.id == IDOK { answer.input.trim().parse().ok() } else { None }
 }
 
+/// The answer id of the New image dialog's Transparent button.
+const ID_TRANSPARENT: i32 = 1002;
+
+/// Parses "1280 x 720" (also "1280x720", "1280 720", "1280, 720", "1280×720"):
+/// a width and a height that the image editor can make.
+pub fn parse_image_size(s: &str) -> Option<(i32, i32)> {
+    let mut nums = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty());
+    let w = nums.next()?.parse::<i32>().ok()?;
+    let h = nums.next()?.parse::<i32>().ok()?;
+    let rest_ok = nums.next().is_none() && s.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, 'x' | 'X' | '×' | '*' | ','));
+    (rest_ok && crate::image_edit::size_ok(w, h)).then_some((w, h))
+}
+
+/// File > New image: the size and the background. Returns (width, height, transparent).
+pub fn new_image(owner: HWND, default: &str) -> Option<(i32, i32, bool)> {
+    let tr = crate::i18n::tr();
+    let check = |s: &str| parse_image_size(s).map(|_| ()).ok_or_else(|| tr.dlg_new_image_err.to_string());
+    let spec = Spec {
+        title: tr.dlg_new_image_title,
+        text: tr.dlg_new_image_label,
+        buttons: &[(tr.dlg_new_image_create, IDOK), (tr.dlg_new_image_transparent, ID_TRANSPARENT), (tr.dlg_cancel, IDCANCEL)],
+        icon: false,
+        input: Some(Input { text: default, numeric: false, password: false, check: &check }),
+        slider: None,
+        link: None,
+    };
+    let answer = content_dialog::show(owner, &spec);
+    if answer.id != IDOK && answer.id != ID_TRANSPARENT {
+        return None;
+    }
+    parse_image_size(&answer.input).map(|(w, h)| (w, h, answer.id == ID_TRANSPARENT))
+}
+
+/// Edit > Go to on a PDF tab: the 1-based page the user asked for.
+pub fn goto_page(owner: HWND, current: usize, total: usize) -> Option<usize> {
+    let tr = crate::i18n::tr();
+    let check = |s: &str| crate::pdf_view::parse_page(s, total).map(|_| ()).ok_or_else(|| tr.dlg_goto_page_err.to_string());
+    let current = current.to_string();
+    let label = tr.dlg_goto_page_label.replace("{n}", &total.to_string());
+    let spec = Spec {
+        title: tr.dlg_goto_page_title,
+        text: &label,
+        buttons: &[(tr.dlg_goto_ok, IDOK), (tr.dlg_cancel, IDCANCEL)],
+        icon: false,
+        input: Some(Input { text: &current, numeric: true, password: false, check: &check }),
+        slider: None,
+        link: None,
+    };
+    let answer = content_dialog::show(owner, &spec);
+    if answer.id == IDOK { crate::pdf_view::parse_page(&answer.input, total) } else { None }
+}
+
 /// Prompt for a new file or folder name before creating anything on disk.
 pub fn prompt_name(owner: HWND, folder: bool, dir_label: &str, check: &dyn Fn(&str) -> Result<(), String>) -> Option<String> {
     let tr = crate::i18n::tr();
@@ -302,4 +354,23 @@ pub fn about(owner: HWND) {
         link: Some((REPO_URL, REPO_URL)),
     };
     content_dialog::show(owner, &spec);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_image_size_takes_common_spellings_and_refuses_bad_sizes() {
+        assert_eq!(parse_image_size("1280 x 720"), Some((1280, 720)));
+        assert_eq!(parse_image_size(" 1920X1080 "), Some((1920, 1080)));
+        assert_eq!(parse_image_size("800×600"), Some((800, 600)));
+        assert_eq!(parse_image_size("640, 480"), Some((640, 480)));
+        assert_eq!(parse_image_size("64 48"), Some((64, 48)));
+        assert_eq!(parse_image_size("1 x 1"), Some((1, 1)));
+        assert_eq!(parse_image_size("16384 x 4096"), Some((16384, 4096)));
+        for bad in ["", "1280", "0 x 720", "1280 x 0", "16385 x 10", "16384 x 16384", "12a0 x 720", "1 x 2 x 3", "-5 x 5", "1280 by 720"] {
+            assert_eq!(parse_image_size(bad), None, "{bad}");
+        }
+    }
 }
