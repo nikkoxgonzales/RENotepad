@@ -2,6 +2,9 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.22.3:
+  - **Installer & verification since v0.22.2**:
+    - Replaced Inno Setup with a native, self-installing `RENotepad.exe` (`src/setup.rs`) that achieves **0 / 68 detections on VirusTotal**, shrinks the installer by ~1 MB, matches RE:Notepad's Windows 11 dark/light look (English and zh-CN), and keeps full upgrade, silent-flag, shortcut, file-association, and uninstall parity (#101, #106; thanks to @sadsunshine925 for reporting).
 - 2026-12-18 — 0.22.2:
   - **Packaging & verification since v0.22.1**:
     - Switched the Windows installer from solid LZMA2 to standard zip compression and removed the unnecessary `runhidden` flag from `/ImportNotepadPins` to reduce antivirus heuristic false positives (#101, #104, #105; thanks to @sadsunshine925 for reporting).
