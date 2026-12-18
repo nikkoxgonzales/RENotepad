@@ -6,10 +6,27 @@
 //! for non-zero origins and `/Rotate` 0/90/180/270) and appended as an isolated
 //! `q ... Q` content stream so the original page streams, fonts, and images are
 //! never corrupted.
+//!
+//! `History` keeps the undo and redo steps of the annotation list for the view.
 
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+
+/// The shapes of the Shapes tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Line,
+    Arrow,
+    Rectangle,
+    Oval,
+    Check,
+}
+
+impl ShapeKind {
+    pub const ALL: [ShapeKind; 5] = [ShapeKind::Line, ShapeKind::Arrow, ShapeKind::Rectangle, ShapeKind::Oval, ShapeKind::Check];
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PdfAnnotation {
@@ -44,7 +61,21 @@ pub enum PdfAnnotation {
         img_w: u32,
         img_h: u32,
         /// Straight (unpremultiplied) 32bpp RGBA pixels, top-down, len = img_w * img_h * 4.
-        rgba: Vec<u8>,
+        /// Shared, so an undo step or a moved copy does not copy the pixels.
+        rgba: Arc<[u8]>,
+    },
+    /// A line, arrow, rectangle, oval or check mark from (x0, y0) to (x1, y1).
+    /// A line and an arrow go from the start to the end point; the other shapes
+    /// fill the box of the two points.
+    Shape {
+        page: usize,
+        kind: ShapeKind,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        stroke_width: f32,
+        color: [u8; 3],
     },
 }
 
@@ -54,7 +85,67 @@ impl PdfAnnotation {
             PdfAnnotation::Text { page, .. }
             | PdfAnnotation::Ink { page, .. }
             | PdfAnnotation::Highlight { page, .. }
-            | PdfAnnotation::Image { page, .. } => *page,
+            | PdfAnnotation::Image { page, .. }
+            | PdfAnnotation::Shape { page, .. } => *page,
+        }
+    }
+}
+
+/// The strokes of a shape in page DIPs: (points, closed). The view, the eraser and
+/// the printer use them; the PDF writer draws the rectangle and the oval exactly.
+pub fn shape_strokes(kind: ShapeKind, x0: f32, y0: f32, x1: f32, y1: f32, stroke_width: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
+    let (l, t, r, b) = (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+    match kind {
+        ShapeKind::Line => vec![(vec![(x0, y0), (x1, y1)], false)],
+        ShapeKind::Arrow => {
+            let mut v = vec![(vec![(x0, y0), (x1, y1)], false)];
+            if let Some(head) = arrow_head(x0, y0, x1, y1, stroke_width) {
+                v.push((head.to_vec(), false));
+            }
+            v
+        }
+        ShapeKind::Rectangle => vec![(vec![(l, t), (r, t), (r, b), (l, b)], true)],
+        ShapeKind::Oval => {
+            let (cx, cy, rx, ry) = ((l + r) * 0.5, (t + b) * 0.5, (r - l) * 0.5, (b - t) * 0.5);
+            let pts = (0..64)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / 64.0;
+                    (cx + rx * a.cos(), cy + ry * a.sin())
+                })
+                .collect();
+            vec![(pts, true)]
+        }
+        ShapeKind::Check => {
+            let (w, h) = (r - l, b - t);
+            vec![(vec![(l, t + h * 0.55), (l + w * 0.38, b), (r, t)], false)]
+        }
+    }
+}
+
+/// The two barbs of an arrow at (x1, y1): left barb end, tip, right barb end.
+fn arrow_head(x0: f32, y0: f32, x1: f32, y1: f32, stroke_width: f32) -> Option<[(f32, f32); 3]> {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 {
+        return None;
+    }
+    let head = (stroke_width * 4.0).max(10.0).min(len * 0.6);
+    let (ux, uy) = (dx / len, dy / len);
+    let (c, s) = (0.5f32.cos(), 0.5f32.sin()); // ~29 degrees each side
+    let barb = |sign: f32| (x1 - head * (ux * c - sign * uy * s), y1 - head * (uy * c + sign * ux * s));
+    Some([barb(1.0), (x1, y1), barb(-1.0)])
+}
+
+fn polyline_hit(points: &[(f32, f32)], closed: bool, x: f32, y: f32, r2: f32) -> bool {
+    match points.len() {
+        0 => false,
+        1 => {
+            let (dx, dy) = (x - points[0].0, y - points[0].1);
+            dx * dx + dy * dy <= r2
+        }
+        n => {
+            let open = points.windows(2).any(|s| dist_sq_to_segment(x, y, s[0].0, s[0].1, s[1].0, s[1].1) <= r2);
+            open || (closed && dist_sq_to_segment(x, y, points[n - 1].0, points[n - 1].1, points[0].0, points[0].1) <= r2)
         }
     }
 }
@@ -81,18 +172,14 @@ pub fn hit_test(ann: &PdfAnnotation, page: usize, x: f32, y: f32, tol: f32) -> b
         }
         PdfAnnotation::Ink { points, stroke_width, .. } => {
             let r = tol + stroke_width * 0.5;
-            let r2 = r * r;
-            if points.len() == 1 {
-                let dx = x - points[0].0;
-                let dy = y - points[0].1;
-                return dx * dx + dy * dy <= r2;
-            }
-            for seg in points.windows(2) {
-                if dist_sq_to_segment(x, y, seg[0].0, seg[0].1, seg[1].0, seg[1].1) <= r2 {
-                    return true;
-                }
-            }
-            false
+            polyline_hit(points, false, x, y, r * r)
+        }
+        PdfAnnotation::Shape { kind, x0, y0, x1, y1, stroke_width, .. } => {
+            // The outline only, as the eraser takes ink: a click inside a box keeps it.
+            let r = tol + stroke_width * 0.5;
+            shape_strokes(*kind, *x0, *y0, *x1, *y1, *stroke_width)
+                .iter()
+                .any(|(pts, closed)| polyline_hit(pts, *closed, x, y, r * r))
         }
         PdfAnnotation::Image { x: ix, y: iy, w, h, .. } => {
             x >= *ix - tol && x <= *ix + *w + tol && y >= *iy - tol && y <= *iy + *h + tol
@@ -560,6 +647,147 @@ fn add_image_xobject(doc: &mut Document, img_w: u32, img_h: u32, rgba: &[u8]) ->
     Ok(doc.add_object(img_stream))
 }
 
+/// The PDF path operators of a shape, ending with its stroke (`S`). `map` maps page
+/// DIPs to visual page points (y up), so a box keeps its corners in any direction.
+fn shape_path(kind: ShapeKind, x0: f32, y0: f32, x1: f32, y1: f32, stroke_width: f32, map: &dyn Fn(f32, f32) -> (f32, f32)) -> String {
+    let mut out = String::new();
+    let (ax, ay) = map(x0.min(x1), y0.max(y1));
+    let (bx, by) = map(x0.max(x1), y0.min(y1));
+    match kind {
+        ShapeKind::Rectangle => {
+            out.push_str(&format!("{ax:.2} {ay:.2} {:.2} {:.2} re S ", bx - ax, by - ay));
+        }
+        ShapeKind::Oval => {
+            const K: f32 = 0.552_284_8;
+            let (cx, cy, rx, ry) = ((ax + bx) * 0.5, (ay + by) * 0.5, (bx - ax) * 0.5, (by - ay) * 0.5);
+            let (kx, ky) = (K * rx, K * ry);
+            out.push_str(&format!("{:.2} {cy:.2} m ", cx + rx));
+            for (c1, c2, p) in [
+                ((cx + rx, cy + ky), (cx + kx, cy + ry), (cx, cy + ry)),
+                ((cx - kx, cy + ry), (cx - rx, cy + ky), (cx - rx, cy)),
+                ((cx - rx, cy - ky), (cx - kx, cy - ry), (cx, cy - ry)),
+                ((cx + kx, cy - ry), (cx + rx, cy - ky), (cx + rx, cy)),
+            ] {
+                out.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", c1.0, c1.1, c2.0, c2.1, p.0, p.1));
+            }
+            out.push_str("h S ");
+        }
+        _ => {
+            for (pts, closed) in shape_strokes(kind, x0, y0, x1, y1, stroke_width) {
+                for (i, &(px, py)) in pts.iter().enumerate() {
+                    let (mx, my) = map(px, py);
+                    out.push_str(&format!("{mx:.2} {my:.2} {} ", if i == 0 { "m" } else { "l" }));
+                }
+                if closed {
+                    out.push_str("h ");
+                }
+                out.push_str("S ");
+            }
+        }
+    }
+    out
+}
+
+/// One undoable change of the annotation list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// The annotation went in at this index.
+    Add(usize, PdfAnnotation),
+    /// The annotation at this index went out.
+    Remove(usize, PdfAnnotation),
+    /// The annotation at this index changed from the first to the second (a moved or resized image).
+    Replace(usize, PdfAnnotation, PdfAnnotation),
+}
+
+/// The undo and redo steps of a PDF's annotations. A new change clears redo.
+#[derive(Debug, Default)]
+pub struct History {
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+impl History {
+    /// The most steps kept; the oldest goes first.
+    pub const MAX: usize = 200;
+
+    fn record(&mut self, e: Edit) {
+        self.undo.push(e);
+        if self.undo.len() > Self::MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Appends `ann` and returns its index.
+    pub fn add(&mut self, anns: &mut Vec<PdfAnnotation>, ann: PdfAnnotation) -> usize {
+        anns.push(ann.clone());
+        self.record(Edit::Add(anns.len() - 1, ann));
+        anns.len() - 1
+    }
+
+    /// Removes the annotation at `idx`.
+    pub fn remove(&mut self, anns: &mut Vec<PdfAnnotation>, idx: usize) -> Option<PdfAnnotation> {
+        if idx >= anns.len() {
+            return None;
+        }
+        let ann = anns.remove(idx);
+        self.record(Edit::Remove(idx, ann.clone()));
+        Some(ann)
+    }
+
+    /// Records a change that the caller already made at `idx` (nothing when equal).
+    pub fn replaced(&mut self, idx: usize, before: PdfAnnotation, after: PdfAnnotation) {
+        if before != after {
+            self.record(Edit::Replace(idx, before, after));
+        }
+    }
+
+    fn apply(anns: &mut Vec<PdfAnnotation>, e: &Edit, forward: bool) {
+        match (e, forward) {
+            (Edit::Add(i, a), true) | (Edit::Remove(i, a), false) => anns.insert((*i).min(anns.len()), a.clone()),
+            (Edit::Add(i, _), false) | (Edit::Remove(i, _), true) => {
+                if *i < anns.len() {
+                    anns.remove(*i);
+                }
+            }
+            (Edit::Replace(i, before, after), fwd) => {
+                if let Some(slot) = anns.get_mut(*i) {
+                    *slot = if fwd { after.clone() } else { before.clone() };
+                }
+            }
+        }
+    }
+
+    /// Takes back the last change. False when there is none.
+    pub fn undo(&mut self, anns: &mut Vec<PdfAnnotation>) -> bool {
+        let Some(e) = self.undo.pop() else { return false };
+        Self::apply(anns, &e, false);
+        self.redo.push(e);
+        true
+    }
+
+    /// Does the last undone change again. False when there is none.
+    pub fn redo(&mut self, anns: &mut Vec<PdfAnnotation>) -> bool {
+        let Some(e) = self.redo.pop() else { return false };
+        Self::apply(anns, &e, true);
+        self.undo.push(e);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+}
+
 /// Bakes `annotations` into `src_path` and writes the resulting PDF atomically to `dst_path`.
 pub fn save_annotations_to_pdf(
     src_path: &str,
@@ -717,7 +945,26 @@ pub fn save_annotations_to_pdf(
             }
         }
 
-        // 4. Draw text annotations.
+        // 4. Draw shapes: stroked paths, an exact rectangle and a Bezier oval.
+        for ann in &anns {
+            if let PdfAnnotation::Shape { kind, x0, y0, x1, y1, stroke_width, color, .. } = ann {
+                if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() && stroke_width.is_finite()) {
+                    continue;
+                }
+                let sw = (stroke_width * sx).max(0.5);
+                let mut cmd = format!(
+                    "q {:.3} {:.3} {:.3} RG {sw:.2} w 1 J 1 j ",
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0
+                );
+                cmd.push_str(&shape_path(*kind, *x0, *y0, *x1, *y1, *stroke_width, &map_pt));
+                cmd.push_str("Q\n");
+                stream_buf.extend_from_slice(cmd.as_bytes());
+            }
+        }
+
+        // 5. Draw text annotations.
         for ann in &anns {
             if let PdfAnnotation::Text { x, y, text, font_size, color, .. } = ann {
                 if text.trim().is_empty()
@@ -923,7 +1170,7 @@ mod tests {
                 h: 80.0,
                 img_w: 16,
                 img_h: 16,
-                rgba: rgba_alpha.clone(),
+                rgba: rgba_alpha.clone().into(),
             },
             PdfAnnotation::Image {
                 page: 0,
@@ -933,7 +1180,7 @@ mod tests {
                 h: 100.0,
                 img_w: 16,
                 img_h: 16,
-                rgba: rgba_opaque,
+                rgba: rgba_opaque.into(),
             },
         ];
 
@@ -970,7 +1217,7 @@ mod tests {
             h: 60.0,
             img_w: 16,
             img_h: 16,
-            rgba: rgba_alpha,
+            rgba: rgba_alpha.into(),
         }];
         save_annotations_to_pdf(dst.to_str().unwrap(), dst2.to_str().unwrap(), &[(816.0, 1056.0)], &anns2)
             .expect("second save should succeed");
@@ -1159,7 +1406,7 @@ mod tests {
             h: 60.0,
             img_w: 1,
             img_h: 1,
-            rgba: vec![0, 0, 0, 255],
+            rgba: vec![0, 0, 0, 255].into(),
         };
         assert!(hit_test(&img, 0, 100.0, 80.0, 2.0));
         assert!(!hit_test(&img, 0, 200.0, 80.0, 2.0));
@@ -1246,7 +1493,7 @@ mod tests {
             h: 50.0,
             img_w: u32::MAX,
             img_h: u32::MAX,
-            rgba: vec![0; 16],
+            rgba: vec![0; 16].into(),
         }];
         assert!(save_annotations_to_pdf(src.to_str().unwrap(), dst.to_str().unwrap(), &[], &bad_img_ann).is_err());
 
@@ -1264,5 +1511,123 @@ mod tests {
         assert!(!text.contains("NaN") && !text.contains("inf"), "unexpected non-finite stream: {text}");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn shape_hit_test_takes_the_outline_only() {
+        let shape = |kind, x0, y0, x1, y1| PdfAnnotation::Shape { page: 0, kind, x0, y0, x1, y1, stroke_width: 2.0, color: [0, 0, 0] };
+        let rect = shape(ShapeKind::Rectangle, 200.0, 160.0, 100.0, 100.0);
+        assert!(hit_test(&rect, 0, 100.0, 130.0, 4.0), "left edge");
+        assert!(hit_test(&rect, 0, 150.0, 102.5, 4.0), "top edge, inside tolerance");
+        assert!(!hit_test(&rect, 0, 150.0, 130.0, 4.0), "inside the box keeps the shape");
+        assert!(!hit_test(&rect, 1, 100.0, 130.0, 4.0), "other page");
+
+        let oval = shape(ShapeKind::Oval, 100.0, 100.0, 200.0, 160.0);
+        assert!(hit_test(&oval, 0, 150.0, 100.0, 4.0), "top of the oval");
+        assert!(hit_test(&oval, 0, 200.0, 130.0, 4.0), "right of the oval");
+        assert!(!hit_test(&oval, 0, 150.0, 130.0, 4.0), "center");
+        assert!(!hit_test(&oval, 0, 101.0, 101.0, 4.0), "box corner is outside the oval");
+
+        let line = shape(ShapeKind::Line, 10.0, 10.0, 110.0, 10.0);
+        assert!(hit_test(&line, 0, 60.0, 13.0, 4.0));
+        assert!(!hit_test(&line, 0, 60.0, 30.0, 4.0));
+
+        let arrow = shape(ShapeKind::Arrow, 10.0, 50.0, 110.0, 50.0);
+        let head = arrow_head(10.0, 50.0, 110.0, 50.0, 2.0).unwrap();
+        assert!(head[0].0 < 110.0 && head[0].1 != head[2].1, "barbs go back and to both sides: {head:?}");
+        assert!(hit_test(&arrow, 0, head[0].0, head[0].1, 1.0), "a barb end");
+        assert!(hit_test(&arrow, 0, 60.0, 50.0, 1.0), "the shaft");
+
+        let check = shape(ShapeKind::Check, 0.0, 0.0, 100.0, 100.0);
+        assert!(hit_test(&check, 0, 38.0, 100.0, 2.0), "the low corner");
+        assert!(hit_test(&check, 0, 100.0, 0.0, 2.0), "the long arm's end");
+        assert!(!hit_test(&check, 0, 80.0, 90.0, 2.0));
+    }
+
+    #[test]
+    fn shapes_save_as_clean_stroked_paths() {
+        let dir = temp_test_dir("shapes");
+        let src = dir.join("in.pdf");
+        let dst = dir.join("out.pdf");
+        make_minimal_pdf(&src);
+        let red = [217, 48, 37];
+        let shape = |kind, x0, y0, x1, y1| PdfAnnotation::Shape { page: 0, kind, x0, y0, x1, y1, stroke_width: 4.0, color: red };
+        let anns = vec![
+            // Dragged from bottom-right to top-left: the box is the same.
+            shape(ShapeKind::Rectangle, 200.0, 160.0, 100.0, 100.0),
+            shape(ShapeKind::Oval, 300.0, 100.0, 400.0, 160.0),
+            shape(ShapeKind::Line, 100.0, 300.0, 200.0, 300.0),
+            shape(ShapeKind::Arrow, 100.0, 400.0, 200.0, 400.0),
+            shape(ShapeKind::Check, 300.0, 300.0, 340.0, 340.0),
+            PdfAnnotation::Shape { page: 0, kind: ShapeKind::Line, x0: f32::NAN, y0: 0.0, x1: 1.0, y1: 1.0, stroke_width: 4.0, color: red },
+        ];
+        save_annotations_to_pdf(src.to_str().unwrap(), dst.to_str().unwrap(), &[(816.0, 1056.0)], &anns).unwrap();
+
+        let reloaded = Document::load(&dst).expect("saved PDF parses");
+        let pid = *reloaded.get_pages().get(&1).unwrap();
+        let contents = reloaded.get_object(pid).unwrap().as_dict().unwrap().get(b"Contents").unwrap().as_array().unwrap().clone();
+        let ov = reloaded.get_object(contents[2].as_reference().unwrap()).unwrap().as_stream().unwrap();
+        let s = String::from_utf8_lossy(&ov.content).into_owned();
+        assert!(!s.contains("NaN") && !s.contains("inf"), "{s}");
+        // 816 DIP -> 612 pt: scale 0.75, y flipped on 792 pt.
+        assert!(s.contains("0.851 0.188 0.145 RG 3.00 w 1 J 1 j 75.00 672.00 75.00 45.00 re S Q"), "rectangle: {s}");
+        assert_eq!(s.matches(" c ").count(), 4, "the oval is four Bezier curves: {s}");
+        assert!(s.contains("300.00 694.50 m 300.00 706.93 "), "oval starts at the right and curves up: {s}");
+        assert!(s.contains("h S Q"), "the oval closes: {s}");
+        assert!(s.contains("75.00 567.00 m 150.00 567.00 l S Q"), "line: {s}");
+        assert!(s.contains("75.00 492.00 m 150.00 492.00 l S "), "arrow shaft: {s}");
+        assert!(s.contains("225.00 550.50 m 236.40 537.00 l 255.00 567.00 l S Q"), "check mark: {s}");
+        assert_eq!(s.matches(" RG ").count(), 5, "one stroke group per finite shape: {s}");
+        let q = s.matches("q ").count() + s.matches("q\n").count();
+        let big_q = s.matches("Q").count();
+        assert_eq!(big_q, q + 1, "every q has its Q, plus the Q that closes the page's own q: {s}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_undoes_and_redoes_add_remove_and_replace() {
+        let ink = |x: f32| PdfAnnotation::Ink { page: 0, points: vec![(x, 0.0), (x, 10.0)], stroke_width: 2.0, color: [0, 0, 0] };
+        let mut anns = Vec::new();
+        let mut h = History::default();
+        assert!(!h.can_undo() && !h.can_redo());
+        assert!(!h.undo(&mut anns) && !h.redo(&mut anns));
+        h.add(&mut anns, ink(1.0));
+        h.add(&mut anns, ink(2.0));
+        h.add(&mut anns, ink(3.0));
+        assert_eq!(h.remove(&mut anns, 1), Some(ink(2.0)));
+        assert_eq!(h.remove(&mut anns, 9), None, "a bad index changes nothing");
+        anns[0] = ink(5.0);
+        h.replaced(0, ink(1.0), ink(5.0));
+        h.replaced(0, ink(5.0), ink(5.0));
+        assert_eq!(anns, vec![ink(5.0), ink(3.0)]);
+
+        assert!(h.undo(&mut anns));
+        assert_eq!(anns, vec![ink(1.0), ink(3.0)], "undo the move");
+        assert!(h.undo(&mut anns));
+        assert_eq!(anns, vec![ink(1.0), ink(2.0), ink(3.0)], "undo the erase puts it back in place");
+        assert!(h.can_redo());
+        assert!(h.redo(&mut anns));
+        assert_eq!(anns, vec![ink(1.0), ink(3.0)]);
+        assert!(h.redo(&mut anns));
+        assert_eq!(anns, vec![ink(5.0), ink(3.0)]);
+        assert!(!h.redo(&mut anns));
+        while h.undo(&mut anns) {}
+        assert!(anns.is_empty(), "undo all empties the list");
+        assert!(h.redo(&mut anns));
+        assert_eq!(anns, vec![ink(1.0)]);
+        h.add(&mut anns, ink(7.0));
+        assert!(!h.can_redo(), "a new change clears redo");
+
+        for i in 0..(History::MAX + 20) {
+            h.add(&mut anns, ink(i as f32));
+        }
+        let mut n = 0;
+        while h.undo(&mut anns) {
+            n += 1;
+        }
+        assert_eq!(n, History::MAX);
+        h.clear();
+        assert!(!h.can_undo() && !h.can_redo());
     }
 }

@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Ribbon height at 96 DPI.
-pub const RIBBON_H: i32 = 92;
+pub const RIBBON_H: i32 = ribbon::HEIGHT;
 /// Drives the editor without the mouse (UI tests): wparam = command, lparam = argument.
 pub const WM_IMAGE_CMD: u32 = WM_APP + 50;
 /// From the text box: wparam 1 = commit, 0 = cancel.
@@ -426,30 +426,14 @@ fn layout(es: &EditState, width: i32, dpi: u32) -> Layout {
         it.push((Hit::EditColors, rc(x0 + s(204), top, s(44), full)));
         s(90 + 204 + 44)
     });
-    let h = s(RIBBON_H);
     let total = x - gap * 2 + s(6);
-    let mut l = Layout { items, groups, clip: rc(0, 0, width, h), scroll_max: 0 };
-    if total > width {
-        // Too narrow (for example with the folder pane open): scroll the groups between two arrows.
-        let aw = s(16);
-        let view = (width - aw * 2).max(1);
-        l.scroll_max = total - view;
-        let dx = aw - es.ribbon_scroll.clamp(0, l.scroll_max);
-        for (_, r) in &mut l.items {
-            r.left += dx;
-            r.right += dx;
-        }
-        for g in &mut l.groups {
-            g.1 += dx;
-            g.2 += dx;
-        }
-        l.clip = rc(aw, 0, view, h);
-        let clip = l.clip;
-        l.items.retain(|(_, r)| r.right > clip.left && r.left < clip.right);
-        l.items.push((Hit::ScrollLeft, rc(0, s(4), aw, s(60))));
-        l.items.push((Hit::ScrollRight, rc(width - aw, s(4), aw, s(60))));
+    // Too narrow (for example with the folder pane open): scroll the groups between two arrows.
+    let ov = ribbon::overflow(&mut items, &mut groups, total, width, es.ribbon_scroll, dpi);
+    if ov.scroll_max > 0 {
+        items.push((Hit::ScrollLeft, ov.left));
+        items.push((Hit::ScrollRight, ov.right));
     }
-    l
+    Layout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max }
 }
 
 unsafe fn ribbon_layout_of(hwnd: HWND, es: &EditState) -> Layout {
@@ -588,39 +572,15 @@ fn icon_ops(id: u32) -> Vec<Op> {
         ],
         IC_OUTLINE => vec![Op::Line(vec![(3.0, 5.0), (17.0, 5.0), (17.0, 15.0), (3.0, 15.0)], true, 1.6)],
         IC_FILLSHAPE => vec![Op::Fill(vec![(3.0, 5.0), (17.0, 5.0), (17.0, 15.0), (3.0, 15.0)])],
-        IC_WHEEL => {
-            let mut v = Vec::new();
-            for k in 0..12 {
-                let (a0, a1) = (k as f32 * 30.0 - 90.0, k as f32 * 30.0 - 58.0);
-                let mut p = vec![(10.0, 10.0)];
-                p.extend(arc(10.0, 10.0, 8.5, a0, a1));
-                v.push(Op::FillColor(p, hue(k as f32 * 30.0)));
-            }
-            v.push(Op::FillColor(circle(10.0, 10.0, 3.0, 3.0), 0xFFFF_FFFF));
-            v
-        }
+        IC_WHEEL => ribbon::wheel_ops(),
         IC_CHEVRON => ribbon::chevron_ops(),
         IC_UP => vec![Op::Line(vec![(5.0, 12.0), (10.0, 7.0), (15.0, 12.0)], false, 1.6)],
         IC_DOWN => vec![Op::Line(vec![(5.0, 8.0), (10.0, 13.0), (15.0, 8.0)], false, 1.6)],
-        IC_LEFT => vec![Op::Line(vec![(12.0, 5.0), (7.0, 10.0), (12.0, 15.0)], false, 1.6)],
-        IC_RIGHT => vec![Op::Line(vec![(8.0, 5.0), (13.0, 10.0), (8.0, 15.0)], false, 1.6)],
+        IC_LEFT => ribbon::arrow_ops(true),
+        IC_RIGHT => ribbon::arrow_ops(false),
         id if id >= IC_SHAPE0 => shape_icon((id - IC_SHAPE0) as usize),
         _ => Vec::new(),
     }
-}
-
-/// A fully saturated color at a hue (degrees).
-fn hue(h: f32) -> Rgba {
-    let x = 1.0 - ((h / 60.0) % 2.0 - 1.0).abs();
-    let (r, g, b) = match (h / 60.0) as i32 % 6 {
-        0 => (1.0, x, 0.0),
-        1 => (x, 1.0, 0.0),
-        2 => (0.0, 1.0, x),
-        3 => (0.0, x, 1.0),
-        4 => (x, 0.0, 1.0),
-        _ => (1.0, 0.0, x),
-    };
-    ie::rgba((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255)
 }
 
 fn draw_icon(dc: HDC, r: RECT, id: u32, px: i32, color: u32) {
@@ -634,19 +594,12 @@ pub unsafe fn paint_ribbon(dc: HDC, st: &mut State, width: i32, dpi: u32) {
     let es = es(st);
     let s = |v: i32| muldiv(v, dpi as i32, 96);
     let col = ribbon::colors();
-    let h = s(RIBBON_H);
-    theme::fill(dc, &rc(0, 0, width, h), col.bg);
-    theme::fill(dc, &rc(0, h - 1, width, 1), theme::palette().line);
+    ribbon::paint_frame(dc, width, dpi);
     let l = layout(es, width, dpi);
-    let font = theme::font(theme::ui_face(), 12, dpi);
+    let font = ribbon::group_font(dpi);
     let saved = SaveDC(dc);
     IntersectClipRect(dc, l.clip.left, l.clip.top, l.clip.right, l.clip.bottom);
-    for (i, (label, x0, x1)) in l.groups.iter().enumerate() {
-        ribbon::label(dc, RECT { left: x0 - s(6), top: s(66), right: x1 + s(6), bottom: s(86) }, &label.replace('&', ""), font, col.label);
-        if i + 1 < l.groups.len() {
-            ribbon::separator(dc, x1 + s(10), s(8), s(84));
-        }
-    }
+    ribbon::paint_groups(dc, &l.groups, font, dpi);
     let has_sel = es.editor.selection().is_some();
     let big = s(24);
     let mid = s(18);
@@ -734,14 +687,12 @@ pub unsafe fn paint_ribbon(dc: HDC, st: &mut State, width: i32, dpi: u32) {
     RestoreDC(dc, saved);
     let scroll = es.ribbon_scroll.clamp(0, l.scroll_max);
     for (hit, r) in &l.items {
-        let (id, live) = match hit {
-            Hit::ScrollLeft => (IC_LEFT, scroll > 0),
-            Hit::ScrollRight => (IC_RIGHT, scroll < l.scroll_max),
+        let (left, live) = match hit {
+            Hit::ScrollLeft => (true, scroll > 0),
+            Hit::ScrollRight => (false, scroll < l.scroll_max),
             _ => continue,
         };
-        let state = BtnState { hover: live && es.hover == Some(*hit), pressed: false, selected: false };
-        ribbon::button_bg(dc, *r, state, s(4));
-        draw_icon(dc, *r, id, s(12), if live { col.text } else { col.label });
+        ribbon::paint_arrow(dc, *r, left, live, es.hover == Some(*hit), dpi);
     }
     DeleteObject(font);
 }
@@ -1007,21 +958,14 @@ unsafe fn set_color(hwnd: HWND, st: &mut State, c: Rgba, right: bool) {
 }
 
 unsafe fn edit_colors(hwnd: HWND, st: &mut State) {
-    use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
     let e = es(st);
     let init = if e.slot2 { e.editor.color2 } else { e.editor.color1 };
     let mut cust = e.cust16;
-    let mut cc: CHOOSECOLORW = std::mem::zeroed();
-    cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
-    cc.hwndOwner = GetParent(hwnd);
-    cc.rgbResult = ie::colorref(init);
-    cc.lpCustColors = cust.as_mut_ptr();
-    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
-    let ok = ChooseColorW(&mut cc) != 0;
+    let picked = ribbon::choose_color(GetParent(hwnd), ie::colorref(init), &mut cust);
     let e = es(st);
     e.cust16 = cust;
-    if ok {
-        let c = ie::from_colorref(cc.rgbResult);
+    if let Some(cref) = picked {
+        let c = ie::from_colorref(cref);
         if !e.custom.contains(&Some(c)) {
             e.custom.rotate_right(1);
             e.custom[0] = Some(c);

@@ -1,10 +1,13 @@
 //! Native Windows 10/11 Direct2D PDF viewer with Firefox-style basic editing and printing.
 //! Uses built-in Windows.Data.Pdf (PdfDocument) + Win32 COM PdfCreateRenderer ->
 //! IPdfRendererNative::RenderPageToDeviceContext directly into Direct2D, and lopdf
-//! (src/pdf_edit.rs) to save Text, Draw (Ink), and Highlight annotations back into PDFs.
+//! (src/pdf_edit.rs) to save Text, Draw (Ink), Highlight, Image and Shape annotations
+//! back into PDFs. The ribbon at the top (Navigate, Annotate, Style, Colors, Actions)
+//! uses the Windows 11 Paint look of src/ribbon.rs, as the image editor does.
 
-use crate::pdf_edit::{self, PdfAnnotation};
-use crate::{dialogs, muldiv, theme, wide};
+use crate::pdf_edit::{self, History, PdfAnnotation, ShapeKind};
+use crate::ribbon::{self, arc, circle, BtnState, Op};
+use crate::{dialogs, i18n, muldiv, theme, wide};
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 use windows::core::{Interface, HRESULT, HSTRING};
@@ -40,11 +43,12 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Controls::SetScrollInfo;
+use windows_sys::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -55,11 +59,13 @@ pub const WM_PDF_SAVE: u32 = WM_APP + 14;
 /// Posted to main window when user clicks Print on the PDF toolbar.
 pub const WM_PDF_PRINT: u32 = WM_APP + 15;
 
+/// Drives the view without the mouse (UI tests): wparam = command, lparam = argument (`test_cmd`).
+pub const WM_PDF_CMD: u32 = WM_APP + 52;
+
 const WM_PDF_COMMIT_TEXT: u32 = WM_APP + 30;
 const WM_PDF_CANCEL_TEXT: u32 = WM_APP + 31;
 
 const CLASS: &str = "RENotepadPdfView";
-const TOOLBAR_H: i32 = 34;
 const MIN_ZOOM: f64 = 0.25;
 const MAX_ZOOM: f64 = 8.0; // >400% crisp vector zoom
 const PAGE_GAP: i32 = 16;
@@ -67,12 +73,26 @@ const CANVAS_PAD: i32 = 20;
 const MAX_FULL_PAGE_DIM: u32 = 2800;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-const SWATCH_COLORS: [[u8; 3]; 4] = [
-    [31, 31, 31],   // Ink Black
-    [217, 48, 37],  // Red
-    [26, 115, 232], // Blue
-    [251, 192, 45], // Highlight Yellow
+/// The ten colors of the Colors group (two rows of five).
+const PALETTE: [[u8; 3]; 10] = [
+    [31, 31, 31],    // Ink black
+    [217, 48, 37],   // Red
+    [26, 115, 232],  // Blue
+    [251, 192, 45],  // Highlight yellow
+    [52, 168, 83],   // Green
+    [255, 109, 0],   // Orange
+    [142, 36, 170],  // Purple
+    [0, 172, 193],   // Teal
+    [128, 128, 128], // Gray
+    [255, 255, 255], // White
 ];
+const BLACK: [u8; 3] = PALETTE[0];
+const YELLOW: [u8; 3] = PALETTE[3];
+/// Stroke widths (page DIPs) of Draw and Shapes.
+const STROKES: [f32; 3] = [2.0, 4.0, 8.0];
+/// Text sizes in points.
+const FONT_PTS: [i32; 6] = [10, 12, 14, 18, 24, 36];
+const CUSTOM_SLOTS: usize = 5;
 
 pub fn is_pdf(path: &str) -> bool {
     std::path::Path::new(path)
@@ -88,35 +108,335 @@ pub enum ZoomMode {
     Manual(f64),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PdfTool {
     Pan,
     Text,
     Draw,
     Highlight,
     Erase,
+    Shape,
 }
 
 impl PdfTool {
-    fn label(self) -> &'static str {
+    const ALL: [PdfTool; 6] = [PdfTool::Pan, PdfTool::Text, PdfTool::Draw, PdfTool::Highlight, PdfTool::Erase, PdfTool::Shape];
+
+    fn name(self) -> &'static str {
+        let t = i18n::tr();
         match self {
-            PdfTool::Pan => "Hand",
-            PdfTool::Text => "Text",
-            PdfTool::Draw => "Draw",
-            PdfTool::Highlight => "Highlight",
-            PdfTool::Erase => "Erase",
+            PdfTool::Pan => t.pdf_tool_hand,
+            PdfTool::Text => t.pdf_tool_text,
+            PdfTool::Draw => t.pdf_tool_draw,
+            PdfTool::Highlight => t.pdf_tool_highlight,
+            PdfTool::Erase => t.pdf_tool_eraser,
+            PdfTool::Shape => t.pdf_tool_shapes,
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum ToolbarHit {
+/// A button (or label) of the ribbon.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
     Tool(PdfTool),
     Image,
-    Color(usize),
+    ShapeKind(usize),
+    ZoomOut,
+    /// The zoom percent; a click sets 100%.
+    ZoomLabel,
+    ZoomIn,
+    FitWidth,
+    PrevPage,
+    /// "page / pages": text only, never a click target.
+    PageLabel,
+    NextPage,
+    Stroke(usize),
+    FontSize,
+    ActiveColor,
+    Palette(usize),
+    Custom(usize),
+    EditColors,
     Undo,
+    Redo,
     Save,
     Print,
+    /// The arrows at the ends of a ribbon too wide for the view.
+    ScrollLeft,
+    ScrollRight,
+}
+
+fn shape_name(i: usize) -> String {
+    i18n::tr().pdf_shape_names.split('|').nth(i).unwrap_or("").to_string()
+}
+
+fn hit_name(h: Hit) -> String {
+    let t = i18n::tr();
+    let s = match h {
+        Hit::Tool(tool) => tool.name(),
+        Hit::Image => t.pdf_insert_image,
+        Hit::ShapeKind(i) => return shape_name(i),
+        Hit::ZoomOut => t.pdf_zoom_out,
+        Hit::ZoomLabel => t.pdf_zoom_reset,
+        Hit::ZoomIn => t.pdf_zoom_in,
+        Hit::FitWidth => t.pdf_fit_width,
+        Hit::PrevPage => t.pdf_prev_page,
+        Hit::PageLabel => t.pdf_group_navigate,
+        Hit::NextPage => t.pdf_next_page,
+        Hit::Stroke(i) => return t.pdf_stroke.replace("{n}", &STROKES[i].to_string()),
+        Hit::FontSize => t.pdf_font_size,
+        Hit::ActiveColor => t.pdf_active_color,
+        Hit::Palette(i) => return format!("#{:02X}{:02X}{:02X}", PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]),
+        Hit::Custom(_) | Hit::EditColors => t.pdf_edit_colors,
+        Hit::Undo => t.pdf_undo,
+        Hit::Redo => t.pdf_redo,
+        Hit::Save => t.pdf_save,
+        Hit::Print => t.pdf_print,
+        Hit::ScrollLeft => t.img_scroll_left,
+        Hit::ScrollRight => t.img_scroll_right,
+    };
+    s.to_string()
+}
+
+/// The ribbon's buttons and groups for one width.
+struct RibbonLayout {
+    items: Vec<(Hit, RECT)>,
+    groups: Vec<(&'static str, i32, i32)>,
+    /// Where the groups may paint: the whole ribbon, or the part between the scroll arrows.
+    clip: RECT,
+    /// 0 = the ribbon fits; else the largest `ribbon_scroll`.
+    scroll_max: i32,
+}
+
+fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+type Items = Vec<(Hit, RECT)>;
+
+/// Lays out the five groups at `dpi` for a view `width` px wide, scrolled by `scroll` px.
+fn ribbon_layout(width: i32, dpi: u32, scroll: i32) -> RibbonLayout {
+    let s = |v: i32| muldiv(v, dpi as i32, 96);
+    let t = i18n::tr();
+    let (top, row2, small, full, gap) = (s(4), s(36), s(28), s(60), s(10));
+    let mut items: Items = Vec::new();
+    let mut groups = Vec::new();
+    let mut x = s(6);
+    let mut group = |items: &mut Items, x: &mut i32, label: &'static str, f: &dyn Fn(&mut Items, i32) -> i32| {
+        let w = f(items, *x);
+        groups.push((label, *x, *x + w));
+        *x += w + gap * 2;
+    };
+    group(&mut items, &mut x, t.pdf_group_navigate, &|it, x| {
+        it.push((Hit::Tool(PdfTool::Pan), rc(x, top, s(44), full)));
+        let x2 = x + s(48);
+        it.push((Hit::ZoomOut, rc(x2, top, s(28), small)));
+        it.push((Hit::ZoomLabel, rc(x2 + s(30), top, s(48), small)));
+        it.push((Hit::ZoomIn, rc(x2 + s(80), top, s(28), small)));
+        it.push((Hit::FitWidth, rc(x2 + s(110), top, s(28), small)));
+        it.push((Hit::PrevPage, rc(x2, row2, s(28), small)));
+        it.push((Hit::PageLabel, rc(x2 + s(30), row2, s(78), small)));
+        it.push((Hit::NextPage, rc(x2 + s(110), row2, s(28), small)));
+        s(48 + 138)
+    });
+    group(&mut items, &mut x, t.pdf_group_annotate, &|it, x| {
+        let grid = [Hit::Tool(PdfTool::Text), Hit::Tool(PdfTool::Draw), Hit::Tool(PdfTool::Highlight), Hit::Tool(PdfTool::Erase), Hit::Image, Hit::Tool(PdfTool::Shape)];
+        for (i, h) in grid.into_iter().enumerate() {
+            let (col, row) = ((i % 3) as i32, i / 3);
+            it.push((h, rc(x + col * s(34), if row == 0 { top } else { row2 }, s(32), small)));
+        }
+        let xg = x + s(106);
+        for i in 0..ShapeKind::ALL.len() {
+            let (col, row) = ((i % 2) as i32, (i / 2) as i32);
+            it.push((Hit::ShapeKind(i), rc(xg + col * s(20), top + row * s(20), s(20), s(20))));
+        }
+        s(106 + 40)
+    });
+    group(&mut items, &mut x, t.pdf_group_style, &|it, x| {
+        for i in 0..STROKES.len() {
+            it.push((Hit::Stroke(i), rc(x + i as i32 * s(32), top, s(30), small)));
+        }
+        it.push((Hit::FontSize, rc(x, row2, s(94), small)));
+        s(94)
+    });
+    group(&mut items, &mut x, t.pdf_group_colors, &|it, x| {
+        it.push((Hit::ActiveColor, rc(x, top, s(42), full)));
+        let x0 = x + s(46);
+        for i in 0..PALETTE.len() {
+            let (col, row) = ((i % 5) as i32, (i / 5) as i32);
+            it.push((Hit::Palette(i), rc(x0 + col * s(20), top + row * s(20), s(20), s(20))));
+        }
+        for j in 0..CUSTOM_SLOTS {
+            it.push((Hit::Custom(j), rc(x0 + j as i32 * s(20), top + s(40), s(20), s(20))));
+        }
+        it.push((Hit::EditColors, rc(x0 + s(104), top, s(44), full)));
+        s(46 + 104 + 44)
+    });
+    group(&mut items, &mut x, t.pdf_group_actions, &|it, x| {
+        it.push((Hit::Undo, rc(x, top, s(32), small)));
+        it.push((Hit::Redo, rc(x + s(34), top, s(32), small)));
+        it.push((Hit::Save, rc(x, row2, s(32), small)));
+        it.push((Hit::Print, rc(x + s(34), row2, s(32), small)));
+        s(66)
+    });
+    let total = x - gap * 2 + s(6);
+    let ov = ribbon::overflow(&mut items, &mut groups, total, width, scroll, dpi);
+    if ov.scroll_max > 0 {
+        items.push((Hit::ScrollLeft, ov.left));
+        items.push((Hit::ScrollRight, ov.right));
+    }
+    RibbonLayout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max }
+}
+
+// ------------------------------------------------------------------ ribbon icons
+
+/// Icon ids, in a range of their own in ribbon.rs's shared icon cache.
+const IC_BASE: u32 = 0x5044_0000;
+const IC_HAND: u32 = IC_BASE + 1;
+const IC_ZOOM_OUT: u32 = IC_BASE + 2;
+const IC_ZOOM_IN: u32 = IC_BASE + 3;
+const IC_FIT_WIDTH: u32 = IC_BASE + 4;
+const IC_PREV: u32 = IC_BASE + 5;
+const IC_NEXT: u32 = IC_BASE + 6;
+const IC_TEXT: u32 = IC_BASE + 7;
+const IC_DRAW: u32 = IC_BASE + 8;
+const IC_HIGHLIGHT: u32 = IC_BASE + 9;
+const IC_ERASER: u32 = IC_BASE + 10;
+const IC_IMAGE: u32 = IC_BASE + 11;
+const IC_WHEEL: u32 = IC_BASE + 12;
+const IC_UNDO: u32 = IC_BASE + 13;
+const IC_REDO: u32 = IC_BASE + 14;
+const IC_SAVE: u32 = IC_BASE + 15;
+const IC_PRINT: u32 = IC_BASE + 16;
+const IC_CHEVRON: u32 = IC_BASE + 17;
+const IC_SHAPE0: u32 = IC_BASE + 0x100;
+const IC_STROKE0: u32 = IC_BASE + 0x200;
+
+fn mirror(ops: Vec<Op>) -> Vec<Op> {
+    let flip = |p: Vec<(f32, f32)>| p.into_iter().map(|(x, y)| (ribbon::GRID - x, y)).collect();
+    ops.into_iter()
+        .map(|op| match op {
+            Op::Line(p, c, w) => Op::Line(flip(p), c, w),
+            Op::Fill(p) => Op::Fill(flip(p)),
+            Op::FillColor(p, c) => Op::FillColor(flip(p), c),
+            Op::LineColor(p, c, w, col) => Op::LineColor(flip(p), c, w, col),
+        })
+        .collect()
+}
+
+fn magnifier(plus: bool) -> Vec<Op> {
+    let mut v = vec![
+        Op::Line(circle(8.5, 8.5, 5.5, 5.5), true, 1.5),
+        Op::Line(vec![(12.5, 12.5), (18.0, 18.0)], false, 2.2),
+        Op::Line(vec![(6.0, 8.5), (11.0, 8.5)], false, 1.5),
+    ];
+    if plus {
+        v.push(Op::Line(vec![(8.5, 6.0), (8.5, 11.0)], false, 1.5));
+    }
+    v
+}
+
+fn shape_icon(kind: ShapeKind) -> Vec<Op> {
+    let w = 1.5;
+    match kind {
+        ShapeKind::Line => vec![Op::Line(vec![(3.0, 17.0), (17.0, 3.0)], false, w)],
+        ShapeKind::Arrow => vec![Op::Line(vec![(3.0, 17.0), (14.5, 5.5)], false, w), Op::Fill(vec![(17.5, 2.5), (10.0, 4.5), (15.5, 10.0)])],
+        ShapeKind::Rectangle => vec![Op::Line(vec![(3.0, 5.0), (17.0, 5.0), (17.0, 15.0), (3.0, 15.0)], true, w)],
+        ShapeKind::Oval => vec![Op::Line(circle(10.0, 10.0, 7.5, 5.5), true, w)],
+        ShapeKind::Check => vec![Op::Line(vec![(3.0, 10.5), (8.0, 15.5), (17.0, 4.5)], false, 1.8)],
+    }
+}
+
+fn icon_ops(id: u32) -> Vec<Op> {
+    let w = 1.5;
+    match id {
+        IC_HAND => vec![
+            Op::Line(vec![(6.5, 10.0), (6.5, 4.5)], false, 2.0),
+            Op::Line(vec![(9.5, 9.0), (9.5, 3.0)], false, 2.0),
+            Op::Line(vec![(12.5, 9.0), (12.5, 3.5)], false, 2.0),
+            Op::Line(vec![(15.5, 10.0), (15.5, 5.5)], false, 2.0),
+            Op::Line(vec![(6.5, 10.0), (15.5, 10.0), (15.5, 13.5), (12.5, 18.0), (8.0, 18.0), (3.0, 12.0), (4.5, 10.5)], true, w),
+        ],
+        IC_ZOOM_OUT => magnifier(false),
+        IC_ZOOM_IN => magnifier(true),
+        IC_FIT_WIDTH => vec![
+            Op::Line(vec![(2.5, 4.0), (2.5, 16.0)], false, w),
+            Op::Line(vec![(17.5, 4.0), (17.5, 16.0)], false, w),
+            Op::Line(vec![(5.5, 10.0), (14.5, 10.0)], false, w),
+            Op::Line(vec![(8.0, 7.5), (5.5, 10.0), (8.0, 12.5)], false, w),
+            Op::Line(vec![(12.0, 7.5), (14.5, 10.0), (12.0, 12.5)], false, w),
+        ],
+        IC_PREV => vec![Op::Line(vec![(5.0, 12.5), (10.0, 7.5), (15.0, 12.5)], false, 1.6)],
+        IC_NEXT => vec![Op::Line(vec![(5.0, 7.5), (10.0, 12.5), (15.0, 7.5)], false, 1.6)],
+        IC_TEXT => vec![Op::Line(vec![(4.0, 17.0), (10.0, 3.0), (16.0, 17.0)], false, 1.7), Op::Line(vec![(6.5, 12.0), (13.5, 12.0)], false, 1.7)],
+        IC_DRAW => vec![
+            Op::Line(vec![(3.0, 14.0), (4.5, 9.5), (12.5, 1.5), (15.5, 4.5), (7.5, 12.5)], true, w),
+            Op::Fill(vec![(3.0, 14.0), (4.0, 11.0), (6.0, 13.0)]),
+            Op::Line(vec![(3.0, 18.0), (7.0, 16.0), (11.0, 18.0), (15.0, 16.0), (18.0, 17.5)], false, 1.3),
+        ],
+        IC_HIGHLIGHT => vec![
+            Op::Line(vec![(6.0, 12.0), (13.0, 3.0), (17.0, 6.5), (10.0, 15.5)], true, w),
+            Op::Fill(vec![(6.0, 12.0), (10.0, 15.5), (7.0, 17.0), (4.5, 14.5)]),
+            Op::FillColor(vec![(9.0, 17.5), (18.5, 17.5), (18.5, 19.5), (9.0, 19.5)], 0xFFFB_C02D),
+        ],
+        IC_ERASER => vec![
+            Op::Line(vec![(2.5, 12.5), (10.5, 4.5), (16.5, 10.5), (8.5, 18.5)], true, w),
+            Op::Fill(vec![(2.5, 12.5), (6.5, 8.5), (12.5, 14.5), (8.5, 18.5)]),
+            Op::Line(vec![(9.0, 18.5), (18.0, 18.5)], false, 1.2),
+        ],
+        IC_IMAGE => vec![
+            Op::Line(vec![(2.5, 4.0), (17.5, 4.0), (17.5, 16.0), (2.5, 16.0)], true, w),
+            Op::Fill(vec![(4.0, 14.8), (8.5, 9.5), (11.5, 12.8), (13.5, 10.8), (16.0, 14.8)]),
+            Op::Fill(circle(13.5, 7.5, 1.6, 1.6)),
+        ],
+        IC_WHEEL => ribbon::wheel_ops(),
+        IC_UNDO => {
+            let mut p = vec![(5.0, 8.0), (12.0, 8.0)];
+            p.extend(arc(12.0, 12.0, 4.0, -90.0, 90.0));
+            p.push((7.0, 16.0));
+            vec![Op::Line(p, false, 1.6), Op::Line(vec![(8.0, 4.5), (4.5, 8.0), (8.0, 11.5)], false, 1.6)]
+        }
+        IC_REDO => mirror(icon_ops(IC_UNDO)),
+        IC_SAVE => vec![
+            Op::Line(vec![(3.0, 3.0), (14.5, 3.0), (17.0, 5.5), (17.0, 17.0), (3.0, 17.0)], true, w),
+            Op::Line(vec![(6.5, 3.0), (6.5, 7.5), (13.0, 7.5), (13.0, 3.0)], false, 1.3),
+            Op::Line(vec![(6.0, 17.0), (6.0, 11.5), (14.0, 11.5), (14.0, 17.0)], false, 1.3),
+        ],
+        IC_PRINT => vec![
+            Op::Line(vec![(6.0, 7.5), (6.0, 2.5), (14.0, 2.5), (14.0, 7.5)], false, w),
+            Op::Line(vec![(5.5, 14.5), (2.5, 14.5), (2.5, 7.5), (17.5, 7.5), (17.5, 14.5), (14.5, 14.5)], false, w),
+            Op::Line(vec![(6.0, 12.0), (14.0, 12.0), (14.0, 17.5), (6.0, 17.5)], true, w),
+        ],
+        IC_CHEVRON => ribbon::chevron_ops(),
+        id if (IC_SHAPE0..IC_SHAPE0 + ShapeKind::ALL.len() as u32).contains(&id) => shape_icon(ShapeKind::ALL[(id - IC_SHAPE0) as usize]),
+        id if (IC_STROKE0..IC_STROKE0 + STROKES.len() as u32).contains(&id) => {
+            let wide_px = [1.2, 2.6, 4.6][(id - IC_STROKE0) as usize];
+            vec![Op::Line(vec![(3.0, 10.0), (17.0, 10.0)], false, wide_px)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn draw_icon(dc: HDC, r: RECT, id: u32, px: i32, color: u32) {
+    ribbon::icon(dc, r, id, px, color, &|| icon_ops(id));
+}
+
+/// A color as straight 0xAARRGGBB for ribbon swatches.
+fn argb(c: [u8; 3]) -> u32 {
+    0xFF00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
+}
+
+/// What the mouse is drawing now, painted over the page until it is committed.
+#[derive(Clone, Copy)]
+struct Live<'a> {
+    ink: Option<&'a (usize, Vec<(f32, f32)>)>,
+    hl: Option<(usize, f32, f32, f32, f32)>,
+    shape: Option<(usize, f32, f32, f32, f32)>,
+    kind: ShapeKind,
+    color: [u8; 3],
+    stroke: f32,
+}
+
+impl Live<'_> {
+    const NONE: Live<'static> = Live { ink: None, hl: None, shape: None, kind: ShapeKind::Line, color: BLACK, stroke: 2.0 };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -482,14 +802,28 @@ struct PdfState {
     back_buf: PdfBackBuffer,
     // Editing state
     tool: PdfTool,
-    color_idx: usize,
-    hover_btn: Option<ToolbarHit>,
+    color: [u8; 3],
+    /// Colors picked in the color dialog, newest first.
+    custom: [Option<[u8; 3]>; CUSTOM_SLOTS],
+    /// The color dialog's own 16 custom colors.
+    cust16: [u32; 16],
+    shape: ShapeKind,
+    stroke_idx: usize,
+    font_idx: usize,
+    hover_btn: Option<Hit>,
+    tracking: bool,
+    /// How far (px) the ribbon is scrolled left when it overflows the view.
+    ribbon_scroll: i32,
     annotations: Vec<PdfAnnotation>,
+    history: History,
     active_ink: Option<(usize, Vec<(f32, f32)>)>,
     active_hl: Option<(usize, f32, f32, f32, f32)>,
+    active_shape: Option<(usize, f32, f32, f32, f32)>,
     pending_text: Option<PendingText>,
     selected_ann: Option<usize>,
     image_drag: Option<ImageDrag>,
+    /// The dragged image as it was when the drag started (one undo step per drag).
+    drag_before: Option<PdfAnnotation>,
 }
 
 impl PdfState {
@@ -519,7 +853,7 @@ impl PdfState {
     }
 
     fn tb_h(&self) -> i32 {
-        if self.error.is_some() { 0 } else { self.s(TOOLBAR_H) }
+        if self.error.is_some() { 0 } else { self.s(ribbon::HEIGHT) }
     }
 
     fn dpi_factor(&self) -> f64 {
@@ -531,7 +865,222 @@ impl PdfState {
     }
 
     fn active_color(&self) -> [u8; 3] {
-        SWATCH_COLORS[self.color_idx.min(SWATCH_COLORS.len() - 1)]
+        self.color
+    }
+
+    fn stroke(&self) -> f32 {
+        STROKES[self.stroke_idx.min(STROKES.len() - 1)]
+    }
+
+    /// The text size in page DIPs (points * 96 / 72).
+    fn font_dip(&self) -> f32 {
+        FONT_PTS[self.font_idx.min(FONT_PTS.len() - 1)] as f32 * 96.0 / 72.0
+    }
+
+    fn live(&self) -> Live<'_> {
+        Live {
+            ink: self.active_ink.as_ref(),
+            hl: self.active_hl,
+            shape: self.active_shape,
+            kind: self.shape,
+            color: self.color,
+            stroke: self.stroke(),
+        }
+    }
+
+    fn layout(&self, width: i32) -> RibbonLayout {
+        ribbon_layout(width, self.dpi, self.ribbon_scroll)
+    }
+
+    /// A change of the annotations: repaint, and tell the app (title, status, menus).
+    unsafe fn changed(&self, hwnd: HWND) {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+    }
+
+    fn add(&mut self, ann: PdfAnnotation) -> usize {
+        self.history.add(&mut self.annotations, ann)
+    }
+
+    /// Removes the annotation at `pos` as one undo step, and keeps the selection on the same one.
+    fn remove_at(&mut self, pos: usize) {
+        if self.history.remove(&mut self.annotations, pos).is_some() {
+            self.selected_ann = match self.selected_ann {
+                Some(sel) if sel == pos => None,
+                Some(sel) if sel > pos => Some(sel - 1),
+                other => other,
+            };
+            self.image_drag = None;
+            self.drag_before = None;
+        }
+    }
+
+    /// Undo (`redo` false) or redo. A text box being typed is dropped first by undo.
+    unsafe fn undo_redo(&mut self, hwnd: HWND, redo: bool) -> bool {
+        if !redo && self.pending_text.is_some() {
+            self.cancel_pending_text(hwnd);
+            return true;
+        }
+        let done = if redo { self.history.redo(&mut self.annotations) } else { self.history.undo(&mut self.annotations) };
+        if done {
+            self.selected_ann = None;
+            self.image_drag = None;
+            self.drag_before = None;
+            self.changed(hwnd);
+        }
+        done
+    }
+
+    unsafe fn invalidate_ribbon(&self, hwnd: HWND) {
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut cr);
+        cr.bottom = self.tb_h();
+        InvalidateRect(hwnd, &cr, 0);
+    }
+
+    /// Scrolls an overflowing ribbon by `delta` px (negative = toward the left end).
+    unsafe fn scroll_ribbon(&mut self, hwnd: HWND, delta: i32) {
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut cr);
+        let max = self.layout(cr.right).scroll_max;
+        let next = (self.ribbon_scroll.clamp(0, max) + delta).clamp(0, max);
+        if next != self.ribbon_scroll {
+            self.ribbon_scroll = next;
+            self.hover_btn = None;
+            self.invalidate_ribbon(hwnd);
+        }
+    }
+
+    /// Sets the active color and keeps it in the custom row when it is not a palette color.
+    fn set_color(&mut self, c: [u8; 3]) {
+        self.color = c;
+        if !PALETTE.contains(&c) && !self.custom.contains(&Some(c)) {
+            self.custom.rotate_right(1);
+            self.custom[0] = Some(c);
+        }
+    }
+
+    unsafe fn edit_colors(&mut self, hwnd: HWND) {
+        let init = theme::rgb(self.color[0], self.color[1], self.color[2]);
+        let mut cust = self.cust16;
+        let picked = ribbon::choose_color(GetParent(hwnd), init, &mut cust);
+        self.cust16 = cust;
+        if let Some(c) = picked {
+            self.set_color([(c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8]);
+        }
+    }
+
+    unsafe fn pick_font_size(&mut self, hwnd: HWND, at: RECT) {
+        let t = i18n::tr();
+        let m = CreatePopupMenu();
+        for (i, pt) in FONT_PTS.iter().enumerate() {
+            let label = wide(&t.pdf_font_pt.replace("{n}", &pt.to_string()));
+            let flags = MF_STRING | if i == self.font_idx { MF_CHECKED } else { MF_UNCHECKED };
+            AppendMenuW(m, flags, i + 1, label.as_ptr());
+        }
+        let mut pt = POINT { x: at.left, y: at.bottom };
+        ClientToScreen(hwnd, &mut pt);
+        let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, hwnd, std::ptr::null()) as usize;
+        DestroyMenu(m);
+        if (1..=FONT_PTS.len()).contains(&cmd) {
+            self.font_idx = cmd - 1;
+        }
+    }
+
+    /// Scrolls so the next (or previous) page's top is at the top of the view.
+    /// Previous first goes to the top of the page in view when it is scrolled into.
+    unsafe fn step_page(&mut self, hwnd: HWND, forward: bool) {
+        let (_cw, _ch, rects) = self.sync_scrollbars(hwnd);
+        let pad = self.s(CANVAS_PAD) / 2;
+        let aligned = |i: usize| rects[i].top - pad;
+        // The page whose top is at or above the view's top edge (page 1 above the first page).
+        let cur = rects.iter().rposition(|r| r.top - pad <= self.scroll_y + 1);
+        let target = match (forward, cur) {
+            (true, None) => (rects.len() > 1).then_some(1),
+            (true, Some(c)) => Some(c + 1).filter(|&n| n < rects.len()),
+            (false, None) => None,
+            (false, Some(c)) if self.scroll_y > aligned(c) + 1 => Some(c),
+            (false, Some(c)) => c.checked_sub(1),
+        };
+        if let Some(i) = target {
+            self.scroll_y = aligned(i).max(0);
+            self.sync_scrollbars(hwnd);
+            self.changed(hwnd);
+        }
+    }
+
+    /// A click on the ribbon at `hit` (its rectangle is `at`).
+    unsafe fn ribbon_click(&mut self, hwnd: HWND, hit: Hit, at: RECT) {
+        let step = self.s(120);
+        match hit {
+            Hit::Tool(t) => {
+                self.select_tool(t);
+                if t != PdfTool::Pan {
+                    self.selected_ann = None;
+                }
+                self.changed(hwnd);
+            }
+            Hit::Image => {
+                let owner = GetParent(hwnd);
+                if let Some(img_path) = pick_image_file(owner) {
+                    if let Err(e) = self.insert_image_from_path(hwnd, &img_path) {
+                        dialogs::message_box(owner, crate::app::APP_NAME, &e, &[("OK", IDOK)]);
+                    }
+                }
+            }
+            Hit::ShapeKind(i) => {
+                self.shape = ShapeKind::ALL[i.min(ShapeKind::ALL.len() - 1)];
+                self.select_tool(PdfTool::Shape);
+                self.selected_ann = None;
+                self.changed(hwnd);
+            }
+            Hit::ZoomOut => self.zoom_by(hwnd, 0.8),
+            Hit::ZoomIn => self.zoom_by(hwnd, 1.25),
+            Hit::ZoomLabel => self.set_zoom_mode(hwnd, ZoomMode::Manual(1.0)),
+            Hit::FitWidth => self.set_zoom_mode(hwnd, ZoomMode::FitWidth),
+            Hit::PrevPage => self.step_page(hwnd, false),
+            Hit::NextPage => self.step_page(hwnd, true),
+            Hit::PageLabel => {}
+            Hit::Stroke(i) => {
+                self.stroke_idx = i.min(STROKES.len() - 1);
+                self.invalidate_ribbon(hwnd);
+            }
+            Hit::FontSize => {
+                self.pick_font_size(hwnd, at);
+                self.invalidate_ribbon(hwnd);
+            }
+            Hit::ActiveColor | Hit::EditColors => {
+                self.edit_colors(hwnd);
+                self.invalidate_ribbon(hwnd);
+            }
+            Hit::Palette(i) => {
+                self.color = PALETTE[i.min(PALETTE.len() - 1)];
+                self.invalidate_ribbon(hwnd);
+            }
+            Hit::Custom(j) => {
+                match self.custom.get(j).copied().flatten() {
+                    Some(c) => self.color = c,
+                    None => self.edit_colors(hwnd),
+                }
+                self.invalidate_ribbon(hwnd);
+            }
+            Hit::Undo => {
+                self.undo_redo(hwnd, false);
+            }
+            Hit::Redo => {
+                self.undo_redo(hwnd, true);
+            }
+            Hit::Save => {
+                if !self.annotations.is_empty() {
+                    PostMessageW(GetParent(hwnd), WM_PDF_SAVE, hwnd as usize, 0);
+                }
+            }
+            Hit::Print => {
+                PostMessageW(GetParent(hwnd), WM_PDF_PRINT, hwnd as usize, 0);
+            }
+            Hit::ScrollLeft => self.scroll_ribbon(hwnd, -step),
+            Hit::ScrollRight => self.scroll_ribbon(hwnd, step),
+        }
     }
 
     fn compute_scale(&self, vp_w: i32, canvas_h: i32) -> f64 {
@@ -675,82 +1224,28 @@ impl PdfState {
         None
     }
 
-    fn toolbar_items(&self, vp_w: i32) -> Vec<(ToolbarHit, RECT)> {
+    /// The page DIP point under (cx, cy) on page `page`, clamped to that page's edges.
+    fn page_point_clamped(&mut self, hwnd: HWND, page: usize, cx: i32, cy: i32) -> Option<(f32, f32)> {
         let tb_h = self.tb_h();
-        if tb_h <= 0 {
-            return Vec::new();
-        }
-        let compact = vp_w < self.s(600);
-        let mut out = Vec::with_capacity(16);
-        let pad_x = self.s(if compact { 6 } else { 8 });
-        let gap = self.s(if compact { 3 } else { 4 });
-        let btn_h = self.s(24);
-        let y0 = (tb_h - btn_h) / 2;
-        let y1 = y0 + btn_h;
+        let (_cw, _ch, rects) = self.sync_scrollbars(hwnd);
+        let r = rects.get(page)?;
+        let scale = self.effective_scale.max(0.01);
+        let doc_x = (cx + self.scroll_x).clamp(r.left, r.right);
+        let doc_y = (cy - tb_h + self.scroll_y).clamp(r.top, r.bottom);
+        Some((((doc_x - r.left) as f64 / scale) as f32, ((doc_y - r.top) as f64 / scale) as f32))
+    }
 
-        // Reserve right-aligned actions first so Save/Undo/Print stay accessible in narrow windows.
-        let mut right_items = Vec::with_capacity(3);
-        let mut rx = vp_w - pad_x;
-        let right_specs = if compact {
-            [(ToolbarHit::Print, 36), (ToolbarHit::Save, 44), (ToolbarHit::Undo, 40)]
-        } else {
-            [(ToolbarHit::Print, 46), (ToolbarHit::Save, 50), (ToolbarHit::Undo, 46)]
+    /// The end of an image move or resize: one undo step from where it started.
+    unsafe fn end_image_drag(&mut self, hwnd: HWND, drag: ImageDrag) {
+        let idx = match drag {
+            ImageDrag::Move { idx, .. } | ImageDrag::Resize { idx, .. } => idx,
         };
-        for (hit, w_dp) in right_specs {
-            let w = self.s(w_dp);
-            if rx - w >= pad_x {
-                right_items.push((hit, RECT { left: rx - w, top: y0, right: rx, bottom: y1 }));
-                rx -= w + gap;
+        if let (Some(before), Some(after)) = (self.drag_before.take(), self.annotations.get(idx).cloned()) {
+            if before != after {
+                self.history.replaced(idx, before, after);
+                self.changed(hwnd);
             }
         }
-        let max_left_x = rx - self.s(4);
-
-        let mut x = pad_x;
-        let left_specs: [(ToolbarHit, i32); 6] = if compact {
-            [
-                (ToolbarHit::Tool(PdfTool::Pan), 38),
-                (ToolbarHit::Tool(PdfTool::Text), 36),
-                (ToolbarHit::Tool(PdfTool::Draw), 38),
-                (ToolbarHit::Tool(PdfTool::Highlight), 30),
-                (ToolbarHit::Tool(PdfTool::Erase), 40),
-                (ToolbarHit::Image, 34),
-            ]
-        } else {
-            [
-                (ToolbarHit::Tool(PdfTool::Pan), 46),
-                (ToolbarHit::Tool(PdfTool::Text), 42),
-                (ToolbarHit::Tool(PdfTool::Draw), 44),
-                (ToolbarHit::Tool(PdfTool::Highlight), 62),
-                (ToolbarHit::Tool(PdfTool::Erase), 46),
-                (ToolbarHit::Image, 48),
-            ]
-        };
-        for (hit, w_dp) in left_specs {
-            let w = self.s(w_dp);
-            if x + w <= max_left_x {
-                out.push((hit, RECT { left: x, top: y0, right: x + w, bottom: y1 }));
-                x += w + gap;
-            }
-        }
-
-        // Color swatches (hidden only if window is extremely narrow)
-        let sw_sz = self.s(if compact { 14 } else { 18 });
-        let sw_gap = self.s(if compact { 4 } else { 5 });
-        let sw_total = (SWATCH_COLORS.len() as i32) * (sw_sz + sw_gap);
-        if x + self.s(4) + sw_total <= max_left_x {
-            x += self.s(4);
-            let sy0 = (tb_h - sw_sz) / 2;
-            for i in 0..SWATCH_COLORS.len() {
-                out.push((
-                    ToolbarHit::Color(i),
-                    RECT { left: x, top: sy0, right: x + sw_sz, bottom: sy0 + sw_sz },
-                ));
-                x += sw_sz + sw_gap;
-            }
-        }
-
-        out.extend(right_items);
-        out
     }
 
     fn insert_image_from_path(&mut self, hwnd: HWND, path: &str) -> Result<(), String> {
@@ -795,7 +1290,7 @@ impl PdfState {
         let x_dip = (cx_dip - w_dip * 0.5).clamp(4.0, (pw_f - w_dip - 4.0).max(4.0));
         let y_dip = (cy_dip - h_dip * 0.5).clamp(4.0, (ph_f - h_dip - 4.0).max(4.0));
 
-        self.annotations.push(PdfAnnotation::Image {
+        let idx = self.add(PdfAnnotation::Image {
             page,
             x: x_dip,
             y: y_dip,
@@ -803,9 +1298,9 @@ impl PdfState {
             h: h_dip,
             img_w,
             img_h,
-            rgba,
+            rgba: rgba.into(),
         });
-        self.selected_ann = Some(self.annotations.len() - 1);
+        self.selected_ann = Some(idx);
         self.select_tool(PdfTool::Pan);
         unsafe {
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -859,25 +1354,26 @@ impl PdfState {
         None
     }
 
-    fn hit_toolbar(&self, vp_w: i32, cx: i32, cy: i32) -> Option<ToolbarHit> {
+    /// The ribbon button at (cx, cy) with its rectangle. The page label is not a button.
+    fn hit_ribbon(&self, vp_w: i32, cx: i32, cy: i32) -> Option<(Hit, RECT)> {
         if cy < 0 || cy >= self.tb_h() {
             return None;
         }
-        for (hit, r) in self.toolbar_items(vp_w) {
-            if cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom {
-                return Some(hit);
-            }
-        }
-        None
+        let l = self.layout(vp_w);
+        let in_clip = cx >= l.clip.left && cx < l.clip.right;
+        l.items
+            .into_iter()
+            .filter(|(h, _)| *h != Hit::PageLabel && (in_clip || matches!(h, Hit::ScrollLeft | Hit::ScrollRight)))
+            .find(|(_, r)| cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom)
     }
 
     fn select_tool(&mut self, tool: PdfTool) {
         self.tool = tool;
-        // Smart default color per tool: Yellow for Highlight, Black for Text/Draw if currently Yellow.
-        if tool == PdfTool::Highlight && self.color_idx == 0 {
-            self.color_idx = 3;
-        } else if matches!(tool, PdfTool::Text | PdfTool::Draw) && self.color_idx == 3 {
-            self.color_idx = 0;
+        // Smart default color per tool: yellow for Highlight, black for the others when yellow.
+        if tool == PdfTool::Highlight && self.color == BLACK {
+            self.color = YELLOW;
+        } else if matches!(tool, PdfTool::Text | PdfTool::Draw | PdfTool::Shape) && self.color == YELLOW {
+            self.color = BLACK;
         }
     }
 
@@ -892,7 +1388,7 @@ impl PdfState {
                 let n = GetWindowTextW(pt.hwnd, buf.as_mut_ptr(), buf.len() as i32) as usize;
                 let text = String::from_utf16_lossy(&buf[..n]).trim().to_string();
                 if !text.is_empty() {
-                    self.annotations.push(PdfAnnotation::Text {
+                    self.add(PdfAnnotation::Text {
                         page: pt.page,
                         x: pt.x_dip,
                         y: pt.y_dip,
@@ -921,7 +1417,7 @@ impl PdfState {
 
     fn open_inline_text(&mut self, hwnd: HWND, page: usize, x_dip: f32, y_dip: f32, cx: i32, cy: i32) {
         self.commit_pending_text(hwnd);
-        let font_size = 15.0f32;
+        let font_size = self.font_dip();
         let color = self.active_color();
         unsafe {
             let cls = wide("EDIT");
@@ -1049,118 +1545,128 @@ impl PdfState {
             ZoomMode::Manual(_) => format!("{pct}%"),
         };
         let edits = self.annotations.len();
+        // Over the ribbon, name the button under the mouse (the buttons show icons only).
+        let name = self.hover_btn.map_or_else(|| self.tool.name().to_string(), hit_name);
         if edits > 0 {
-            format!("PDF · Page {page} of {total} · {zoom_part} · {} · {edits} unsaved edit(s)", self.tool.label())
+            format!("PDF · Page {page} of {total} · {zoom_part} · {name} · {edits} unsaved edit(s)")
         } else {
-            format!("PDF · Page {page} of {total} · {zoom_part} · {}", self.tool.label())
+            format!("PDF · Page {page} of {total} · {zoom_part} · {name}")
         }
     }
 
-    unsafe fn paint_toolbar(&self, mem: HDC, vp_w: i32) {
-        let tb_h = self.tb_h();
-        if tb_h <= 0 {
+    /// Paints the ribbon across the top of the view: Navigate, Annotate, Style, Colors, Actions.
+    unsafe fn paint_ribbon(&self, dc: HDC, width: i32) {
+        if self.tb_h() <= 0 {
             return;
         }
-        let p = theme::palette();
-        let dark = theme::is_dark();
-        let tb_bg = if dark { theme::rgb(37, 37, 38) } else { theme::rgb(245, 245, 245) };
-        let tb_rect = RECT { left: 0, top: 0, right: vp_w, bottom: tb_h };
-        SetDCBrushColor(mem, tb_bg);
-        FillRect(mem, &tb_rect, GetStockObject(DC_BRUSH) as HBRUSH);
-
-        // 1 px bottom hairline
-        let line_col = if dark { theme::rgb(56, 56, 56) } else { theme::rgb(218, 218, 218) };
-        let line_r = RECT { left: 0, top: tb_h - 1, right: vp_w, bottom: tb_h };
-        SetDCBrushColor(mem, line_col);
-        FillRect(mem, &line_r, GetStockObject(DC_BRUSH) as HBRUSH);
-
-        let old_f = SelectObject(mem, self.font);
-        let rad = self.s(4);
-        SetBkMode(mem, TRANSPARENT as i32);
-
-        for (hit, r) in self.toolbar_items(vp_w) {
-            let hovered = self.hover_btn == Some(hit);
+        let dpi = self.dpi;
+        let s = |v: i32| muldiv(v, dpi as i32, 96);
+        let col = ribbon::colors();
+        ribbon::paint_frame(dc, width, dpi);
+        let l = self.layout(width);
+        let font = ribbon::group_font(dpi);
+        let saved = SaveDC(dc);
+        IntersectClipRect(dc, l.clip.left, l.clip.top, l.clip.right, l.clip.bottom);
+        ribbon::paint_groups(dc, &l.groups, font, dpi);
+        let (mid, big) = (s(18), s(24));
+        let can_undo = self.history.can_undo() || self.pending_text.is_some();
+        let can_redo = self.history.can_redo();
+        let modified = !self.annotations.is_empty();
+        let total = self.page_count();
+        for &(hit, r) in &l.items {
+            let selected = match hit {
+                Hit::Tool(t) => self.tool == t,
+                Hit::ShapeKind(i) => self.tool == PdfTool::Shape && ShapeKind::ALL[i] == self.shape,
+                Hit::Stroke(i) => self.stroke_idx == i,
+                _ => false,
+            };
+            let enabled = match hit {
+                Hit::Undo => can_undo,
+                Hit::Redo => can_redo,
+                Hit::Save => modified,
+                Hit::PrevPage => self.current_page > 0,
+                Hit::NextPage => self.current_page + 1 < total,
+                _ => true,
+            };
+            let hover = enabled && self.hover_btn == Some(hit);
+            let state = BtnState { hover, pressed: false, selected };
+            let fg = if enabled { col.text } else { col.label };
             match hit {
-                ToolbarHit::Color(idx) => {
-                    let c = SWATCH_COLORS[idx];
-                    let active = self.color_idx == idx;
-                    let col = theme::rgb(c[0], c[1], c[2]);
-                    let border = if active {
-                        p.accent
-                    } else if hovered {
-                        p.text
-                    } else if dark {
-                        theme::rgb(95, 95, 95)
-                    } else {
-                        theme::rgb(175, 175, 175)
-                    };
-                    let pen = CreatePen(PS_SOLID, if active { 2 } else { 1 }, border);
-                    let brush = CreateSolidBrush(col);
-                    let old_p = SelectObject(mem, pen);
-                    let old_b = SelectObject(mem, brush);
-                    RoundRect(mem, r.left, r.top, r.right, r.bottom, rad, rad);
-                    SelectObject(mem, old_b);
-                    SelectObject(mem, old_p);
-                    DeleteObject(brush);
-                    DeleteObject(pen);
+                Hit::ScrollLeft | Hit::ScrollRight => continue,
+                Hit::Palette(_) | Hit::Custom(_) | Hit::PageLabel => {
+                    if hover {
+                        ribbon::button_bg(dc, r, state, s(4));
+                    }
                 }
-                _ => {
-                    let narrow_btn = (r.right - r.left) < self.s(40);
-                    let (label, active, enabled, accent_fill) = match hit {
-                        ToolbarHit::Tool(PdfTool::Highlight) if narrow_btn => ("Hi", self.tool == PdfTool::Highlight, true, false),
-                        ToolbarHit::Tool(t) => (t.label(), self.tool == t, true, false),
-                        ToolbarHit::Image => (if narrow_btn { "Img" } else { "Image" }, false, true, false),
-                        ToolbarHit::Undo => ("Undo", false, !self.annotations.is_empty(), false),
-                        ToolbarHit::Save => (
-                            if self.annotations.is_empty() { "Save" } else { "Save*" },
-                            false,
-                            !self.annotations.is_empty(),
-                            !self.annotations.is_empty(),
-                        ),
-                        ToolbarHit::Print => (if narrow_btn { "Prt" } else { "Print" }, false, true, false),
-                        ToolbarHit::Color(_) => unreachable!(),
+                _ => ribbon::button_bg(dc, r, state, s(4)),
+            }
+            match hit {
+                Hit::Tool(t) => {
+                    let id = match t {
+                        PdfTool::Pan => IC_HAND,
+                        PdfTool::Text => IC_TEXT,
+                        PdfTool::Draw => IC_DRAW,
+                        PdfTool::Highlight => IC_HIGHLIGHT,
+                        PdfTool::Erase => IC_ERASER,
+                        PdfTool::Shape => IC_SHAPE0 + ShapeKind::ALL.iter().position(|k| *k == self.shape).unwrap_or(0) as u32,
                     };
-                    let bg = if accent_fill {
-                        p.accent
-                    } else if active {
-                        if dark { theme::rgb(62, 62, 66) } else { theme::rgb(218, 228, 242) }
-                    } else if hovered && enabled {
-                        if dark { theme::rgb(52, 52, 54) } else { theme::rgb(229, 229, 229) }
-                    } else {
-                        tb_bg
-                    };
-                    let border = if accent_fill || active {
-                        p.accent
-                    } else if hovered && enabled {
-                        line_col
-                    } else {
-                        tb_bg
-                    };
-                    let pen = CreatePen(PS_SOLID, 1, border);
-                    let brush = CreateSolidBrush(bg);
-                    let old_p = SelectObject(mem, pen);
-                    let old_b = SelectObject(mem, brush);
-                    RoundRect(mem, r.left, r.top, r.right, r.bottom, rad, rad);
-                    SelectObject(mem, old_b);
-                    SelectObject(mem, old_p);
-                    DeleteObject(brush);
-                    DeleteObject(pen);
-
-                    let fg = if accent_fill {
-                        theme::rgb(255, 255, 255)
-                    } else if !enabled {
-                        p.text_secondary
-                    } else {
-                        p.text
-                    };
-                    SetTextColor(mem, fg);
-                    let mut tr = r;
-                    let wlbl = wide(label);
-                    DrawTextW(mem, wlbl.as_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    draw_icon(dc, r, id, if t == PdfTool::Pan { big } else { mid }, fg);
                 }
+                Hit::Image => draw_icon(dc, r, IC_IMAGE, mid, fg),
+                Hit::ShapeKind(i) => draw_icon(dc, r, IC_SHAPE0 + i as u32, s(16), fg),
+                Hit::ZoomOut => draw_icon(dc, r, IC_ZOOM_OUT, mid, fg),
+                Hit::ZoomIn => draw_icon(dc, r, IC_ZOOM_IN, mid, fg),
+                Hit::FitWidth => draw_icon(dc, r, IC_FIT_WIDTH, mid, fg),
+                Hit::PrevPage => draw_icon(dc, r, IC_PREV, s(14), fg),
+                Hit::NextPage => draw_icon(dc, r, IC_NEXT, s(14), fg),
+                Hit::ZoomLabel => ribbon::label(dc, r, &format!("{}%", self.logical_zoom_pct()), font, fg),
+                Hit::PageLabel => {
+                    let page = if total == 0 { 0 } else { (self.current_page + 1).min(total) };
+                    ribbon::label(dc, r, &format!("{page} / {total}"), font, fg);
+                }
+                Hit::Stroke(i) => draw_icon(dc, r, IC_STROKE0 + i as u32, mid, fg),
+                Hit::FontSize => {
+                    let text = i18n::tr().pdf_font_pt.replace("{n}", &FONT_PTS[self.font_idx.min(FONT_PTS.len() - 1)].to_string());
+                    let a = RECT { left: r.left + s(4), right: r.left + s(24), ..r };
+                    draw_icon(dc, a, IC_TEXT, s(14), fg);
+                    ribbon::label(dc, RECT { left: r.left + s(24), right: r.right - s(16), ..r }, &text, font, fg);
+                    draw_icon(dc, RECT { left: r.right - s(18), ..r }, IC_CHEVRON, s(10), fg);
+                }
+                Hit::ActiveColor => {
+                    let cx = (r.left + r.right) / 2;
+                    ribbon::swatch(dc, cx, r.top + s(24), s(30), argb(self.color), col.accent);
+                }
+                Hit::Palette(i) => {
+                    // The label color keeps black (dark theme) and white (light theme) visible.
+                    let ring = if PALETTE[i] == self.color { col.accent } else { col.label };
+                    ribbon::swatch(dc, (r.left + r.right) / 2, (r.top + r.bottom) / 2, s(16), argb(PALETTE[i]), ring);
+                }
+                Hit::Custom(j) => {
+                    let c = self.custom[j];
+                    let ring = if c.is_some() && c == Some(self.color) { col.accent } else { col.label };
+                    ribbon::swatch(dc, (r.left + r.right) / 2, (r.top + r.bottom) / 2, s(16), c.map_or(0, argb), ring);
+                }
+                Hit::EditColors => draw_icon(dc, RECT { bottom: r.top + s(40), ..r }, IC_WHEEL, big, fg),
+                Hit::Undo => draw_icon(dc, r, IC_UNDO, mid, fg),
+                Hit::Redo => draw_icon(dc, r, IC_REDO, mid, fg),
+                Hit::Save => draw_icon(dc, r, IC_SAVE, mid, if modified { col.accent } else { fg }),
+                Hit::Print => draw_icon(dc, r, IC_PRINT, mid, fg),
+                Hit::ScrollLeft | Hit::ScrollRight => {}
+            }
+            if selected && matches!(hit, Hit::Tool(_)) {
+                ribbon::selected_bar(dc, r, dpi);
             }
         }
-        SelectObject(mem, old_f);
+        RestoreDC(dc, saved);
+        let scroll = self.ribbon_scroll.clamp(0, l.scroll_max);
+        for &(hit, r) in &l.items {
+            match hit {
+                Hit::ScrollLeft => ribbon::paint_arrow(dc, r, true, scroll > 0, self.hover_btn == Some(hit), dpi),
+                Hit::ScrollRight => ribbon::paint_arrow(dc, r, false, scroll < l.scroll_max, self.hover_btn == Some(hit), dpi),
+                _ => {}
+            }
+        }
+        DeleteObject(font);
     }
 
     fn paint(&mut self, hwnd: HWND, hdc: HDC) {
@@ -1300,16 +1806,14 @@ impl PdfState {
                     scale,
                     i,
                     &self.annotations,
-                    self.active_ink.as_ref(),
-                    self.active_hl,
-                    self.active_color(),
+                    self.live(),
                     self.selected_ann,
                     self.dpi,
                 );
             }
 
             RestoreDC(mem, saved_dc);
-            self.paint_toolbar(mem, vp_w);
+            self.paint_ribbon(mem, vp_w);
 
             BitBlt(hdc, 0, 0, vp_w, vp_h, mem, 0, 0, SRCCOPY);
         }
@@ -1538,7 +2042,7 @@ fn pick_image_file(owner: HWND) -> Option<String> {
     let mut filter: Vec<u16> = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) *.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp All Files (*.*) *.*  "
         .encode_utf16()
         .collect();
-    let title = wide("Insert image or signature");
+    let title = wide(i18n::tr().pdf_insert_image);
     let mut buf = vec![0u16; 4096];
     unsafe {
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
@@ -1639,12 +2143,11 @@ unsafe fn draw_page_annotations(
     scale: f64,
     page_idx: usize,
     annotations: &[PdfAnnotation],
-    active_ink: Option<&(usize, Vec<(f32, f32)>)>,
-    active_hl: Option<(usize, f32, f32, f32, f32)>,
-    active_color: [u8; 3],
+    live: Live,
     selected_ann: Option<usize>,
     dpi: u32,
 ) {
+    let (active_ink, active_hl, active_color) = (live.ink, live.hl, live.color);
     let has_dib_ops = annotations.iter().any(|a| {
         matches!(
             a,
@@ -1738,7 +2241,43 @@ unsafe fn draw_page_annotations(
     }
     if let Some((p, pts)) = active_ink {
         if *p == page_idx {
-            draw_ink(pts, 2.5, active_color);
+            draw_ink(pts, live.stroke, active_color);
+        }
+    }
+
+    // 3b. Shapes: the same strokes that the eraser tests and the PDF writer follows.
+    let draw_shape = |kind: ShapeKind, x0: f32, y0: f32, x1: f32, y1: f32, stroke_w: f32, color: [u8; 3]| {
+        for (pts, closed) in pdf_edit::shape_strokes(kind, x0, y0, x1, y1, stroke_w) {
+            let mut mapped: Vec<POINT> = pts
+                .iter()
+                .map(|&(px, py)| POINT {
+                    x: origin_x + (px as f64 * scale).round() as i32,
+                    y: origin_y + (py as f64 * scale).round() as i32,
+                })
+                .collect();
+            if closed {
+                if let Some(&first) = mapped.first() {
+                    mapped.push(first);
+                }
+            }
+            let w_px = (stroke_w as f64 * scale).round().max(1.0) as i32;
+            let pen = CreatePen(PS_SOLID, w_px, theme::rgb(color[0], color[1], color[2]));
+            let old_p = SelectObject(mem, pen);
+            Polyline(mem, mapped.as_ptr(), mapped.len() as i32);
+            SelectObject(mem, old_p);
+            DeleteObject(pen);
+        }
+    };
+    for ann in annotations {
+        if let PdfAnnotation::Shape { page, kind, x0, y0, x1, y1, stroke_width, color } = ann {
+            if *page == page_idx {
+                draw_shape(*kind, *x0, *y0, *x1, *y1, *stroke_width, *color);
+            }
+        }
+    }
+    if let Some((p, x0, y0, x1, y1)) = live.shape {
+        if p == page_idx {
+            draw_shape(live.kind, x0, y0, x1, y1, live.stroke, active_color);
         }
     }
 
@@ -1962,14 +2501,24 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             font,
             back_buf: PdfBackBuffer::empty(),
             tool: PdfTool::Pan,
-            color_idx: 0,
+            color: BLACK,
+            custom: [None; CUSTOM_SLOTS],
+            cust16: [0x00FF_FFFF; 16],
+            shape: ShapeKind::Rectangle,
+            stroke_idx: 0,
+            font_idx: 1,
             hover_btn: None,
+            tracking: false,
+            ribbon_scroll: 0,
             annotations: Vec::new(),
+            history: History::default(),
             active_ink: None,
             active_hl: None,
+            active_shape: None,
             pending_text: None,
             selected_ann: None,
             image_drag: None,
+            drag_before: None,
         });
         let mut pending = Some(state);
         let class = wide(CLASS);
@@ -2053,21 +2602,38 @@ pub fn is_modified(hwnd: HWND) -> bool {
     }
 }
 
+/// Edit > Undo (Ctrl+Z): drops the text being typed, else takes back the last annotation change.
 pub fn undo(hwnd: HWND) {
     unsafe {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
         if let Some(st) = ptr.as_mut() {
-            if st.pending_text.is_some() {
-                st.cancel_pending_text(hwnd);
-            } else if st.annotations.pop().is_some() {
-                if st.selected_ann.is_some_and(|idx| idx >= st.annotations.len()) {
-                    st.selected_ann = None;
-                }
-                st.image_drag = None;
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-                PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
-            }
+            st.undo_redo(hwnd, false);
         }
+    }
+}
+
+/// Edit > Redo (Ctrl+Y, Ctrl+Shift+Z).
+pub fn redo(hwnd: HWND) {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
+        if let Some(st) = ptr.as_mut() {
+            st.commit_pending_text(hwnd);
+            st.undo_redo(hwnd, true);
+        }
+    }
+}
+
+pub fn can_undo(hwnd: HWND) -> bool {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PdfState;
+        ptr.as_ref().is_some_and(|st| st.history.can_undo() || st.pending_text.is_some())
+    }
+}
+
+pub fn can_redo(hwnd: HWND) -> bool {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PdfState;
+        ptr.as_ref().is_some_and(|st| st.history.can_redo())
     }
 }
 
@@ -2095,9 +2661,12 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         }
         if res.is_ok() {
             st.path = dst_path.to_string();
+            // The edits are part of the file now; undo cannot take them out of it.
             st.annotations.clear();
+            st.history.clear();
             st.selected_ann = None;
             st.image_drag = None;
+            st.drag_before = None;
             st.cache.clear();
             st.cache_bytes = 0;
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -2168,9 +2737,7 @@ pub fn print_document(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result
                         scale,
                         page_idx as usize,
                         &anns,
-                        None,
-                        None,
-                        [0, 0, 0],
+                        Live::NONE,
                         None,
                         96,
                     );
@@ -2324,12 +2891,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) as u16 as i16) as i32;
             let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let mut pt = POINT {
+                x: (lparam & 0xFFFF) as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+            };
+            ScreenToClient(hwnd, &mut pt);
+            if pt.y >= 0 && pt.y < st.tb_h() {
+                // Over the ribbon the wheel scrolls it (when it overflows), as in the image editor.
+                st.scroll_ribbon(hwnd, -delta * st.s(60) / 120);
+                return 0;
+            }
             if ctrl {
-                let mut pt = POINT {
-                    x: (lparam & 0xFFFF) as i16 as i32,
-                    y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
-                };
-                ScreenToClient(hwnd, &mut pt);
                 let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
                 st.zoom_at(hwnd, factor, pt.x, pt.y);
             } else {
@@ -2341,8 +2913,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_MOUSEHWHEEL => {
-            st.commit_pending_text(hwnd);
             let delta = ((wparam >> 16) as u16 as i16) as i32;
+            let mut pt = POINT {
+                x: (lparam & 0xFFFF) as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+            };
+            ScreenToClient(hwnd, &mut pt);
+            if pt.y >= 0 && pt.y < st.tb_h() {
+                st.scroll_ribbon(hwnd, delta * st.s(60) / 120);
+                return 0;
+            }
+            st.commit_pending_text(hwnd);
             st.scroll_x += muldiv(delta, st.s(96), 120);
             st.sync_scrollbars(hwnd);
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -2354,48 +2935,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            if let Some(hit) = st.hit_toolbar(rc.right, x, y) {
-                st.commit_pending_text(hwnd);
-                match hit {
-                    ToolbarHit::Tool(t) => {
-                        st.select_tool(t);
-                        if t != PdfTool::Pan {
-                            st.selected_ann = None;
-                        }
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
-                        PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
-                    }
-                    ToolbarHit::Image => {
-                        let owner = GetParent(hwnd);
-                        if let Some(img_path) = pick_image_file(owner) {
-                            if let Err(e) = st.insert_image_from_path(hwnd, &img_path) {
-                                dialogs::message_box(owner, crate::app::APP_NAME, &e, &[("OK", IDOK)]);
-                            }
-                        }
-                    }
-                    ToolbarHit::Color(idx) => {
-                        st.color_idx = idx;
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
-                    }
-                    ToolbarHit::Undo => {
-                        if st.annotations.pop().is_some() {
-                            if st.selected_ann.is_some_and(|idx| idx >= st.annotations.len()) {
-                                st.selected_ann = None;
-                            }
-                            st.image_drag = None;
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
-                            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
-                        }
-                    }
-                    ToolbarHit::Save => {
-                        if !st.annotations.is_empty() {
-                            PostMessageW(GetParent(hwnd), WM_PDF_SAVE, hwnd as usize, 0);
-                        }
-                    }
-                    ToolbarHit::Print => {
-                        PostMessageW(GetParent(hwnd), WM_PDF_PRINT, hwnd as usize, 0);
-                    }
+            if let Some((hit, at)) = st.hit_ribbon(rc.right, x, y) {
+                if hit != Hit::Undo {
+                    st.commit_pending_text(hwnd);
                 }
+                st.ribbon_click(hwnd, hit, at);
                 return 0;
             }
 
@@ -2410,6 +2954,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         let (page, orig_x, orig_y, orig_w, orig_h) = (*page, *ix, *iy, *w, *h);
                         st.commit_pending_text(hwnd);
                         SetCapture(hwnd);
+                        st.drag_before = st.annotations.get(idx).cloned();
                         st.image_drag = Some(ImageDrag::Resize {
                             idx,
                             page,
@@ -2431,6 +2976,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if let Some(PdfAnnotation::Image { x: ix, y: iy, .. }) = st.annotations.get(idx) {
                             st.selected_ann = Some(idx);
                             SetCapture(hwnd);
+                            st.drag_before = st.annotations.get(idx).cloned();
                             st.image_drag = Some(ImageDrag::Move {
                                 idx,
                                 page,
@@ -2481,16 +3027,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             .iter()
                             .rposition(|a| pdf_edit::hit_test(a, page, px, py, tol))
                         {
-                            st.annotations.remove(pos);
-                            st.selected_ann = match st.selected_ann {
-                                Some(sel) if sel == pos => None,
-                                Some(sel) if sel > pos => Some(sel - 1),
-                                other => other,
-                            };
-                            st.image_drag = None;
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
-                            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+                            st.remove_at(pos);
+                            st.changed(hwnd);
                         }
+                    }
+                }
+                PdfTool::Shape => {
+                    st.commit_pending_text(hwnd);
+                    if let Some((page, px, py)) = st.client_to_page_dip(hwnd, x, y) {
+                        SetCapture(hwnd);
+                        st.active_shape = Some((page, px, py, px, py));
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                 }
             }
@@ -2561,18 +3108,40 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
+            if let Some((sp, x0, y0, _, _)) = st.active_shape {
+                // The end point stays on the shape's page: past its edge it clamps to the edge.
+                if let Some(r) = st.page_point_clamped(hwnd, sp, x, y) {
+                    st.active_shape = Some((sp, x0, y0, r.0, r.1));
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                return 0;
+            }
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let hover = st.hit_toolbar(rc.right, x, y);
+            let hover = st.hit_ribbon(rc.right, x, y).map(|(h, _)| h);
+            if hover.is_some() && !st.tracking {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                st.tracking = TrackMouseEvent(&mut tme) != 0;
+            }
             if hover != st.hover_btn {
                 st.hover_btn = hover;
-                let tb_r = RECT { left: 0, top: 0, right: rc.right, bottom: st.tb_h() };
-                InvalidateRect(hwnd, &tb_r, 0);
+                st.invalidate_ribbon(hwnd);
+                PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
             }
             0
         }
+        WM_MOUSELEAVE => {
+            st.tracking = false;
+            if st.hover_btn.take().is_some() {
+                st.invalidate_ribbon(hwnd);
+                PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+            }
+            0
+        }
+        WM_PDF_CMD => test_cmd(hwnd, st, wparam, lparam),
         WM_LBUTTONUP => {
-            if st.image_drag.take().is_some() {
+            if let Some(drag) = st.image_drag.take() {
+                st.end_image_drag(hwnd, drag);
                 ReleaseCapture();
             }
             if st.dragging {
@@ -2582,15 +3151,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Some((page, pts)) = st.active_ink.take() {
                 ReleaseCapture();
                 if !pts.is_empty() {
-                    let color = st.active_color();
-                    st.annotations.push(PdfAnnotation::Ink {
-                        page,
-                        points: pts,
-                        stroke_width: 2.5,
-                        color,
-                    });
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                    PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+                    let (color, stroke_width) = (st.active_color(), st.stroke());
+                    st.add(PdfAnnotation::Ink { page, points: pts, stroke_width, color });
+                    st.changed(hwnd);
                 }
             }
             if let Some((page, x0, y0, x1, y1)) = st.active_hl.take() {
@@ -2598,7 +3161,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if (x1 - x0).abs() >= 3.0 || (y1 - y0).abs() >= 3.0 {
                     let (nx0, ny0, nx1, ny1) = normalize_highlight_band(x0, y0, x1, y1);
                     let color = st.active_color();
-                    st.annotations.push(PdfAnnotation::Highlight {
+                    st.add(PdfAnnotation::Highlight {
                         page,
                         x0: nx0,
                         y0: ny0,
@@ -2606,15 +3169,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         y1: ny1,
                         color,
                     });
+                    st.changed(hwnd);
+                }
+            }
+            if let Some((page, x0, y0, x1, y1)) = st.active_shape.take() {
+                ReleaseCapture();
+                if (x1 - x0).abs().max((y1 - y0).abs()) >= 3.0 {
+                    let (color, stroke_width, kind) = (st.active_color(), st.stroke(), st.shape);
+                    st.add(PdfAnnotation::Shape { page, kind, x0, y0, x1, y1, stroke_width, color });
+                    st.changed(hwnd);
+                } else {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
-                    PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
                 }
             }
             0
         }
         WM_CAPTURECHANGED => {
             st.dragging = false;
-            st.image_drag = None;
+            if let Some(drag) = st.image_drag.take() {
+                st.end_image_drag(hwnd, drag);
+            }
             0
         }
         WM_SETCURSOR => {
@@ -2625,7 +3199,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 let cur_id = if pt.y < st.tb_h() {
-                    if st.hit_toolbar(rc.right, pt.x, pt.y).is_some() { IDC_HAND } else { IDC_ARROW }
+                    if st.hit_ribbon(rc.right, pt.x, pt.y).is_some() { IDC_HAND } else { IDC_ARROW }
                 } else if let Some(ImageDrag::Resize { corner, .. }) = st.image_drag {
                     match corner {
                         Corner::TopLeft | Corner::BottomRight => IDC_SIZENWSE,
@@ -2647,7 +3221,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     match st.tool {
                         PdfTool::Pan => IDC_HAND,
                         PdfTool::Text => IDC_IBEAM,
-                        PdfTool::Draw | PdfTool::Highlight => IDC_CROSS,
+                        PdfTool::Draw | PdfTool::Highlight | PdfTool::Shape => IDC_CROSS,
                         PdfTool::Erase => IDC_HAND,
                     }
                 };
@@ -2666,10 +3240,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 v if v == VK_DELETE || v == VK_BACK => {
                     if let Some(idx) = st.selected_ann.take() {
                         if idx < st.annotations.len() {
-                            st.annotations.remove(idx);
-                            st.image_drag = None;
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
-                            PostMessageW(GetParent(hwnd), WM_PDF_STATUS, hwnd as usize, 0);
+                            st.remove_at(idx);
+                            st.changed(hwnd);
                         }
                         return 0;
                     }
@@ -2722,9 +3294,189 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
+/// The ribbon buttons that tests/ui/pdf_ribbon.ps1 can click, by number (`WM_PDF_CMD` 11).
+fn test_hit(code: isize) -> Option<Hit> {
+    Some(match code {
+        0..=5 => Hit::Tool(PdfTool::ALL[code as usize]),
+        6..=10 => Hit::ShapeKind((code - 6) as usize),
+        11..=13 => Hit::Stroke((code - 11) as usize),
+        14 => Hit::Undo,
+        15 => Hit::Redo,
+        16 => Hit::Save,
+        17 => Hit::Print,
+        18 => Hit::ZoomIn,
+        19 => Hit::ZoomOut,
+        20 => Hit::FitWidth,
+        21 => Hit::NextPage,
+        22 => Hit::PrevPage,
+        23..=32 => Hit::Palette((code - 23) as usize),
+        33 => Hit::ScrollLeft,
+        34 => Hit::ScrollRight,
+        35 => Hit::EditColors,
+        36 => Hit::Image,
+        37 => Hit::FontSize,
+        38 => Hit::ZoomLabel,
+        _ => return None,
+    })
+}
+
+fn pack(x: i32, y: i32) -> LRESULT {
+    (x as LRESULT & 0xFFFF) | ((y as LRESULT & 0xFFFF) << 16)
+}
+
+fn rgb_code(c: [u8; 3]) -> LRESULT {
+    (c[0] as LRESULT) << 16 | (c[1] as LRESULT) << 8 | c[2] as LRESULT
+}
+
+/// The automation commands behind WM_PDF_CMD (used by tests/ui/pdf_ribbon.ps1).
+/// A command that reads an annotation takes its index in lparam, or -1 for the last one.
+unsafe fn test_cmd(hwnd: HWND, st: &mut PdfState, cmd: usize, arg: isize) -> LRESULT {
+    let ann = |st: &PdfState| -> Option<PdfAnnotation> {
+        let i = if arg < 0 { st.annotations.len().checked_sub(1)? } else { arg as usize };
+        st.annotations.get(i).cloned()
+    };
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut cr);
+    match cmd {
+        1 => {
+            st.select_tool(PdfTool::ALL[(arg as usize).min(PdfTool::ALL.len() - 1)]);
+            st.changed(hwnd);
+            PdfTool::ALL.iter().position(|t| *t == st.tool).unwrap_or(0) as LRESULT
+        }
+        2 => {
+            st.shape = ShapeKind::ALL[(arg as usize).min(ShapeKind::ALL.len() - 1)];
+            st.select_tool(PdfTool::Shape);
+            st.changed(hwnd);
+            1
+        }
+        3 => {
+            st.stroke_idx = (arg as usize).min(STROKES.len() - 1);
+            1
+        }
+        4 => {
+            st.font_idx = (arg as usize).min(FONT_PTS.len() - 1);
+            1
+        }
+        5 => {
+            st.set_color([(arg >> 16) as u8, (arg >> 8) as u8, arg as u8]);
+            st.invalidate_ribbon(hwnd);
+            1
+        }
+        6 => st.annotations.len() as LRESULT,
+        7 => st.undo_redo(hwnd, false) as LRESULT,
+        8 => st.undo_redo(hwnd, true) as LRESULT,
+        9 => (st.history.can_undo() as LRESULT) | ((st.history.can_redo() as LRESULT) << 1),
+        10 => {
+            // Page 0 point (x | y << 16, in page DIPs) to client px.
+            let (_cw, _ch, rects) = st.sync_scrollbars(hwnd);
+            let Some(r) = rects.first() else { return -1 };
+            let scale = st.effective_scale;
+            let (x, y) = ((arg & 0xFFFF) as f64, ((arg >> 16) & 0xFFFF) as f64);
+            pack(r.left - st.scroll_x + (x * scale).round() as i32, st.tb_h() + r.top - st.scroll_y + (y * scale).round() as i32)
+        }
+        11 => {
+            let Some(want) = test_hit(arg) else { return -1 };
+            let l = st.layout(cr.right);
+            let shown = |r: &RECT| matches!(want, Hit::ScrollLeft | Hit::ScrollRight) || (r.left >= l.clip.left && r.right <= l.clip.right);
+            l.items.iter().find(|(h, r)| *h == want && shown(r)).map_or(-1, |(_, r)| pack((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+        }
+        12 => match ann(st) {
+            Some(PdfAnnotation::Text { .. }) => 1,
+            Some(PdfAnnotation::Ink { .. }) => 2,
+            Some(PdfAnnotation::Highlight { .. }) => 3,
+            Some(PdfAnnotation::Image { .. }) => 4,
+            Some(PdfAnnotation::Shape { kind, .. }) => 10 + ShapeKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as LRESULT,
+            None => -1,
+        },
+        13 => st.layout(cr.right).scroll_max as LRESULT,
+        14 => PdfTool::ALL.iter().position(|t| *t == st.tool).unwrap_or(0) as LRESULT,
+        15 => is_modified(hwnd) as LRESULT,
+        16 => match ann(st) {
+            Some(PdfAnnotation::Text { color, .. } | PdfAnnotation::Ink { color, .. } | PdfAnnotation::Highlight { color, .. } | PdfAnnotation::Shape { color, .. }) => rgb_code(color),
+            _ => -1,
+        },
+        17 => match ann(st) {
+            Some(PdfAnnotation::Ink { stroke_width, .. } | PdfAnnotation::Shape { stroke_width, .. }) => (stroke_width * 10.0).round() as LRESULT,
+            _ => -1,
+        },
+        18 => match ann(st) {
+            Some(PdfAnnotation::Text { font_size, .. }) => (font_size * 72.0 / 96.0).round() as LRESULT,
+            _ => -1,
+        },
+        19 => rgb_code(st.color),
+        20 => st.ribbon_scroll as LRESULT,
+        21 => st.current_page as LRESULT,
+        22 => st.stroke_idx as LRESULT,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ribbon_layout_fits_scrolls_and_hits_are_unique() {
+        for (width, dpi) in [(952, 96), (1400, 96), (700, 96), (1900, 144), (480, 120)] {
+            let l = ribbon_layout(width, dpi, 0);
+            assert_eq!(l.groups.len(), 5, "Navigate, Annotate, Style, Colors, Actions");
+            let h = muldiv(ribbon::HEIGHT, dpi as i32, 96);
+            for (hit, r) in &l.items {
+                assert!(r.bottom <= h && r.top >= 0 && r.right > r.left, "{hit:?} at {width}");
+            }
+            let arrows = l.items.iter().filter(|(h, _)| matches!(h, Hit::ScrollLeft | Hit::ScrollRight)).count();
+            assert_eq!(arrows, if l.scroll_max > 0 { 2 } else { 0 }, "{width}");
+            for (i, (a, ra)) in l.items.iter().enumerate() {
+                for (b, rb) in &l.items[i + 1..] {
+                    assert_ne!(a, b);
+                    if [a, b].iter().any(|h| matches!(h, Hit::ScrollLeft | Hit::ScrollRight)) {
+                        continue;
+                    }
+                    let overlap = ra.left < rb.right && rb.left < ra.right && ra.top < rb.bottom && rb.top < ra.bottom;
+                    assert!(!overlap, "{a:?} overlaps {b:?} at {width}");
+                }
+            }
+        }
+        // A normal window shows every button with no arrows.
+        let l = ribbon_layout(952, 96, 0);
+        assert_eq!(l.scroll_max, 0);
+        for code in 0..=38 {
+            let h = test_hit(code).unwrap();
+            if !matches!(h, Hit::ScrollLeft | Hit::ScrollRight) {
+                assert!(l.items.iter().any(|(x, _)| *x == h), "{h:?} missing");
+            }
+        }
+        // Narrow (folder pane open): the ribbon scrolls, and the far end reaches Print.
+        let l = ribbon_layout(560, 96, 0);
+        assert!(l.scroll_max > 0);
+        assert!(l.items.iter().all(|(h, _)| *h != Hit::Print));
+        let l = ribbon_layout(560, 96, l.scroll_max);
+        let (_, r) = l.items.iter().find(|(h, _)| *h == Hit::Print).expect("Print shows at the far end");
+        assert!(r.right <= l.clip.right && r.left >= l.clip.left);
+    }
+
+    #[test]
+    fn every_pdf_icon_draws_something() {
+        let mut ids: Vec<u32> = (IC_HAND..=IC_CHEVRON).collect();
+        ids.extend((0..ShapeKind::ALL.len() as u32).map(|i| IC_SHAPE0 + i));
+        ids.extend((0..STROKES.len() as u32).map(|i| IC_STROKE0 + i));
+        for id in ids {
+            let c = ribbon::render(&icon_ops(id), 20, 0xFFFF_FFFF);
+            let ink = c.px.as_chunks::<4>().0.iter().filter(|p| p[3] > 64).count();
+            assert!(ink > 8, "icon {id:#x} is empty ({ink})");
+        }
+    }
+
+    #[test]
+    fn pdf_strings_name_every_shape_and_button_in_both_languages() {
+        for s in [i18n::EN.pdf_shape_names, i18n::ZH_CN.pdf_shape_names] {
+            assert_eq!(s.split('|').count(), ShapeKind::ALL.len(), "{s}");
+            assert!(s.split('|').all(|n| !n.trim().is_empty()));
+        }
+        for code in 0..=38 {
+            assert!(!hit_name(test_hit(code).unwrap()).is_empty());
+        }
+    }
 
     #[test]
     fn resize_image_preserves_aspect_and_min_size() {
@@ -2832,14 +3584,24 @@ mod tests {
             font,
             back_buf: PdfBackBuffer::empty(),
             tool: PdfTool::Pan,
-            color_idx: 0,
+            color: BLACK,
+            custom: [None; CUSTOM_SLOTS],
+            cust16: [0; 16],
+            shape: ShapeKind::Line,
+            stroke_idx: 0,
+            font_idx: 0,
             hover_btn: None,
+            tracking: false,
+            ribbon_scroll: 0,
             annotations: Vec::new(),
+            history: History::default(),
             active_ink: None,
             active_hl: None,
+            active_shape: None,
             pending_text: None,
             selected_ann: None,
             image_drag: None,
+            drag_before: None,
         };
         assert!(state.release_font(), "PdfState::release_font must DeleteObject its font");
         assert!(state.font.is_null(), "PdfState::release_font must clear font handle");
