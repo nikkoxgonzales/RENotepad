@@ -2,6 +2,9 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-19 — 0.24.2:
+  - **Fixes since v0.24.1**:
+    - **PDF viewer crash fix** (#118): fixed a `0xc0000005` access violation in `d2d1.dll` / `nvwgf2umx.dll` when opening multi-image PDFs by switching `D2dPdfEngine` to `D2D1_FACTORY_TYPE_MULTI_THREADED`, enabling `ID3D11Multithread::SetMultithreadProtected(true)`, preferring `D3D_DRIVER_TYPE_WARP` for CPU-readback rendering, and adding automatic device-lost recovery.
 - 2026-12-19 — 0.24.1:
   - **Fixes since v0.24.0**:
     - **Taskbar jump list pin toggle** (#116, #117 — thanks @sch401): clicking the pin button or File > Unpin from jump list on an already-pinned file now unpins it, with updated icon/hover/tooltip/menu state (EN + zh-CN) and automatic async focus-regain sync when pins change directly in the Windows taskbar.
