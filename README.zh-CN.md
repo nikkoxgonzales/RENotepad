@@ -195,7 +195,7 @@ RE:Notepad 是完全基于 Win32 与 GDI（`windows-sys`）从零编写的洁净
 - **安装版（推荐）：** `RENotepad-x.y.z-setup.exe`（x64）或 `RENotepad-x.y.z-arm64-setup.exe`（ARM64）。默认按当前用户安装无需管理员权限（同样支持所有用户安装模式），自动注册 *打开方式* 与 *默认应用* 关联，并创建开始菜单与卸载条目。
 - **便携版：** `RENotepad-x.y.z-portable.zip`（x64）或 `RENotepad-x.y.z-arm64-portable.zip`（ARM64）。解压至任意目录即可运行 `RENotepad.exe`，配置保存在 `HKCU\Software\RENotepad`。
 
-每个版本均附带 `SHA256SUMS.txt` 供校验。本程序的发布版本未进行代码签名，因此 Windows SmartScreen 在首次启动时可能会弹出提示（点击 *更多信息 › 仍要运行* 即可）。
+每个版本均附带 `SHA256SUMS.txt` 供校验。构建溯源已通过 attestation 证明，可使用 `gh attestation verify <file> -R nikkoxgonzales/RENotepad` 验证。本程序的发布版本未进行代码签名，因此 Windows SmartScreen 在首次启动时可能会弹出提示（点击 *更多信息 › 仍要运行* 即可）。
 
 ## 设为默认应用
 
