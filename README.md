@@ -195,7 +195,7 @@ Download the latest binaries from [GitHub Releases](https://github.com/nikkoxgon
 - **Installer (recommended):** `RENotepad-x.y.z-setup.exe` (x64) or `RENotepad-x.y.z-arm64-setup.exe` (ARM64). Installs per-user without admin privileges (all-users mode also supported), registers file associations for *Open with* and *Default apps*, and adds Start menu and uninstall entries.
 - **Portable:** `RENotepad-x.y.z-portable.zip` (x64) or `RENotepad-x.y.z-arm64-portable.zip` (ARM64). Extract anywhere and run `RENotepad.exe`. Settings are stored in `HKCU\Software\RENotepad`.
 
-Every release includes `SHA256SUMS.txt` for verification. Releases are not code-signed, so Windows SmartScreen may prompt on first launch (*More info › Run anyway*).
+Every release includes `SHA256SUMS.txt` for verification. Build provenance is attested and can be verified with `gh attestation verify <file> -R nikkoxgonzales/RENotepad`. Releases are not code-signed, so Windows SmartScreen may prompt on first launch (*More info › Run anyway*).
 
 ## Make it your default
 

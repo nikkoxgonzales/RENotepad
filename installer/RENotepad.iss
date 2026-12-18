@@ -62,8 +62,11 @@ UninstallDisplayName={#AppName}
 WizardStyle=modern dynamic
 ChangesAssociations=yes
 CloseApplications=yes
-Compression=lzma2/max
-SolidCompression=yes
+; Standard zip without solid compression: lzma2/max + solid compression
+; produces high-entropy output that AV heuristics flag as "obfuscated/packed"
+; on unsigned installers (#101). The size trade-off is small.
+Compression=zip
+SolidCompression=no
 OutputDir=..\dist
 #if Arch == "arm64"
 OutputBaseFilename={#AppName}-{#AppVersion}-arm64-setup
