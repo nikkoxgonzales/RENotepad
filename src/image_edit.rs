@@ -838,6 +838,12 @@ impl Editor {
         self.saved_version = self.version;
     }
 
+    /// The pixels are on no disk (an image from the clipboard): modified until saved,
+    /// also after undo takes every step back.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_version = u64::MAX;
+    }
+
     pub fn can_undo(&self) -> bool {
         self.sel.as_ref().is_some_and(|s| s.moved) || !self.hist.undo.is_empty()
     }
@@ -2754,5 +2760,24 @@ mod tests {
         let t = wide.thumbnail(0, 20);
         assert_eq!((t.w, t.h), (20, 5));
         assert_eq!(unpremul(t.get(10, 2)), RED);
+    }
+}
+
+#[cfg(test)]
+mod unsaved_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_from_the_clipboard_stays_modified_until_saved() {
+        let mut e = Editor::new(Canvas::new(4, 4, [255; 4]));
+        assert!(!e.is_modified());
+        e.mark_unsaved();
+        assert!(e.is_modified());
+        e.select_all();
+        e.delete_selection();
+        assert!(e.undo());
+        assert!(e.is_modified(), "undo back to the first state is still not on disk");
+        e.mark_saved();
+        assert!(!e.is_modified());
     }
 }

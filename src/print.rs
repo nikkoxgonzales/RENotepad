@@ -504,6 +504,27 @@ mod tests {
     }
 
     #[test]
+    fn image_print_fits_the_page_in_both_directions_and_keeps_the_aspect() {
+        // A 1920x1080 screenshot on A4 at 600 dpi (4960x7016 printable): full width, centered vertically.
+        let (x, y, w, h) = fit_rect(1920, 1080, 4960, 7016);
+        assert_eq!((x, w), (0, 4960));
+        assert_eq!(h, 2790);
+        assert_eq!(y, (7016 - 2790) / 2);
+        // A small icon grows to the page (fit to page, not actual size).
+        assert_eq!(fit_rect(16, 16, 4960, 7016), (0, 1028, 4960, 4960));
+        // Landscape paper and a tall image: full height, centered horizontally.
+        let (x, y, w, h) = fit_rect(1000, 3000, 7016, 4960);
+        assert_eq!((y, h), (0, 4960));
+        assert_eq!(w, 1653);
+        assert_eq!(x, (7016 - 1653) / 2);
+        // The aspect ratio holds within a pixel of rounding.
+        assert!(((w as f64 / h as f64) - (1000.0 / 3000.0)).abs() < 0.001);
+        // Nothing to fit: the whole page, never a zero rectangle.
+        assert_eq!(fit_rect(0, 10, 100, 100), (0, 0, 100, 100));
+        assert_eq!(fit_rect(10, 10, 0, 0), (0, 0, 1, 1));
+    }
+
+    #[test]
     fn composite_pbgra_on_white_blends_transparency() {
         // Transparent pixel -> opaque white; opaque red -> opaque red; 50% black -> mid gray
         let input = [

@@ -782,6 +782,8 @@ impl Drop for PdfBackBuffer {
 
 struct PdfState {
     path: String,
+    /// Bytes of the file on disk (read at open and after Save).
+    file_size: u64,
     doc: Option<PdfDocument>,
     engine: Option<D2dPdfEngine>,
     error: Option<String>,
@@ -1529,29 +1531,45 @@ impl PdfState {
         }
     }
 
-    fn status_string(&self) -> String {
-        if let Some(ref e) = self.error {
-            return format!("PDF · {e}");
+    /// The active tool with its size ("Pen 4 px", "Text 12 pt"), or over the
+    /// ribbon the button under the mouse (the buttons show icons only).
+    fn tool_label(&self) -> String {
+        if let Some(h) = self.hover_btn {
+            return hit_name(h);
         }
+        let name = self.tool.name();
+        match self.tool {
+            PdfTool::Draw | PdfTool::Highlight | PdfTool::Shape => format!("{name} {} px", self.stroke().round()),
+            PdfTool::Text => format!("{name} {} pt", FONT_PTS[self.font_idx.min(FONT_PTS.len() - 1)]),
+            _ => name.to_string(),
+        }
+    }
+
+    fn status_input(&self) -> PdfStatus<'_> {
         let total = self.page_count();
-        if total == 0 {
-            return "PDF · Empty document".into();
+        PdfStatus {
+            page: (self.current_page + 1).min(total),
+            total,
+            tool: self.tool_label(),
+            edits: self.annotations.len(),
+            page_pt: self.page_sizes.get(self.current_page).map(|&(w, h)| (w * 72.0 / 96.0, h * 72.0 / 96.0)),
+            zoom: self.zoom_mode,
+            zoom_pct: self.logical_zoom_pct(),
+            file_size: self.file_size,
+            error: self.error.as_deref(),
         }
-        let page = (self.current_page + 1).min(total);
-        let pct = self.logical_zoom_pct();
-        let zoom_part = match self.zoom_mode {
-            ZoomMode::FitWidth => format!("{pct}% (Fit width)"),
-            ZoomMode::FitPage => format!("{pct}% (Fit page)"),
-            ZoomMode::Manual(_) => format!("{pct}%"),
-        };
-        let edits = self.annotations.len();
-        // Over the ribbon, name the button under the mouse (the buttons show icons only).
-        let name = self.hover_btn.map_or_else(|| self.tool.name().to_string(), hit_name);
-        if edits > 0 {
-            format!("PDF · Page {page} of {total} · {zoom_part} · {name} · {edits} unsaved edit(s)")
-        } else {
-            format!("PDF · Page {page} of {total} · {zoom_part} · {name}")
-        }
+    }
+
+    /// Edit > Go to: scrolls page `page` (0-based) to the top of the view.
+    unsafe fn go_to_page(&mut self, hwnd: HWND, page: usize) -> bool {
+        self.commit_pending_text(hwnd);
+        let (_cw, _ch, rects) = self.sync_scrollbars(hwnd);
+        let Some(r) = rects.get(page) else { return false };
+        let pad = self.s(CANVAS_PAD) / 2;
+        self.scroll_y = (r.top - pad).max(0);
+        self.sync_scrollbars(hwnd);
+        self.changed(hwnd);
+        true
     }
 
     /// Paints the ribbon across the top of the view: Navigate, Annotate, Style, Colors, Actions.
@@ -2483,6 +2501,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
         let font = CreateFontIndirectW(&lf);
         let state = Box::new(PdfState {
             path: path.to_string(),
+            file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
             doc,
             engine,
             error,
@@ -2661,6 +2680,7 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         }
         if res.is_ok() {
             st.path = dst_path.to_string();
+            st.file_size = std::fs::metadata(dst_path).map_or(0, |m| m.len());
             // The edits are part of the file now; undo cannot take them out of it.
             st.annotations.clear();
             st.history.clear();
@@ -2755,14 +2775,102 @@ pub fn print_document(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result
     }
 }
 
-pub fn status_text(hwnd: HWND) -> String {
-    unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PdfState;
-        match ptr.as_ref() {
-            Some(st) => st.status_string(),
-            None => String::new(),
-        }
+/// What the status bar shows for a PDF tab: the inputs of `status_segments`.
+#[derive(Clone, Debug)]
+pub struct PdfStatus<'a> {
+    /// 1-based; 0 when the document has no pages.
+    pub page: usize,
+    pub total: usize,
+    pub tool: String,
+    /// Annotations not saved yet.
+    pub edits: usize,
+    /// The current page in points.
+    pub page_pt: Option<(f64, f64)>,
+    pub zoom: ZoomMode,
+    pub zoom_pct: i32,
+    pub file_size: u64,
+    pub error: Option<&'a str>,
+}
+
+/// The six status segments of a PDF tab (pure).
+pub fn status_segments(t: &i18n::Strings, s: &PdfStatus) -> crate::status::Segments {
+    let size = crate::status::format_bytes(s.file_size);
+    if let Some(e) = s.error {
+        return crate::status::Segments { message: Some(e.to_string()), eol: size, encoding: "PDF".into(), ..Default::default() };
     }
+    let has_pages = s.total > 0;
+    let pos = if has_pages { t.status_page_of.replace("{p}", &s.page.to_string()).replace("{n}", &s.total.to_string()) } else { String::new() };
+    let chars = match s.edits {
+        0 => s.tool.clone(),
+        1 => format!("{} · {}", s.tool, t.status_edit_one),
+        n => format!("{} · {}", s.tool, t.status_edits.replace("{n}", &n.to_string())),
+    };
+    let mut message = s.page_pt.map_or_else(String::new, |(w, h)| t.status_page_pt.replace("{w}", &format!("{}", w.round())).replace("{h}", &format!("{}", h.round())));
+    if s.edits > 0 {
+        if !message.is_empty() {
+            message.push_str(" · ");
+        }
+        message.push_str(t.status_unsaved_edits);
+    }
+    let zoom = match s.zoom {
+        ZoomMode::FitWidth => t.status_fit_width.to_string(),
+        ZoomMode::FitPage => t.status_fit_page.to_string(),
+        ZoomMode::Manual(_) => format!("{}%", s.zoom_pct),
+    };
+    crate::status::Segments { pos, chars, message: Some(message), zoom: if has_pages { zoom } else { String::new() }, eol: size, encoding: "PDF".into(), pos_click: s.total > 1, zoom_click: has_pages }
+}
+
+fn with_state<R>(hwnd: HWND, f: impl FnOnce(&mut PdfState) -> R) -> Option<R> {
+    unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState).as_mut().map(f) }
+}
+
+/// The status bar segments of the PDF view `hwnd`.
+pub fn segments(hwnd: HWND) -> crate::status::Segments {
+    with_state(hwnd, |st| status_segments(i18n::tr(), &st.status_input())).unwrap_or_default()
+}
+
+/// (current page 1-based, page count).
+pub fn page_info(hwnd: HWND) -> (usize, usize) {
+    with_state(hwnd, |st| ((st.current_page + 1).min(st.page_count()), st.page_count())).unwrap_or((0, 0))
+}
+
+/// Parses a "Go to page" answer: a page number from 1 to `total`.
+pub fn parse_page(s: &str, total: usize) -> Option<usize> {
+    s.trim().parse::<usize>().ok().filter(|n| (1..=total).contains(n))
+}
+
+/// Scrolls page `page` (1-based) to the top of the view.
+pub fn go_to_page(hwnd: HWND, page: usize) -> bool {
+    with_state(hwnd, |st| page >= 1 && unsafe { st.go_to_page(hwnd, page - 1) }).unwrap_or(false)
+}
+
+/// The status bar's zoom click and View > Fit to window: Fit width, else 100 %.
+pub fn zoom_toggle_fit(hwnd: HWND) {
+    with_state(hwnd, |st| {
+        let next = if st.zoom_mode == ZoomMode::FitWidth { ZoomMode::Manual(1.0) } else { ZoomMode::FitWidth };
+        st.set_zoom_mode(hwnd, next);
+    });
+}
+
+/// View > Restore default zoom: 100 %.
+pub fn zoom_actual(hwnd: HWND) {
+    with_state(hwnd, |st| st.set_zoom_mode(hwnd, ZoomMode::Manual(1.0)));
+}
+
+/// The facts of File > Properties for a PDF tab.
+pub struct Info {
+    pub pages: usize,
+    /// The current page in points.
+    pub page_pt: Option<(f64, f64)>,
+    /// Annotations not saved yet.
+    pub edits: usize,
+}
+
+pub fn info(hwnd: HWND) -> Option<Info> {
+    with_state(hwnd, |st| {
+        let s = st.status_input();
+        Info { pages: s.total, page_pt: s.page_pt, edits: s.edits }
+    })
 }
 
 unsafe extern "system" fn inline_edit_proc(
@@ -3407,6 +3515,15 @@ unsafe fn test_cmd(hwnd: HWND, st: &mut PdfState, cmd: usize, arg: isize) -> LRE
         20 => st.ribbon_scroll as LRESULT,
         21 => st.current_page as LRESULT,
         22 => st.stroke_idx as LRESULT,
+        // 23 the zoom: 0 fit width, 1 fit page, 2 manual; the percent << 8.
+        23 => {
+            let mode = match st.zoom_mode {
+                ZoomMode::FitWidth => 0,
+                ZoomMode::FitPage => 1,
+                ZoomMode::Manual(_) => 2,
+            };
+            mode | ((st.logical_zoom_pct() as LRESULT) << 8)
+        }
         _ => 0,
     }
 }
@@ -3566,6 +3683,7 @@ mod tests {
         assert_ne!(unsafe { GetObjectW(font, 0, std::ptr::null_mut()) }, 0);
         let mut state = PdfState {
             path: String::new(),
+            file_size: 0,
             doc: None,
             engine: None,
             error: None,
@@ -3634,5 +3752,47 @@ mod tests {
             assert!(buf.is_empty());
             ReleaseDC(std::ptr::null_mut(), screen);
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    fn en() -> &'static i18n::Strings {
+        i18n::strings_for(i18n::Lang::En)
+    }
+
+    fn base() -> PdfStatus<'static> {
+        PdfStatus { page: 2, total: 9, tool: "Hand (pan)".into(), edits: 0, page_pt: Some((612.0, 792.0)), zoom: ZoomMode::FitWidth, zoom_pct: 125, file_size: 1024 * 1024 * 6 / 5, error: None }
+    }
+
+    #[test]
+    fn pdf_status_shows_page_tool_size_zoom_file_and_format() {
+        let s = status_segments(en(), &base());
+        assert_eq!((s.pos.as_str(), s.chars.as_str(), s.message.as_deref()), ("Page 2 of 9", "Hand (pan)", Some("612 x 792 pt")));
+        assert_eq!((s.zoom.as_str(), s.eol.as_str(), s.encoding.as_str()), ("Fit width", "1.2 MB", "PDF"));
+        assert!(s.pos_click && s.zoom_click, "the page opens Go to page; the zoom toggles Fit width / 100 %");
+        let s = status_segments(en(), &PdfStatus { zoom: ZoomMode::Manual(1.25), tool: "Pen 4 px".into(), edits: 3, ..base() });
+        assert_eq!((s.zoom.as_str(), s.chars.as_str()), ("125%", "Pen 4 px · 3 edits"));
+        assert_eq!(s.message.as_deref(), Some("612 x 792 pt · Unsaved edits"));
+        let s = status_segments(en(), &PdfStatus { edits: 1, zoom: ZoomMode::FitPage, ..base() });
+        assert_eq!((s.chars.as_str(), s.zoom.as_str()), ("Hand (pan) · 1 edit", "Fit page"));
+        // One page: nothing to go to.
+        assert!(!status_segments(en(), &PdfStatus { page: 1, total: 1, ..base() }).pos_click);
+        // A PDF that did not open: the error, the size and the format only.
+        let s = status_segments(en(), &PdfStatus { error: Some("Password needed"), ..base() });
+        assert_eq!((s.pos.as_str(), s.zoom.as_str(), s.message.as_deref(), s.encoding.as_str()), ("", "", Some("Password needed"), "PDF"));
+        assert!(!s.pos_click && !s.zoom_click);
+    }
+
+    #[test]
+    fn go_to_page_takes_only_a_page_of_the_document() {
+        assert_eq!(parse_page("1", 9), Some(1));
+        assert_eq!(parse_page(" 9 ", 9), Some(9));
+        for bad in ["0", "10", "", "-1", "2.5", "two", "99999999999999999999"] {
+            assert_eq!(parse_page(bad, 9), None, "{bad}");
+        }
+        assert_eq!(parse_page("1", 0), None, "an empty document has no page 1");
     }
 }

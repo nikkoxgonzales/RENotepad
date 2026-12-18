@@ -19,6 +19,60 @@ pub const MESSAGE_CLICKED: u16 = 0x7F01;
 pub const EOL_CLICKED: u16 = 0x7F02;
 /// Posted to the parent as WM_COMMAND when the Encoding status segment is clicked.
 pub const ENCODING_CLICKED: u16 = 0x7F03;
+/// Posted to the parent as WM_COMMAND when a clickable position segment is clicked (PDF: Go to page).
+pub const POS_CLICKED: u16 = 0x7F04;
+/// Posted to the parent as WM_COMMAND when a clickable zoom segment is clicked (image and PDF tabs).
+pub const ZOOM_CLICKED: u16 = 0x7F05;
+/// UI-test hook (tests/ui/status_and_menus.ps1): wparam = part; the answer is the
+/// client x of the part's middle when the part takes a click now, else -1.
+const WM_STATUS_PART: u32 = WM_APP + 60;
+
+/// The segments of a tab that is not a text editor, with the parts that react to a click.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Segments {
+    pub pos: String,
+    pub chars: String,
+    /// None keeps the message part as it is (an app message, a link).
+    pub message: Option<String>,
+    pub zoom: String,
+    pub eol: String,
+    pub encoding: String,
+    pub pos_click: bool,
+    pub zoom_click: bool,
+}
+
+/// Words in UTF-16 text: runs of characters between whitespace.
+pub fn count_words(text: &[u16]) -> usize {
+    let mut n = 0;
+    let mut in_word = false;
+    for &u in text {
+        let space = char::from_u32(u as u32).is_some_and(char::is_whitespace);
+        if !space && !in_word {
+            n += 1;
+        }
+        in_word = !space;
+    }
+    n
+}
+
+/// A byte count for the status bar: "512 B", "9.5 KB", "142 KB", "1.2 MB", "2.05 GB".
+pub fn format_bytes(n: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = n as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= 10.0 * KB {
+        format!("{} KB", (b / KB).round() as u64)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{n} B")
+    }
+}
 
 const CLASS: &str = "RENotepadStatus";
 // Geometry at 96 DPI, measured from Windows 11 Notepad.
@@ -39,7 +93,12 @@ pub struct Status {
     msg_hit: Option<MessageHit>,
     /// The message part is clickable (hand cursor, WM_COMMAND MESSAGE_CLICKED).
     pub link: bool,
+    /// Bit `1 << part` set: that part takes a click (POS, ZOOM, EOL, ENCODING).
+    click: u8,
 }
+
+/// The parts that take a click on a text tab: line endings and encoding.
+const TEXT_CLICK: u8 = (1 << EOL) | (1 << ENCODING);
 
 /// Pixel bounds of the clickable message text, with the inputs it was
 /// measured from. A hit test that matches every input needs no DC.
@@ -74,7 +133,7 @@ fn text_unchanged(cached: &[u16], new: &str) -> bool {
 
 impl Status {
     pub fn empty() -> Status {
-        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), msg_hit: None, link: false }
+        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), msg_hit: None, link: false, click: TEXT_CLICK }
     }
 
     pub fn create(parent: HWND, dpi: u32) -> Status {
@@ -92,7 +151,7 @@ impl Status {
             };
             RegisterClassExW(&wc);
             let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD, 0, 0, 0, 0, parent, std::ptr::null_mut(), wc.hInstance, std::ptr::null());
-            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), msg_hit: None, link: false };
+            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), msg_hit: None, link: false, click: TEXT_CLICK };
             s.set_dpi(dpi);
             s
         }
@@ -144,6 +203,57 @@ impl Status {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
         true
+    }
+
+    /// A text tab: only line endings and encoding take a click. No allocation.
+    pub fn set_text_clicks(&mut self) {
+        self.click = TEXT_CLICK;
+    }
+
+    /// Shows the segments of a viewer tab and sets which parts take a click.
+    /// Unchanged parts cost a comparison only.
+    pub fn set_segments(&mut self, seg: &Segments) {
+        self.set(MODE, "");
+        self.set(POS, &seg.pos);
+        self.set(CHARS, &seg.chars);
+        if let Some(m) = &seg.message {
+            self.set(MESSAGE, m);
+        }
+        self.set(ZOOM, &seg.zoom);
+        self.set(EOL, &seg.eol);
+        self.set(ENCODING, &seg.encoding);
+        self.click = (u8::from(seg.pos_click) << POS) | (u8::from(seg.zoom_click) << ZOOM);
+    }
+
+    /// True when `part` takes a click now: it is marked and has text.
+    pub fn clickable(&self, part: usize) -> bool {
+        self.click & (1 << part) != 0 && !self.texts[part].is_empty()
+    }
+
+    /// The text of a part (tests and UI automation).
+    #[cfg(test)]
+    pub fn text(&self, part: usize) -> String {
+        String::from_utf16_lossy(&self.texts[part])
+    }
+
+    /// Is client x inside the position part? Measures only when it takes a click (PDF tabs).
+    fn over_pos(&self, x: i32) -> bool {
+        if !self.clickable(POS) || self.font.is_null() {
+            return false;
+        }
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(self.hwnd, &mut rc);
+            let hdc = GetDC(self.hwnd);
+            if hdc.is_null() {
+                return false;
+            }
+            let old = SelectObject(hdc, self.font);
+            let (l, r) = self.parts(hdc, rc.right)[POS];
+            SelectObject(hdc, old);
+            ReleaseDC(self.hwnd, hdc);
+            x >= l && x < r
+        }
     }
 
     /// Screen-space anchor (left, top) for a right-aligned status part (EOL / ENCODING).
@@ -334,6 +444,24 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             0
         }
+        WM_STATUS_PART => {
+            let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) else { return -1 };
+            let part = wparam;
+            if part > ENCODING || !app.status.clickable(part) {
+                return -1;
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            if part == POS {
+                let hdc = GetDC(hwnd);
+                let old = SelectObject(hdc, app.status.font);
+                let (l, r) = app.status.parts(hdc, rc.right)[POS];
+                SelectObject(hdc, old);
+                ReleaseDC(hwnd, hdc);
+                return ((l + r) / 2) as isize;
+            }
+            right_part_bounds(rc.right, app.status.dpi, part).map_or(-1, |(l, r)| ((l + r) / 2) as isize)
+        }
         WM_SETCURSOR | WM_LBUTTONUP => {
             let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) else {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -350,10 +478,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             GetClientRect(hwnd, &mut rc);
             let cmd = if app.status.link && app.status.over_message(x) {
                 Some(MESSAGE_CLICKED)
+            } else if app.status.over_pos(x) {
+                Some(POS_CLICKED)
             } else {
                 match hit_test_right_part(x, rc.right, app.status.dpi) {
-                    Some(EOL) if !app.status.texts[EOL].is_empty() => Some(EOL_CLICKED),
-                    Some(ENCODING) if !app.status.texts[ENCODING].is_empty() => Some(ENCODING_CLICKED),
+                    Some(ZOOM) if app.status.clickable(ZOOM) => Some(ZOOM_CLICKED),
+                    Some(EOL) if app.status.clickable(EOL) => Some(EOL_CLICKED),
+                    Some(ENCODING) if app.status.clickable(ENCODING) => Some(ENCODING_CLICKED),
                     _ => None,
                 }
             };
@@ -421,6 +552,46 @@ mod tests {
         assert_eq!(hit_test_right_part(743, 1200, 144), Some(ZOOM));
         assert_eq!(hit_test_right_part(640, 1200, 144), None);
     }
+    #[test]
+    fn count_words_splits_on_any_whitespace() {
+        let w = |s: &str| count_words(&s.encode_utf16().collect::<Vec<u16>>());
+        assert_eq!(w(""), 0);
+        assert_eq!(w("   \r\n"), 0);
+        assert_eq!(w("# Title\r\n\r\nOne two\tthree."), 5);
+        assert_eq!(w("\u{1F600} 你好"), 2);
+    }
+
+    #[test]
+    fn format_bytes_picks_a_unit_and_precision() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(9 * 1024 + 512), "9.5 KB");
+        assert_eq!(format_bytes(142 * 1024 + 300), "142 KB");
+        assert_eq!(format_bytes(1024 * 1024 * 6 / 5), "1.2 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024 + 50 * 1024 * 1024), "2.05 GB");
+    }
+
+    #[test]
+    fn segments_set_every_part_and_the_clickable_parts() {
+        let mut s = Status::empty();
+        assert!(!s.clickable(EOL) && !s.clickable(ENCODING), "empty parts never take a click");
+        s.set(EOL, "Windows (CRLF)");
+        s.set(ENCODING, "UTF-8");
+        assert!(s.clickable(EOL) && s.clickable(ENCODING) && !s.clickable(ZOOM));
+        let seg = Segments { pos: "Page 2 of 9".into(), chars: "Hand".into(), message: Some("612 x 792 pt".into()), zoom: "Fit width".into(), eol: "1.2 MB".into(), encoding: "PDF".into(), pos_click: true, zoom_click: true };
+        s.set_segments(&seg);
+        assert_eq!((s.text(POS), s.text(CHARS), s.text(MESSAGE), s.text(ZOOM), s.text(EOL), s.text(ENCODING)), ("Page 2 of 9".into(), "Hand".into(), "612 x 792 pt".into(), "Fit width".into(), "1.2 MB".into(), "PDF".into()));
+        assert!(s.clickable(POS) && s.clickable(ZOOM));
+        assert!(!s.clickable(EOL) && !s.clickable(ENCODING), "a viewer's size and format open no menu");
+        // None keeps an app message (an update link) in place.
+        s.set(MESSAGE, "Update available");
+        s.set_segments(&Segments { message: None, ..seg });
+        assert_eq!(s.text(MESSAGE), "Update available");
+        s.set_text_clicks();
+        assert!(!s.clickable(POS) && !s.clickable(ZOOM) && s.clickable(EOL));
+    }
+
     #[test]
     fn set_skips_unchanged_and_updates_changed_parts() {
         let mut s = Status::empty();

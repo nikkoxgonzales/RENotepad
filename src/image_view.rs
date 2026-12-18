@@ -19,6 +19,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Posted to main window when zoom/status changes (wparam = image_view HWND).
 pub const WM_IMAGE_STATUS: u32 = WM_APP + 10;
+/// Posted to main window when only the pixel under the mouse changed: the app
+/// updates the status bar and nothing else (no title or chrome repaint).
+pub const WM_IMAGE_POS: u32 = WM_APP + 17;
 
 const CLASS: &str = "RENotepadImageView";
 const MIN_ZOOM: f64 = 0.1;
@@ -67,6 +70,8 @@ pub struct DecodedImage {
     pub height: u32,
     /// Premultiplied 32bpp BGRA pixels, top-down, stride = width * 4.
     pub pbgra: Vec<u8>,
+    /// Bits per pixel of the file's own pixel format (0 = unknown, as for SVG).
+    pub bpp: u32,
 }
 
 /// Decodes a raster image from raw bytes using Windows Imaging Component (WIC).
@@ -123,7 +128,14 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
         let mut pbgra = vec![0u8; total];
         conv.CopyPixels(std::ptr::null(), stride, &mut pbgra)
             .map_err(|e| format!("WIC copy failed: {e}"))?;
-        Ok(DecodedImage { width: w, height: h, pbgra })
+        // The source format's depth, for the status bar (PNG · 32-bit). Unknown stays 0.
+        let bpp = (|| -> windows::core::Result<u32> {
+            let fmt = frame.GetPixelFormat()?;
+            let info: IWICComponentInfo = factory.CreateComponentInfo(&fmt)?;
+            info.cast::<IWICPixelFormatInfo>()?.GetBitsPerPixel()
+        })()
+        .unwrap_or(0);
+        Ok(DecodedImage { width: w, height: h, pbgra, bpp })
     }
 }
 
@@ -499,7 +511,7 @@ fn render_svg_with_dc(
             pbgra[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src);
         }
         let _ = staging.Unmap();
-        Ok(DecodedImage { width: w, height: h, pbgra })
+        Ok(DecodedImage { width: w, height: h, pbgra, bpp: 0 })
     }
 }
 
@@ -684,6 +696,12 @@ struct State {
     img_h: i32,
     format_label: &'static str,
     file_size: u64,
+    /// The pixels came from a file on disk (false for New image and an image from the clipboard).
+    has_file: bool,
+    /// Bits per pixel of the source format (0 = unknown).
+    bpp: u32,
+    /// The image pixel under the mouse, when the mouse is over the image.
+    cursor: Option<(i32, i32)>,
     zoom: f64,
     fit: bool,
     pan_x: f64,
@@ -804,19 +822,61 @@ fn ensure_class() {
 /// image gets the Paint-style editor; `path` decides whether erased pixels are
 /// transparent.
 pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8], path: &str) -> HWND {
-    ensure_class();
     let decoded = match kind {
         ImageKind::Raster(_) => decode_raster(bytes),
         ImageKind::Svg => decode_svg(bytes),
     };
+    build(parent, decoded, path, kind.label(), Some(bytes.len() as u64), None)
+}
+
+/// A new image tab's view: a `w` x `h` canvas, white or transparent, that is not on disk yet.
+pub fn create_blank(parent: HWND, w: i32, h: i32, transparent: bool) -> HWND {
+    if !image_edit::size_ok(w, h) {
+        return std::ptr::null_mut();
+    }
+    let c = blank_canvas(w, h, transparent);
+    let img = DecodedImage { width: w as u32, height: h as u32, pbgra: c.px, bpp: 32 };
+    build(parent, Ok(img), "", "PNG", None, Some(transparent))
+}
+
+/// The pixels of a new image: opaque white, or transparent.
+pub fn blank_canvas(w: i32, h: i32, transparent: bool) -> image_edit::Canvas {
+    image_edit::Canvas::new(w, h, if transparent { [0u8; 4] } else { [255u8; 4] })
+}
+
+/// A new image tab's view with the pixels of `c` (an image from the clipboard).
+/// Its editor counts as modified: closing the tab asks to save it.
+pub fn create_from_canvas(parent: HWND, c: image_edit::Canvas) -> HWND {
+    let img = DecodedImage { width: c.w as u32, height: c.h as u32, pbgra: c.px, bpp: 32 };
+    let hwnd = build(parent, Ok(img), "", "PNG", None, Some(true));
+    unsafe {
+        if let Some(es) = state(hwnd).and_then(|st| st.ed.as_deref_mut()) {
+            es.editor.mark_unsaved();
+        }
+    }
+    hwnd
+}
+
+/// Builds the view. `file_size` None: the image is not on disk. `transparent`
+/// Some: the erase color of a new image (else it follows the path's format).
+fn build(parent: HWND, decoded: Result<DecodedImage, String>, path: &str, label: &'static str, file_size: Option<u64>, transparent: Option<bool>) -> HWND {
+    ensure_class();
+    let mut bpp = 0;
     let (bitmap, bits, img_w, img_h, error, ed) = match decoded {
         Ok(img) => {
+            bpp = img.bpp;
             let (w, h) = (img.width as i32, img.height as i32);
             let (bmp, bits) = unsafe { make_dib(w, h) };
             if !bits.is_null() {
                 unsafe { std::ptr::copy_nonoverlapping(img.pbgra.as_ptr(), bits, img.pbgra.len()) };
             }
-            let ed = image_edit::Canvas::from_pbgra(w, h, img.pbgra).map(|c| Box::new(editor::EditState::new(c, path)));
+            let ed = image_edit::Canvas::from_pbgra(w, h, img.pbgra).map(|c| {
+                let mut es = Box::new(editor::EditState::new(c, path));
+                if let Some(t) = transparent {
+                    es.editor.transparent_bg = t;
+                }
+                es
+            });
             (bmp, bits, w, h, None, ed)
         }
         Err(e) => (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, Some(e), None),
@@ -827,8 +887,11 @@ pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8], path: &str) -> HWND {
         bits,
         img_w,
         img_h,
-        format_label: kind.label(),
-        file_size: bytes.len() as u64,
+        format_label: label,
+        file_size: file_size.unwrap_or(0),
+        has_file: file_size.is_some(),
+        bpp,
+        cursor: None,
         zoom: 1.0,
         fit: true,
         pan_x: 0.0,
@@ -987,19 +1050,164 @@ pub fn retheme(hwnd: HWND) {
     }
 }
 
-pub fn status_text(hwnd: HWND) -> String {
+/// What the status bar shows for an image tab: the inputs of `status_segments`.
+#[derive(Clone, Debug, Default)]
+pub struct ImageStatus<'a> {
+    pub w: i32,
+    pub h: i32,
+    /// The image pixel under the mouse.
+    pub cursor: Option<(i32, i32)>,
+    /// The selection being dragged (shown before the pixel) or the selection (shown after it).
+    pub drag: Option<(i32, i32)>,
+    pub sel: Option<(i32, i32)>,
+    /// (active layer name, layer count, tool label); None when the image has no editor.
+    pub layer: Option<(&'a str, usize, String)>,
+    pub zoom_pct: i32,
+    /// None: not on disk.
+    pub file_size: Option<u64>,
+    pub format: &'a str,
+    pub bpp: u32,
+    pub error: Option<&'a str>,
+}
+
+/// The six status segments of an image tab (pure).
+pub fn status_segments(t: &crate::i18n::Strings, s: &ImageStatus) -> crate::status::Segments {
+    let size = |w: i32, h: i32| t.status_size_px.replace("{w}", &w.to_string()).replace("{h}", &h.to_string());
+    let sel = |(w, h): (i32, i32)| t.status_sel_px.replace("{w}", &w.to_string()).replace("{h}", &h.to_string());
+    let has_image = s.w > 0 && s.h > 0;
+    let pos = if !has_image {
+        String::new()
+    } else if let Some(d) = s.drag {
+        sel(d)
+    } else if let Some((x, y)) = s.cursor {
+        t.status_cursor_px.replace("{x}", &x.to_string()).replace("{y}", &y.to_string())
+    } else if let Some(d) = s.sel {
+        sel(d)
+    } else {
+        size(s.w, s.h)
+    };
+    let message = match (&s.layer, s.error) {
+        (_, Some(e)) => e.to_string(),
+        (Some((name, n, tool)), None) if *n > 1 => format!("{name} {} · {tool}", t.status_layers_count.replace("{n}", &n.to_string())),
+        (Some((name, _, tool)), None) => format!("{name} · {tool}"),
+        (None, None) => String::new(),
+    };
+    crate::status::Segments {
+        pos,
+        chars: if has_image { size(s.w, s.h) } else { String::new() },
+        message: Some(message),
+        zoom: if has_image { format!("{}%", s.zoom_pct) } else { String::new() },
+        eol: s.file_size.map_or_else(|| t.status_unsaved.to_string(), crate::status::format_bytes),
+        encoding: if s.bpp > 0 { format!("{} · {}-bit", s.format, s.bpp) } else { s.format.to_string() },
+        pos_click: false,
+        zoom_click: has_image,
+    }
+}
+
+/// The status bar segments of the image view `hwnd`.
+pub fn segments(hwnd: HWND) -> crate::status::Segments {
     unsafe {
-        let Some(st) = state(hwnd) else { return String::new() };
+        let Some(st) = state(hwnd) else { return Default::default() };
         let g = geom(hwnd, st);
-        let pct = (g.z * 100.0).round() as i32;
-        if st.img_w > 0 && st.img_h > 0 {
-            let mode = if st.fit { " (Fit)" } else { "" };
-            let tail = st.ed.as_ref().map(|e| e.status()).unwrap_or_default();
-            format!("{} x {}  |  {}  |  {}  |  {}%{}{}", st.img_w, st.img_h, st.format_label, gate::format_size(st.file_size), pct, mode, tail)
-        } else {
-            format!("{}  |  {}", st.format_label, gate::format_size(st.file_size))
+        let es = st.ed.as_deref();
+        let layer = es.map(|e| {
+            let ed = &e.editor;
+            let name = ed.layers().get(ed.active_layer()).map_or("", |l| l.name.as_str());
+            (name, ed.layer_count(), e.tool_label())
+        });
+        let s = ImageStatus {
+            w: st.img_w,
+            h: st.img_h,
+            cursor: st.cursor,
+            drag: es.filter(|e| e.dragging()).and_then(|e| e.sel_size()),
+            sel: es.and_then(|e| e.sel_size()),
+            layer,
+            zoom_pct: (g.z * 100.0).round() as i32,
+            file_size: st.has_file.then_some(st.file_size),
+            format: st.format_label,
+            bpp: st.bpp,
+            error: st.error.as_deref(),
+        };
+        status_segments(crate::i18n::tr(), &s)
+    }
+}
+
+/// The facts of File > Properties for an image tab.
+pub struct Info {
+    pub w: i32,
+    pub h: i32,
+    pub format: &'static str,
+    pub bpp: u32,
+    pub layers: usize,
+}
+
+pub fn info(hwnd: HWND) -> Option<Info> {
+    unsafe {
+        let st = state(hwnd)?;
+        Some(Info { w: st.img_w, h: st.img_h, format: st.format_label, bpp: st.bpp, layers: st.ed.as_ref().map_or(1, |e| e.editor.layer_count()) })
+    }
+}
+
+/// View > Fit to window.
+pub fn zoom_fit(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd) {
+            set_zoom(hwnd, st, 1.0, true);
         }
     }
+}
+
+/// View > Restore default zoom: 100 %, centered.
+pub fn zoom_actual(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd) {
+            st.pan_x = 0.0;
+            st.pan_y = 0.0;
+            set_zoom(hwnd, st, 1.0, false);
+        }
+    }
+}
+
+/// True when the view fits the image to the window.
+pub fn is_fit(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).is_some_and(|st| st.fit) }
+}
+
+pub fn layers_open(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).is_some_and(|st| st.ed.is_some() && editor::layers_open(st)) }
+}
+
+/// View > Layers panel: opens or closes the panel.
+pub fn toggle_layers(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd).filter(|st| st.ed.is_some()) {
+            let open = !editor::layers_open(st);
+            editor::set_layers_open(hwnd, st, open);
+        }
+    }
+}
+
+pub fn can_paste_as_layer(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).is_some_and(|st| st.ed.is_some() && editor::can_paste_as_layer(st)) }
+}
+
+/// Edit > Paste as new layer.
+pub fn paste_as_layer(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).filter(|st| st.ed.is_some()).is_some_and(|st| editor::paste_as_layer(hwnd, st)) }
+}
+
+/// The Resize dialog of the editor (File > Properties > Resize).
+pub fn resize(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd).filter(|st| st.ed.is_some()) {
+            editor::resize_with_dialog(hwnd, st);
+        }
+    }
+}
+
+/// Edit > Clear canvas (the active layer).
+pub fn clear_canvas(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).filter(|st| st.ed.is_some()).is_some_and(|st| editor::clear_canvas(hwnd, st)) }
 }
 
 /// True when the image has edits that are not saved.
@@ -1039,6 +1247,11 @@ pub fn save(hwnd: HWND, path: &str) -> Result<(), String> {
             image_edit::SaveFormat::Bmp => "BMP",
         };
         st.file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        st.has_file = true;
+        st.bpp = match fmt {
+            image_edit::SaveFormat::Png => 32,
+            image_edit::SaveFormat::Jpeg | image_edit::SaveFormat::Bmp => 24,
+        };
         sync(st, None);
         InvalidateRect(hwnd, std::ptr::null(), 0);
         notify(hwnd, st);
@@ -1170,6 +1383,25 @@ unsafe fn set_zoom(hwnd: HWND, st: &mut State, new_zoom: f64, fit: bool) {
     PostMessageW(st.parent, WM_IMAGE_STATUS, hwnd as WPARAM, 0);
 }
 
+/// Keeps `cursor` on the image pixel under the mouse (None over the ribbon, the
+/// Layers panel or outside the image) and tells the app only when it changed.
+unsafe fn track_cursor(hwnd: HWND, st: &mut State, msg: u32, lparam: LPARAM) {
+    let cur = match msg {
+        WM_MOUSEMOVE if st.img_w > 0 && st.img_h > 0 => {
+            let (x, y) = ((lparam as u32 & 0xFFFF) as i16 as i32, ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32);
+            let g = geom(hwnd, st);
+            let (px, py) = g.to_img(x, y);
+            (y >= g.top && x < g.w && px >= 0 && py >= 0 && px < st.img_w && py < st.img_h).then_some((px, py))
+        }
+        windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => None,
+        _ => return,
+    };
+    if cur != st.cursor {
+        st.cursor = cur;
+        PostMessageW(st.parent, WM_IMAGE_POS, hwnd as WPARAM, 0);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = &*(lparam as *const CREATESTRUCTW);
@@ -1181,6 +1413,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let st = &mut *ptr;
+    track_cursor(hwnd, st, msg, lparam);
     if st.ed.is_some() && msg != WM_NCDESTROY {
         if let Some(r) = editor::handle(hwnd, st, msg, wparam, lparam) {
             return r;
@@ -1266,13 +1499,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
-/// Prints the currently displayed image/SVG using the standard Windows Print dialog.
+/// Prints the image as it is now (the edits and the visible layers, as Save
+/// writes them) with the standard Windows Print dialog, fit to the page.
 pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<(), String> {
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
-        let Some(st) = ptr.as_ref() else {
+        let Some(st) = state(hwnd) else {
             return Err("Image viewer is not ready.".into());
         };
+        if st.ed.is_some() {
+            editor::settle(hwnd, st);
+            let es = st.ed.as_deref_mut().expect("editor");
+            let flat = es.editor.flatten();
+            return crate::print::print_bgra_image(owner, title, flat.w, flat.h, &flat.px, ask);
+        }
         if st.bitmap.is_null() || st.img_w <= 0 || st.img_h <= 0 {
             return Err(st.error.clone().unwrap_or_else(|| "There is no image to print.".into()));
         }
@@ -1307,6 +1546,72 @@ pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn en() -> &'static crate::i18n::Strings {
+        crate::i18n::strings_for(crate::i18n::Lang::En)
+    }
+
+    #[test]
+    fn image_status_shows_pixel_drag_size_layer_zoom_file_and_format() {
+        let base = ImageStatus { w: 1920, h: 1080, layer: Some(("Layer 1", 1, "Brush 4 px".into())), zoom_pct: 100, file_size: Some(142 * 1024), format: "PNG", bpp: 32, ..Default::default() };
+        let s = status_segments(en(), &base);
+        assert_eq!((s.pos.as_str(), s.chars.as_str(), s.message.as_deref()), ("1920 x 1080 px", "1920 x 1080 px", Some("Layer 1 · Brush 4 px")));
+        assert_eq!((s.zoom.as_str(), s.eol.as_str(), s.encoding.as_str()), ("100%", "142 KB", "PNG · 32-bit"));
+        assert!(s.zoom_click && !s.pos_click, "zoom toggles Fit / 100 %; the pixel is not a button");
+        // The pixel under the mouse; a drag shows its size first.
+        let s = status_segments(en(), &ImageStatus { cursor: Some((12, 34)), ..base.clone() });
+        assert_eq!(s.pos, "12, 34 px");
+        let s = status_segments(en(), &ImageStatus { cursor: Some((12, 34)), drag: Some((200, 100)), ..base.clone() });
+        assert_eq!(s.pos, "Sel: 200 x 100 px");
+        // A selection shows when the mouse is not over the image.
+        let s = status_segments(en(), &ImageStatus { sel: Some((5, 6)), ..base.clone() });
+        assert_eq!(s.pos, "Sel: 5 x 6 px");
+        // Layers: the count shows when there is more than one.
+        let s = status_segments(en(), &ImageStatus { layer: Some(("Layer 2", 3, "Pencil 1 px".into())), ..base.clone() });
+        assert_eq!(s.message.as_deref(), Some("Layer 2 (3 layers) · Pencil 1 px"));
+        // A new image is not on disk; a JPEG has no depth suffix when it is unknown.
+        let s = status_segments(en(), &ImageStatus { file_size: None, format: "JPEG", bpp: 0, ..base.clone() });
+        assert_eq!((s.eol.as_str(), s.encoding.as_str()), ("Unsaved", "JPEG"));
+        // An image that did not decode: the error is the message, nothing is clickable.
+        let s = status_segments(en(), &ImageStatus { w: 0, h: 0, layer: None, error: Some("Unsupported"), format: "WebP", bpp: 0, ..base });
+        assert_eq!((s.pos.as_str(), s.chars.as_str(), s.zoom.as_str(), s.message.as_deref()), ("", "", "", Some("Unsupported")));
+        assert!(!s.zoom_click);
+    }
+
+    #[test]
+    fn image_status_is_translated_in_zh_cn() {
+        let zh = crate::i18n::strings_for(crate::i18n::Lang::ZhCn);
+        let s = status_segments(zh, &ImageStatus { w: 64, h: 48, file_size: None, format: "PNG", bpp: 32, zoom_pct: 50, layer: Some(("图层 1", 2, "画笔".into())), ..Default::default() });
+        assert_eq!(s.chars, "64 x 48 像素");
+        assert_eq!(s.eol, "未保存");
+        assert_eq!(s.message.as_deref(), Some("图层 1 （共 2 个图层） · 画笔"));
+    }
+
+    #[test]
+    fn new_image_canvas_is_white_or_transparent_at_the_asked_size() {
+        let c = blank_canvas(1280, 720, false);
+        assert_eq!((c.w, c.h, c.px.len()), (1280, 720, 1280 * 720 * 4));
+        assert!(c.px.iter().all(|&b| b == 255), "white, opaque");
+        let t = blank_canvas(3, 2, true);
+        assert_eq!((t.w, t.h), (3, 2));
+        assert!(t.px.iter().all(|&b| b == 0), "transparent");
+        // create_blank refuses a size the editor cannot make (no window, no panic).
+        assert!(create_blank(std::ptr::null_mut(), 0, 10, false).is_null());
+        assert!(create_blank(std::ptr::null_mut(), 20000, 10, false).is_null());
+    }
+
+    #[test]
+    fn decoded_png_reports_its_source_bit_depth() {
+        // 1x1 RGB PNG (8 bits per channel, no alpha): 24 bits per pixel.
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        assert_eq!(decode_raster(png).expect("1x1 PNG").bpp, 24);
+    }
 
     #[test]
     fn detect_recognizes_raster_and_svg() {

@@ -1,5 +1,10 @@
 use super::*;
 
+/// The body of File > Properties: one "Label: value" line for each fact.
+pub(super) fn properties_text(rows: &[(&str, String)]) -> String {
+    rows.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+}
+
 impl App {
     // ------------------------------------------------------------ files
 
@@ -652,6 +657,113 @@ impl App {
         let job = print::Job { text: &content, title: &title, face: &s.face, point_size: s.point_size, weight: s.weight, italic: s.italic, margins: s.margins };
         if let Err(e) = print::print(self.hwnd, &job, ask) {
             self.error(&e);
+        }
+    }
+
+    /// File > New image: a blank canvas in a new image tab.
+    pub(super) fn new_image(&mut self) {
+        if let Some((w, h, transparent)) = dialogs::new_image(self.hwnd, "1280 x 720") {
+            let iv = image_view::create_blank(self.hwnd, w, h, transparent);
+            self.open_new_image(iv);
+        }
+    }
+
+    /// File > New image from clipboard (Ctrl+Shift+V): the clipboard picture in a new image tab.
+    pub(super) fn new_image_from_clipboard(&mut self) {
+        match crate::image_edit::paste_from_clipboard(self.hwnd) {
+            Some(c) => {
+                let iv = image_view::create_from_canvas(self.hwnd, c);
+                self.open_new_image(iv);
+            }
+            None => self.set_message(crate::i18n::tr().msg_no_clipboard_image),
+        }
+    }
+
+    /// Shows a new image view in an untouched Untitled text tab, else in a new tab.
+    fn open_new_image(&mut self, iv: HWND) {
+        if iv.is_null() {
+            return;
+        }
+        let reuse = self.is_pristine(self.cur) && !self.overlay_active() && self.doc().kind == DocKind::Text;
+        if !reuse {
+            self.new_tab();
+        }
+        let kind = image_view::ImageKind::Raster("PNG");
+        let d = self.doc_mut();
+        d.path = None;
+        d.kind = DocKind::Image(kind);
+        // No View hex button: there are no file bytes yet. Save As sets it.
+        d.image_kind = None;
+        d.image_view = iv;
+        d.encoding = Encoding::Utf8;
+        d.image_hex_readonly = false;
+        d.large_mode = false;
+        d.disk_stamp = None;
+        d.hist.reset();
+        self.switch_to(self.cur);
+        self.update_title();
+        self.invalidate_chrome();
+        self.update_status();
+    }
+
+    /// Edit > Go to (Ctrl+G) and a click on "Page X of N" on a PDF tab.
+    pub(super) fn pdf_goto(&mut self) {
+        let pdf = self.pdf_view();
+        let (cur, total) = pdf_view::page_info(pdf);
+        if total == 0 {
+            return;
+        }
+        if let Some(p) = dialogs::goto_page(self.hwnd, cur.max(1), total) {
+            pdf_view::go_to_page(pdf, p);
+            self.update_status();
+        }
+    }
+
+    /// File > Properties: the facts of the active tab's file, with Resize for an image.
+    pub(super) fn show_properties(&mut self) {
+        const ID_RESIZE: i32 = 1003;
+        let tr = crate::i18n::tr();
+        let size = match self.file_size() {
+            Some(n) => format!("{} ({} bytes)", status::format_bytes(n), group(n as usize)),
+            None => tr.prop_not_saved.to_string(),
+        };
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let iv = self.image_view();
+        let pdf = self.pdf_view();
+        let tv = self.table_view();
+        if let Some(i) = image_view::info(iv) {
+            rows.push((tr.prop_dimensions, tr.status_size_px.replace("{w}", &i.w.to_string()).replace("{h}", &i.h.to_string())));
+            rows.push((tr.prop_format, if i.bpp > 0 { format!("{} · {}-bit", i.format, i.bpp) } else { i.format.to_string() }));
+            rows.push((tr.prop_layers, i.layers.to_string()));
+        } else if let Some(pdf_view::Info { pages, page_pt, edits }) = pdf_view::info(pdf) {
+            rows.push((tr.prop_pages, pages.to_string()));
+            if let Some((w, h)) = page_pt {
+                rows.push((tr.prop_page_size, tr.status_page_pt.replace("{w}", &format!("{}", w.round())).replace("{h}", &format!("{}", h.round()))));
+            }
+            rows.push((tr.prop_annotations, edits.to_string()));
+            rows.push((tr.prop_format, "PDF".into()));
+        } else if let Some((rows_n, cols, kind)) = table_view::dims(tv) {
+            rows.push((tr.prop_rows, group(rows_n)));
+            rows.push((tr.prop_columns, cols.to_string()));
+            rows.push((tr.prop_format, kind));
+        } else {
+            let (_, chars) = self.char_counts();
+            let lines = unsafe { SendMessageW(self.edit(), EM_GETFILELINECOUNT, 0, 0) }.max(1) as usize;
+            rows.push((tr.prop_lines, group(lines)));
+            rows.push((tr.prop_chars, group(chars)));
+            rows.push((tr.prop_encoding, self.doc().encoding.label().to_string()));
+        }
+        rows.push((tr.prop_size, size));
+        rows.push((tr.prop_path, self.doc().path.clone().unwrap_or_else(|| tr.prop_not_saved.to_string())));
+        let text = properties_text(&rows);
+        let resize = image_view::is_editable(iv);
+        let buttons: &[(&str, i32)] = if resize { &[(tr.dlg_ok, IDOK), (tr.dlg_props_resize, ID_RESIZE)] } else { &[(tr.dlg_ok, IDOK)] };
+        let title = format!("{} - {}", tr.dlg_props_title, self.tab_title(self.cur));
+        if dialogs::message_box(self.hwnd, &title, &text, buttons) == ID_RESIZE {
+            image_view::resize(iv);
+            self.update_title();
+            self.invalidate_chrome();
+            self.update_status();
         }
     }
 

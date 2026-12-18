@@ -277,19 +277,31 @@ impl EditState {
         ShapeStyle { outline: self.outline || !self.fill, fill: self.fill, size: self.size(), outline_color: o, fill_color: f }
     }
 
-    pub fn status(&self) -> String {
-        let t = i18n::tr();
-        let name = match self.hover {
-            Some(h) => hit_name(self, h),
-            None => self.tool.name().replace('&', ""),
-        };
-        let mut s = format!("  |  {name}");
-        if let Some(sel) = self.editor.selection() {
-            let r = sel.rect;
-            s.push_str("  |  ");
-            s.push_str(&t.img_selection_status.replace("{w}", &r.w.to_string()).replace("{h}", &r.h.to_string()));
+    /// The ribbon button under the mouse, else the active tool with its size: "Brush 4 px".
+    pub fn tool_label(&self) -> String {
+        if let Some(h) = self.hover {
+            return hit_name(self, h);
         }
-        s
+        let name = self.tool.name().replace('&', "");
+        match self.tool {
+            Tool::Pencil | Tool::Brush | Tool::Eraser | Tool::Shape => format!("{name} {} px", self.size()),
+            Tool::Text => format!("{name} {} px", self.text_px()),
+            _ => name,
+        }
+    }
+
+    /// The size of the rectangle being dragged out (selection band), or of the selection.
+    pub fn sel_size(&self) -> Option<(i32, i32)> {
+        if let Drag::Band(a, b) = self.drag {
+            let r = Rect::from_corners(a.0, a.1, b.0, b.1);
+            return Some((r.w, r.h));
+        }
+        self.editor.selection().map(|s| (s.rect.w, s.rect.h))
+    }
+
+    /// True while a mouse drag is under way (the status shows the drag, not the pixel).
+    pub fn dragging(&self) -> bool {
+        matches!(self.drag, Drag::Band(..) | Drag::Move(..))
     }
 }
 
@@ -943,18 +955,7 @@ unsafe fn ribbon_click(hwnd: HWND, st: &mut State, hit: Hit, at: RECT, right: bo
                 changed(hwnd, st, None);
             }
         }
-        Hit::Resize => {
-            finish_pending(hwnd, st);
-            let (w, h) = (es(st).editor.width(), es(st).editor.height());
-            if let Some((nw, nh)) = resize_dialog(hwnd, w, h) {
-                match es(st).editor.resize(nw, nh) {
-                    Ok(()) => changed(hwnd, st, None),
-                    Err(e) => {
-                        dialogs::message_box(GetParent(hwnd), crate::app::APP_NAME, &format!("{}{e}", t.img_resize_err), &[(t.dlg_ok, IDOK)]);
-                    }
-                }
-            }
-        }
+        Hit::Resize => resize_with_dialog(hwnd, st),
         Hit::Rotate => {
             let items = [(1, t.img_rotate_right.to_string(), false, true), (2, t.img_rotate_left.to_string(), false, true), (3, t.img_rotate_180.to_string(), false, true)];
             let rot = match popup(hwnd, at, &items) {
@@ -1903,6 +1904,17 @@ unsafe fn test_cmd(hwnd: HWND, st: &mut State, cmd: usize, arg: isize) -> LRESUL
             changed(hwnd, st, None);
             done as LRESULT
         }
+        // 33 the canvas color (premultiplied BGRA) of a pixel of the active layer.
+        33 => {
+            let c = &es(st).editor.canvas;
+            let (x, y) = (lo(arg, 0), lo(arg, 16));
+            if x < c.w && y < c.h { u32::from_le_bytes(c.get(x, y)) as LRESULT } else { -1 }
+        }
+        // 34 the zoom: percent | fit << 16.
+        34 => {
+            let g = geom(hwnd, st);
+            ((g.z * 100.0).round() as LRESULT) | ((st.fit as LRESULT) << 16)
+        }
         30 => {
             // Count | active << 8 | visible flags (first 16 layers) << 16.
             let e = &es(st).editor;
@@ -2057,6 +2069,66 @@ fn phit_enabled(e: &Editor, h: PHit) -> bool {
 
 fn opacity_pct(o: u8) -> u32 {
     (o as u32 * 100 + 127) / 255
+}
+
+/// The ribbon's Resize and the Resize button of File > Properties.
+pub unsafe fn resize_with_dialog(hwnd: HWND, st: &mut State) {
+    finish_pending(hwnd, st);
+    let t = i18n::tr();
+    let (w, h) = (es(st).editor.width(), es(st).editor.height());
+    if let Some((nw, nh)) = resize_dialog(hwnd, w, h) {
+        match es(st).editor.resize(nw, nh) {
+            Ok(()) => changed(hwnd, st, None),
+            Err(e) => {
+                dialogs::message_box(GetParent(hwnd), crate::app::APP_NAME, &format!("{}{e}", t.img_resize_err), &[(t.dlg_ok, IDOK)]);
+            }
+        }
+    }
+}
+
+/// Edit > Paste as new layer: a new layer on top with the clipboard image as a
+/// floating selection at its top-left corner.
+pub unsafe fn paste_as_layer(hwnd: HWND, st: &mut State) -> bool {
+    let Some(img) = ie::paste_from_clipboard(GetParent(hwnd)) else { return false };
+    finish_pending(hwnd, st);
+    let e = es(st);
+    e.layer_seq += 1;
+    let name = i18n::tr().img_layer_name.replace("{n}", &e.layer_seq.to_string());
+    if !e.editor.add_layer(name) {
+        changed(hwnd, st, None);
+        return false;
+    }
+    if es(st).tool != Tool::Select {
+        set_tool(hwnd, st, Tool::Select);
+    }
+    let ok = es(st).editor.paste(img, 0, 0);
+    changed(hwnd, st, None);
+    ok
+}
+
+/// Can Paste as new layer run: an image on the clipboard and room for a layer.
+pub fn can_paste_as_layer(st: &mut State) -> bool {
+    let e = es(st);
+    e.text_box.is_null() && e.editor.can_add_layer() && ie::clipboard_has_image()
+}
+
+/// Edit > Clear canvas: erase the whole active layer (one undo step). The bottom
+/// layer of a JPEG or BMP erases to Color 2, every other layer to transparent.
+pub unsafe fn clear_canvas(hwnd: HWND, st: &mut State) -> bool {
+    finish_pending(hwnd, st);
+    let e = es(st);
+    e.editor.select_all();
+    let done = !e.editor.delete_selection().is_empty();
+    changed(hwnd, st, None);
+    done
+}
+
+pub fn layers_open(st: &mut State) -> bool {
+    es(st).layers_open
+}
+
+pub unsafe fn set_layers_open(hwnd: HWND, st: &mut State, open: bool) {
+    toggle_layers(hwnd, st, open);
 }
 
 unsafe fn toggle_layers(hwnd: HWND, st: &mut State, open: bool) {

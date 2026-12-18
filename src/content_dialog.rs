@@ -789,7 +789,8 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
                     continue;
                 }
                 let ok = match (&spec.input, i) {
-                    (Some(input), 0) => match (input.check)(&crate::dialogs::get_text(st.edit.get())) {
+                    // Every button but Cancel takes the input (New image: Create and Transparent).
+                    (Some(input), i) if st.buttons[i].id != IDCANCEL => match (input.check)(&crate::dialogs::get_text(st.edit.get())) {
                         Ok(()) => true,
                         Err(e) => {
                             show(dlg, &Spec { title: spec.title, text: &e, buttons: &[("OK", IDOK)], icon: false, input: None, slider: None, link: None });
