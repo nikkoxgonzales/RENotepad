@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.23.0:
+  - **New features & upgrades since v0.22.3**:
+    - **Sidebar file filter** (#107): compact filter box at the top of the folder pane with 100 ms debounced background search, safe caps (4,000 files, depth 8, 200 visible rows), and instant restore of expanded folders on Esc or clear.
+    - **Windows 11 Paint-style image editor** (#112, #114): turns image tabs into a native offline image editor with zero new crates (Selection move/delete/cut/copy/paste, Crop, Rotate/Flip, WIC Resize, Pencil, Flood Fill, Text, Eraser, Eyedropper, Zoom, Brushes, full Paint Shapes gallery, Color 1/2 + palette + ChooseColorW, collapsible right-side Layers panel with opacity/visibility/reorder/merge-down, memory-capped Undo/Redo, and atomic WIC PNG/JPEG/BMP save).
+    - **Matching Windows 11 PDF ribbon** (#113): replaces the 34 px PDF text bar with a shared 92 px Windows 11 ribbon (Navigate, Annotate with new Shape annotations and exact PDF save, Style stroke/font size, 10-color palette + ChooseColorW, and Undo/Redo/Save/Print), plus fixes for swatch rings, Next Page from top, and dirty-tab * title mark.
 - 2026-12-18 — 0.22.3:
   - **Installer & verification since v0.22.2**:
     - Replaced Inno Setup with a native, self-installing `RENotepad.exe` (`src/setup.rs`) that achieves **0 / 68 detections on VirusTotal**, shrinks the installer by ~1 MB, matches RE:Notepad's Windows 11 dark/light look (English and zh-CN), and keeps full upgrade, silent-flag, shortcut, file-association, and uninstall parity (#101, #106; thanks to @sadsunshine925 for reporting).
