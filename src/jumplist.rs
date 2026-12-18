@@ -5,8 +5,8 @@
 //! object (undocumented, the one Explorer uses) can read and pin; its layout
 //! here was probed on Windows 11 and is the one documented for Windows 10. A
 //! changed layout would crash, so importing and pinning run in a child
-//! process (`/ImportNotepadPins`, `/ImportNotepadRecent`, `/PinToJumpList file`),
-//! never in the editor.
+//! process (`/ImportNotepadPins`, `/ImportNotepadRecent`, `/PinToJumpList file`,
+//! `/ToggleJumpListPin file`, `/ListJumpListPins`), never in the editor.
 
 use crate::{settings, wide};
 use windows::core::{interface, IUnknown, IUnknown_Vtbl, Interface, BOOL, GUID, HRESULT, HSTRING, PCWSTR};
@@ -31,6 +31,9 @@ const NOTEPAD_IDS: [&str; 4] = [
 
 /// Posted to the main window when an import or a pin finishes (see run_async).
 pub const WM_JUMPLIST_RESULT: u32 = WM_APP + 2;
+/// Posted to the main window with the pinned files (see query_pins_async).
+/// wParam = the generation it was asked with, lParam = Box<Option<Vec<String>>>.
+pub const WM_JUMPLIST_PINS: u32 = WM_APP + 70;
 
 pub fn set_app_id() {
     let id = wide(APP_ID);
@@ -255,10 +258,126 @@ pub fn pin_file(path: &str) -> windows::core::Result<Tally> {
     Ok(tally)
 }
 
+/// What `/ToggleJumpListPin file` did. It travels as the child process's exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinToggle {
+    /// It was not pinned. Now it is, at the end of the list.
+    Pinned = 1,
+    /// It was pinned. Now it is not.
+    Unpinned = 2,
+    /// The file is not there. Nothing changed.
+    Missing = 3,
+}
+
+impl PinToggle {
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// None for FAILED, crash codes and any other code.
+    pub fn from_code(code: u32) -> Option<PinToggle> {
+        match code {
+            1 => Some(PinToggle::Pinned),
+            2 => Some(PinToggle::Unpinned),
+            3 => Some(PinToggle::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// Pins `path` when it is not pinned, and unpins it when it is
+/// (`/ToggleJumpListPin file`).
+pub fn toggle_pin(path: &str) -> windows::core::Result<PinToggle> {
+    toggle_in(&target()?, path)
+}
+
+fn toggle_in(list: &IAutomaticDestinationList, path: &str) -> windows::core::Result<PinToggle> {
+    if !std::path::Path::new(path).is_file() {
+        return Ok(PinToggle::Missing);
+    }
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let mut at = 0;
+        if list.is_pinned(item.as_raw(), &mut at).is_ok() {
+            list.pin_item(item.as_raw(), -2).ok()?;
+            Ok(PinToggle::Unpinned)
+        } else {
+            list.pin_item(item.as_raw(), -1).ok()?;
+            Ok(PinToggle::Pinned)
+        }
+    }
+}
+
+/// Writes the paths pinned to RENotepad's jump list, one for each line
+/// (`/ListJumpListPins`). Returns the exit code: 0, or FAILED.
+pub fn write_pinned(out: &mut impl std::io::Write) -> u32 {
+    let Ok(paths) = items(&active_app_id(), PINNED) else { return FAILED };
+    for p in paths {
+        if writeln!(out, "{p}").is_err() {
+            return FAILED;
+        }
+    }
+    if out.flush().is_err() { FAILED } else { 0 }
+}
+
+/// The key of a path in the editor's set of pinned files. The shell and the
+/// editor can write one path in different forms: no `\\?\` prefix,
+/// backslashes only, lowercase.
+pub fn pin_key(path: &str) -> String {
+    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
+    p.replace('/', "\\").to_lowercase()
+}
+
+/// Puts the outcome of a toggle of `path` into the set of pinned keys.
+pub fn apply_toggle(pinned: &mut std::collections::HashSet<String>, path: &str, outcome: Option<PinToggle>) {
+    match outcome {
+        Some(PinToggle::Pinned) => {
+            pinned.insert(pin_key(path));
+        }
+        Some(PinToggle::Unpinned) => {
+            pinned.remove(&pin_key(path));
+        }
+        Some(PinToggle::Missing) | None => {}
+    }
+}
+
+/// The status bar text for a toggle. `was_pinned` is what the editor
+/// showed before the click: it selects the failure text.
+pub fn toggle_message(tr: &crate::i18n::Strings, was_pinned: bool, outcome: Option<PinToggle>) -> &'static str {
+    match outcome {
+        Some(PinToggle::Pinned) => tr.msg_pin_done,
+        Some(PinToggle::Unpinned) => tr.msg_unpin_done,
+        Some(PinToggle::Missing) => tr.msg_pin_save_first,
+        None if was_pinned => tr.msg_unpin_failed,
+        None => tr.msg_pin_failed,
+    }
+}
+
+/// The set of pinned keys from the lines that `/ListJumpListPins` wrote.
+pub fn parse_pinned(text: &str) -> std::collections::HashSet<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(pin_key).collect()
+}
+
 /// What a WM_JUMPLIST_RESULT is about (its wParam).
 pub const IMPORT: usize = 0;
 pub const PIN: usize = 1;
 pub const IMPORT_RECENT: usize = 2;
+/// lParam is a PinToggle code.
+pub const TOGGLE: usize = 3;
+
+/// Runs `RENotepad.exe /ListJumpListPins` and posts WM_JUMPLIST_PINS with
+/// the pinned keys, or None when the child failed. It always posts, so the
+/// caller can clear its "query running" flag.
+pub fn query_pins_async(hwnd: HWND, generation: usize) {
+    let target = hwnd as usize;
+    std::thread::spawn(move || {
+        let keys = run_child_output(&["/ListJumpListPins".to_string()]).map(|t| parse_pinned(&t));
+        let ptr = Box::into_raw(Box::new(keys));
+        if unsafe { PostMessageW(target as HWND, WM_JUMPLIST_PINS, generation as WPARAM, ptr as LPARAM) } == 0 {
+            drop(unsafe { Box::from_raw(ptr) }); // the window is gone
+        }
+    });
+}
 
 /// Runs `RENotepad.exe <args>` and posts WM_JUMPLIST_RESULT (wParam = `what`,
 /// lParam = exit code, FAILED if it crashed, hung or couldn't start).
@@ -276,6 +395,33 @@ pub fn run_async(hwnd: HWND, what: usize, args: Vec<String>) {
 
 fn run_child(args: &[String]) -> Option<u32> {
     let mut child = std::process::Command::new(std::env::current_exe().ok()?).args(args).spawn().ok()?;
+    wait_child(&mut child)
+}
+
+/// The child's stdout when it exits with 0 in time.
+fn run_child_output(args: &[String]) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(std::env::current_exe().ok()?)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    // Read on another thread: a full pipe would block the child.
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        pipe.read_to_string(&mut s).ok().map(|_| s)
+    });
+    let code = wait_child(&mut child);
+    let text = reader.join().ok().flatten();
+    (code == Some(0)).then_some(text).flatten()
+}
+
+/// Waits up to 30 s for the child, then kills it. None when it hung or crashed.
+fn wait_child(child: &mut std::process::Child) -> Option<u32> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().ok()? {
@@ -418,6 +564,59 @@ mod tests {
     }
 
     #[test]
+    fn toggle_code_round_trips() {
+        for t in [PinToggle::Pinned, PinToggle::Unpinned, PinToggle::Missing] {
+            assert_eq!(PinToggle::from_code(t.code()), Some(t));
+        }
+        assert_eq!(PinToggle::from_code(0), None);
+        assert_eq!(PinToggle::from_code(FAILED), None);
+        assert_eq!(PinToggle::from_code(0xC000_0005), None);
+    }
+
+    #[test]
+    fn pin_key_normalizes_case_slashes_and_long_prefix() {
+        let k = pin_key(r"C:\Notes\Todo.TXT");
+        assert_eq!(k, r"c:\notes\todo.txt");
+        assert_eq!(pin_key("C:/Notes/Todo.txt"), k);
+        assert_eq!(pin_key(r"\\?\C:\NOTES\todo.txt"), k);
+        assert_eq!(pin_key(r"D:\Ünïcode\Ä.md"), r"d:\ünïcode\ä.md");
+    }
+
+    #[test]
+    fn apply_toggle_inserts_and_removes_by_key() {
+        let mut set = std::collections::HashSet::new();
+        apply_toggle(&mut set, r"C:\A\File.txt", Some(PinToggle::Pinned));
+        assert!(set.contains(r"c:\a\file.txt"));
+        // Same file, other spelling: still one entry.
+        apply_toggle(&mut set, "c:/a/FILE.txt", Some(PinToggle::Pinned));
+        assert_eq!(set.len(), 1);
+        // Missing and failed leave the set alone.
+        apply_toggle(&mut set, r"C:\A\File.txt", Some(PinToggle::Missing));
+        apply_toggle(&mut set, r"C:\A\File.txt", None);
+        assert_eq!(set.len(), 1);
+        apply_toggle(&mut set, r"C:\a\file.TXT", Some(PinToggle::Unpinned));
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn toggle_message_follows_the_outcome() {
+        let tr = crate::i18n::strings_for(crate::i18n::Lang::En);
+        assert_eq!(toggle_message(tr, false, Some(PinToggle::Pinned)), tr.msg_pin_done);
+        assert_eq!(toggle_message(tr, true, Some(PinToggle::Unpinned)), tr.msg_unpin_done);
+        assert_eq!(toggle_message(tr, false, Some(PinToggle::Missing)), tr.msg_pin_save_first);
+        assert_eq!(toggle_message(tr, false, None), tr.msg_pin_failed);
+        assert_eq!(toggle_message(tr, true, None), tr.msg_unpin_failed);
+    }
+
+    #[test]
+    fn parse_pinned_reads_one_path_per_line() {
+        let set = parse_pinned("C:\\A\\One.txt\r\n\r\nC:/B/two.md\n");
+        assert_eq!(set.len(), 2);
+        assert!(set.contains(r"c:\a\one.txt") && set.contains(r"c:\b\two.md"));
+        assert!(parse_pinned("").is_empty());
+    }
+
+    #[test]
     fn concurrent_ensure_recent_once_registers_single_entry() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -489,6 +688,16 @@ mod tests {
         let pinned = items(&test_id, PINNED).unwrap_or_default();
         assert!(pinned.iter().any(|r| norm(r).eq_ignore_ascii_case(&n1)), "expected {n1} in pinned: {pinned:?}");
 
+        // Toggle: pinned -> unpinned -> pinned again; a missing file -> Missing.
+        assert_eq!(toggle_in(&list, &p1).unwrap(), PinToggle::Unpinned);
+        let pinned = items(&test_id, PINNED).unwrap_or_default();
+        assert!(!pinned.iter().any(|r| norm(r).eq_ignore_ascii_case(&n1)), "expected {n1} unpinned: {pinned:?}");
+        assert_eq!(toggle_in(&list, &p2).unwrap(), PinToggle::Pinned);
+        assert_eq!(toggle_in(&list, &p2).unwrap(), PinToggle::Unpinned);
+        let gone = dir.join("gone.txt").to_string_lossy().into_owned();
+        assert_eq!(toggle_in(&list, &gone).unwrap(), PinToggle::Missing);
+        assert!(items(&test_id, PINNED).unwrap_or_default().is_empty(), "the test list must end empty");
+
         // Cleanup test AutomaticDestinations file.
         if let Ok(appdata) = std::env::var("APPDATA") {
             let mut c = u64::MAX;
@@ -501,7 +710,7 @@ mod tests {
                 }
             }
             let ad = std::path::PathBuf::from(appdata)
-                .join(r"MicrosoftWindowsRecentAutomaticDestinations")
+                .join(r"Microsoft\Windows\Recent\AutomaticDestinations")
                 .join(format!("{c:x}.automaticDestinations-ms"));
             let _ = std::fs::remove_file(ad);
         }

@@ -88,7 +88,7 @@ pub fn should_forward(args: &text::Args, open_in_existing_window: bool, test_mod
     if !open_in_existing_window || test_mode {
         return false;
     }
-    if args.new_window || args.test_instance || args.print || args.import_pins || args.import_recent || args.pin {
+    if args.new_window || args.test_instance || args.print || args.import_pins || args.import_recent || args.pin || args.toggle_pin || args.list_pins {
         return false;
     }
     !args.files.is_empty()
@@ -248,6 +248,12 @@ mod tests {
 
         let pin_args = text::parse_args(r#""RENotepad.exe" /PinToJumpList "C:\tmp\a.txt""#);
         assert!(!should_forward(&pin_args, true, false));
+
+        let toggle_args = text::parse_args(r#""RENotepad.exe" /ToggleJumpListPin "C:\tmp\a.txt""#);
+        assert!(!should_forward(&toggle_args, true, false));
+
+        let list_args = text::parse_args(r#""RENotepad.exe" /ListJumpListPins"#);
+        assert!(!should_forward(&list_args, true, false));
 
         let import_pins = text::parse_args(r#""RENotepad.exe" /ImportNotepadPins "C:\tmp\a.txt""#);
         assert!(!should_forward(&import_pins, true, false));

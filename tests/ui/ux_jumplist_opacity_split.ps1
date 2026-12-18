@@ -1,5 +1,7 @@
 # End-to-end hidden-window UI tests for:
 # 1) Toolbar Pin to Jump List button + Recent Jump List population (RENOTEPAD_PINS_TO).
+#    A second click unpins; the File menu item says Pin or Unpin; a pin added or
+#    removed outside the app shows after the window becomes active again.
 # 2) Opacity slider dialog (live preview, Reset 100%, OK persistence, Cancel revert, zh-CN).
 # 3) Split-screen right-click context menu ("Close this pane" / zh-CN) without losing unsaved tab text.
 # Usage: pwsh tests/ui/ux_jumplist_opacity_split.ps1 [-Exe target\release\RENotepad.exe]
@@ -191,6 +193,57 @@ try {
   $deadline = (Get-Date).AddSeconds(10)
   while (([Pins.L]::Pinned($jlTo) | Where-Object { $_ -ieq $mdFile }).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
   Check 'clicking toolbar Pin button pins active file to Jump List' (([Pins.L]::Pinned($jlTo) | Where-Object { $_ -ieq $mdFile }).Count -ge 1) $true
+
+  # The File menu item follows the state: Pin, or Unpin when pinned.
+  function FileMenuLabels {
+    [Q]::PostMessageW($main2, 0x112, [IntPtr]0xF100, [IntPtr][int][char]'f') | Out-Null # SC_KEYMENU, Alt+F
+    Start-Sleep -Milliseconds 400
+    $pop = [Q]::Top($p2.Id, '#32768', [NullString]::Value)
+    $labels = @()
+    if ($pop -ne [IntPtr]::Zero) { $labels = [Z.UxHelp]::MenuLabels([Q]::SendMessageW($pop, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)) }
+    [Q]::PostMessageW($main2, 0x100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null # Escape
+    Start-Sleep -Milliseconds 150
+    [Q]::PostMessageW($main2, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_CANCELMODE
+    Start-Sleep -Milliseconds 200
+    $labels
+  }
+  function PinnedNow { @([Pins.L]::Pinned($jlTo) | Where-Object { $_ -ieq $mdFile }).Count -ge 1 }
+  Start-Sleep -Milliseconds 300
+  Check 'File menu says Unpin when the file is pinned' ((FileMenuLabels) -contains 'Unpin from &jump list') $true
+
+  # Second click on the same button unpins (issue #116).
+  [Q]::SendMessageW($main2, 0x0201, [IntPtr]1, $lp) | Out-Null
+  [Q]::SendMessageW($main2, 0x0202, [IntPtr]0, $lp) | Out-Null
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((PinnedNow) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  Check 'second click on toolbar Pin button unpins the file' (PinnedNow) $false
+  Start-Sleep -Milliseconds 300
+  Check 'File menu says Pin after unpin' ((FileMenuLabels) -contains 'Pin to &jump list') $true
+
+  # File > Pin (IDM_PIN = 52) toggles too: pin, then unpin.
+  Cmd $main2 52
+  $deadline = (Get-Date).AddSeconds(10); while (-not (PinnedNow) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  Check 'File > Pin to jump list pins' (PinnedNow) $true
+  Start-Sleep -Milliseconds 300
+  Cmd $main2 52
+  $deadline = (Get-Date).AddSeconds(10); while ((PinnedNow) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  Check 'File > Unpin from jump list unpins' (PinnedNow) $false
+
+  # A pin made on the taskbar (outside the app) shows after activation.
+  [Pins.L]::Pin($jlTo, $mdFile)
+  Start-Sleep -Milliseconds 2200 # past the 2 s gap between two reads
+  [Q]::SendMessageW($main2, 0x0006, [IntPtr]1, [IntPtr]::Zero) | Out-Null # WM_ACTIVATE, WA_ACTIVE
+  $deadline = (Get-Date).AddSeconds(10)
+  while (-not ((FileMenuLabels) -contains 'Unpin from &jump list') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+  Check 'activation picks up a pin made on the taskbar' ((FileMenuLabels) -contains 'Unpin from &jump list') $true
+  # And an unpin made outside the app.
+  [Pins.L]::Clear($jlTo)
+  Start-Sleep -Milliseconds 2200
+  [Q]::SendMessageW($main2, 0x0006, [IntPtr]1, [IntPtr]::Zero) | Out-Null
+  $deadline = (Get-Date).AddSeconds(10)
+  while (-not ((FileMenuLabels) -contains 'Pin to &jump list') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+  Check 'activation picks up an unpin made on the taskbar' ((FileMenuLabels) -contains 'Pin to &jump list') $true
+  Check 'throwaway jump list ends with no pins' (@([Pins.L]::Pinned($jlTo)).Count) 0
 
   # ------------------------------------------------------------------
   # 3. Split-screen right-click context menu: "Close this pane" (EN & zh-CN)

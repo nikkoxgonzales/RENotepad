@@ -551,6 +551,10 @@ pub struct Args {
     pub import_recent: bool,
     /// /PinToJumpList file: pin the file to the jump list, no window (RENotepad only).
     pub pin: bool,
+    /// /ToggleJumpListPin file: pin the file, or unpin it when it is pinned, no window (RENotepad only).
+    pub toggle_pin: bool,
+    /// /ListJumpListPins: write the jump list's pinned files to stdout, no window (RENotepad only).
+    pub list_pins: bool,
     /// --new-window / /NewWindow: always open a fresh window.
     pub new_window: bool,
     /// --test-instance: isolate from single-instance forwarding.
@@ -584,6 +588,16 @@ pub fn parse_args(cmdline: &str) -> Args {
         }
         if let Some(tail) = long_switch(rest, "/PinToJumpList") {
             args.pin = true;
+            rest = tail.trim_start();
+            continue;
+        }
+        if let Some(tail) = long_switch(rest, "/ToggleJumpListPin") {
+            args.toggle_pin = true;
+            rest = tail.trim_start();
+            continue;
+        }
+        if let Some(tail) = long_switch(rest, "/ListJumpListPins") {
+            args.list_pins = true;
             rest = tail.trim_start();
             continue;
         }
@@ -749,6 +763,11 @@ mod tests {
         let a = parse_args(r#""C:\x\RENotepad.exe" /PinToJumpList "C:\my notes.txt""#);
         assert!(a.pin && a.file.as_deref() == Some(r"C:\my notes.txt"));
         assert!(!parse_args("np.exe /PinToJumpListX.txt").pin);
+        let t = parse_args(r#""C:\x\RENotepad.exe" /ToggleJumpListPin "C:\my notes.txt""#);
+        assert!(t.toggle_pin && !t.pin && t.file.as_deref() == Some(r"C:\my notes.txt"));
+        assert!(!parse_args("np.exe /ToggleJumpListPinX.txt").toggle_pin);
+        let l = parse_args(r#""C:\x\RENotepad.exe" /ListJumpListPins"#);
+        assert!(l.list_pins && l.file.is_none() && !l.pin && !l.toggle_pin);
     }
 
     #[test]

@@ -209,7 +209,7 @@ The installer also offers an optional **Edit with RENotepad** context menu entry
 ## Jump list and recent files
 
 - **Import Notepad pins:** Existing taskbar jump-list pins from Windows 11 (or Windows 10) Notepad can be imported during first install or anytime via *Settings › Import pinned files from Notepad*. Notepad's own pins are only read, never modified; missing targets are skipped and reported.
-- **Taskbar jump list:** Opened files appear under *Recent* (subject to Windows' *Show recently opened items* setting) and can be pinned permanently via *File › Pin to jump list*.
+- **Taskbar jump list:** Opened files appear under *Recent* (subject to Windows' *Show recently opened items* setting) and can be pinned permanently via *File › Pin to jump list* or the pin button in the menu bar. Click it again (or *File › Unpin from jump list*) to unpin. A filled pin shows that the open file is pinned, and pins changed on the taskbar show when you return to the window.
 - **Recent files menu:** *File › Recent files* tracks the last 10 opened or saved files and seeds once on first run from Notepad's existing recent list.
 
 ## Updates and privacy

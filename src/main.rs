@@ -99,6 +99,16 @@ fn main() {
             CoUninitialize();
             std::process::exit(added as i32);
         }
+        if args.toggle_pin {
+            let code = jumplist::toggle_pin(args.file.as_deref().unwrap_or("")).map_or(jumplist::FAILED, |t| t.code());
+            CoUninitialize();
+            std::process::exit(code as i32);
+        }
+        if args.list_pins {
+            let code = jumplist::write_pinned(&mut std::io::stdout().lock());
+            CoUninitialize();
+            std::process::exit(code as i32);
+        }
         if args.import_pins || args.pin {
             let result = if args.pin { jumplist::pin_file(args.file.as_deref().unwrap_or("")) } else { jumplist::import_notepad_pins() };
             let code = result.map_or(jumplist::FAILED, |t| t.code());

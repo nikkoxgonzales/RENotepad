@@ -53,6 +53,20 @@ const GLYPH_OPEN_PANE: u16 = 0xE8A0;
 const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 const GLYPH_PIN: u16 = 0xE718;
+/// PinnedFill: the active file is pinned.
+const GLYPH_PINNED: u16 = 0xE841;
+/// Unpin: hover on a pinned file shows what a click does.
+const GLYPH_UNPIN: u16 = 0xE77A;
+
+/// The glyph of the pin button: an outline pin when unpinned, a filled pin
+/// when pinned, and the Unpin glyph while the pointer is on a pinned button.
+fn pin_glyph(pinned: bool, hover: bool) -> u16 {
+    match (pinned, hover) {
+        (false, _) => GLYPH_PIN,
+        (true, false) => GLYPH_PINNED,
+        (true, true) => GLYPH_UNPIN,
+    }
+}
 const GLYPH_CODE: u16 = 0xE943;
 const GLYPH_IMAGE: u16 = 0xEB9F;
 const GLYPH_TABLE: u16 = 0xF0E2;
@@ -662,7 +676,7 @@ impl Chrome {
                 } else if self.hover == Hit::Pin || pinned {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
-                glyph(mem, self.glyph_16, GLYPH_PIN, &r, if pinned { p.accent } else { p.text });
+                glyph(mem, self.glyph_16, pin_glyph(pinned, self.hover == Hit::Pin), &r, if pinned { p.accent } else { p.text });
             }
 
             if let (Some(r), Some(mode)) = (l.preview, self.preview) {
@@ -850,7 +864,7 @@ impl Chrome {
             } else if self.hover == Hit::Pin || pinned {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
             }
-            glass_glyph(glass, self.glyph_16, GLYPH_PIN, &r, if pinned { p.accent } else { p.text });
+            glass_glyph(glass, self.glyph_16, pin_glyph(pinned, self.hover == Hit::Pin), &r, if pinned { p.accent } else { p.text });
         }
 
         if let (Some(r), Some(mode)) = (l.preview, self.preview) {
@@ -1400,6 +1414,15 @@ mod tests {
             assert!(f.is_null(), "Chrome::release_handles must clear HFONT fields");
         }
         assert!(chrome.icon.is_null(), "Chrome::release_handles must clear HICON field");
+    }
+
+    #[test]
+    fn pin_glyph_shows_the_state_and_the_click_action() {
+        assert_eq!(pin_glyph(false, false), GLYPH_PIN);
+        assert_eq!(pin_glyph(false, true), GLYPH_PIN);
+        assert_eq!(pin_glyph(true, false), GLYPH_PINNED);
+        assert_eq!(pin_glyph(true, true), GLYPH_UNPIN);
+        assert_ne!(GLYPH_PIN, GLYPH_PINNED);
     }
 
     #[test]
