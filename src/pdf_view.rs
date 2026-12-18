@@ -19,12 +19,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_MULTI_THREADED,
     D2D1_MAP_OPTIONS_READ,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -532,7 +532,9 @@ fn create_pdf_renderer(dxgi: &IDXGIDevice) -> Result<IPdfRendererNative, String>
     }
 }
 
-struct D2dPdfEngine {
+/// The Direct3D / Direct2D objects that one PDF renderer draws with.
+struct D2dDevice {
+    // Held for the lifetime of the renderer (the tests read them).
     _d3d: ID3D11Device,
     _d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
@@ -540,39 +542,80 @@ struct D2dPdfEngine {
     renderer: IPdfRendererNative,
 }
 
-impl D2dPdfEngine {
-    fn new() -> Result<Self, String> {
-        unsafe {
-            let mut d3d: Option<ID3D11Device> = None;
-            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-            let hr = D3D11CreateDevice(
+/// An error of one render: the message, and if the device is gone (the next
+/// render must build a new device).
+struct RenderFail {
+    msg: String,
+    device_lost: bool,
+}
+
+impl RenderFail {
+    fn new(what: &str, e: windows::core::Error) -> Self {
+        Self { msg: format!("{what} failed: {e}"), device_lost: is_device_lost(e.code()) }
+    }
+}
+
+/// D2DERR_RECREATE_TARGET and the DXGI device-removed family: the device and
+/// every resource made from it are dead.
+fn is_device_lost(hr: HRESULT) -> bool {
+    matches!(
+        hr.0 as u32,
+        0x8899_000C // D2DERR_RECREATE_TARGET
+            | 0x887A_0005 // DXGI_ERROR_DEVICE_REMOVED
+            | 0x887A_0006 // DXGI_ERROR_DEVICE_HUNG
+            | 0x887A_0007 // DXGI_ERROR_DEVICE_RESET
+            | 0x887A_0020 // DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+/// Make the D3D11 device for PDF rendering. WARP (the software rasterizer)
+/// comes first: each page goes back to the CPU for a GDI blit, so a GPU gives
+/// no gain, and the GPU path crashed in the NVIDIA user-mode driver
+/// (nvwgf2umx.dll) and in d2d1.dll on PDFs with many images. The hardware
+/// device is only a fallback when WARP is missing.
+fn create_d3d_device() -> Result<ID3D11Device, String> {
+    let mut last = String::new();
+    for driver in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
+        let mut d3d: Option<ID3D11Device> = None;
+        let hr = unsafe {
+            D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                driver,
                 windows::Win32::Foundation::HMODULE::default(),
-                flags,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut d3d),
                 None,
                 None,
-            );
-            if hr.is_err() || d3d.is_none() {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    windows::Win32::Foundation::HMODULE::default(),
-                    flags,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut d3d),
-                    None,
-                    None,
-                )
-                .map_err(|e| format!("D3D11 device creation failed: {e}"))?;
-            }
-            let d3d = d3d.ok_or("D3D11 device missing")?;
+            )
+        };
+        match (hr, d3d) {
+            (Ok(()), Some(d3d)) => return Ok(d3d),
+            (Err(e), _) => last = e.to_string(),
+            (Ok(()), None) => last = "no device".into(),
+        }
+    }
+    Err(format!("D3D11 device creation failed: {last}"))
+}
+
+impl D2dDevice {
+    fn new() -> Result<Self, String> {
+        unsafe {
+            let d3d = create_d3d_device()?;
+            // The PDF renderer decodes images on its own worker threads with this
+            // device. Serialize every use of the immediate context.
+            let ctx = d3d
+                .GetImmediateContext()
+                .map_err(|e| format!("D3D11 immediate context failed: {e}"))?;
+            let mt: ID3D11Multithread = ctx
+                .cast()
+                .map_err(|e| format!("ID3D11Multithread cast failed: {e}"))?;
+            let _ = mt.SetMultithreadProtected(true);
             let dxgi: IDXGIDevice = d3d.cast().map_err(|e| format!("IDXGIDevice cast failed: {e}"))?;
-            let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            // Multi-threaded: Direct2D takes its lock around each use of the
+            // shared D3D device, also by the renderer's worker threads.
+            let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)
                 .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
             let d2d_device = d2d_factory
                 .CreateDevice(&dxgi)
@@ -581,33 +624,17 @@ impl D2dPdfEngine {
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
                 .map_err(|e| format!("D2D1 CreateDeviceContext failed: {e}"))?;
             let renderer = create_pdf_renderer(&dxgi)?;
-            Ok(Self {
-                _d3d: d3d,
-                _d2d_factory: d2d_factory,
-                _d2d_device: d2d_device,
-                d2d_ctx,
-                renderer,
-            })
+            Ok(Self { _d3d: d3d, _d2d_factory: d2d_factory, _d2d_device: d2d_device, d2d_ctx, renderer })
         }
     }
 
-    fn render_region(
+    fn render(
         &self,
-        doc: &PdfDocument,
-        page_index: u32,
+        page_unk: &windows::core::IUnknown,
         src_rect: D2D_RECT_F,
-        out_w: u32,
-        out_h: u32,
-    ) -> Result<Vec<u8>, String> {
-        let w = out_w.max(1);
-        let h = out_h.max(1);
-        let page = doc
-            .GetPage(page_index)
-            .map_err(|e| format!("GetPage({page_index}) failed: {e}"))?;
-        let page_unk: windows::core::IUnknown = page
-            .cast()
-            .map_err(|e| format!("PdfPage IUnknown cast failed: {e}"))?;
-
+        w: u32,
+        h: u32,
+    ) -> Result<Vec<u8>, RenderFail> {
         unsafe {
             let target_props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -622,22 +649,17 @@ impl D2dPdfEngine {
             let target: ID2D1Bitmap1 = self
                 .d2d_ctx
                 .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &target_props)
-                .map_err(|e| format!("CreateBitmap(target) failed: {e}"))?;
+                .map_err(|e| RenderFail::new("CreateBitmap(target)", e))?;
 
             let staging_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                 colorContext: std::mem::ManuallyDrop::new(None),
+                ..target_props
             };
             let staging: ID2D1Bitmap1 = self
                 .d2d_ctx
                 .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &staging_props)
-                .map_err(|e| format!("CreateBitmap(staging) failed: {e}"))?;
+                .map_err(|e| RenderFail::new("CreateBitmap(staging)", e))?;
 
             self.d2d_ctx.SetTarget(&target);
             self.d2d_ctx.BeginDraw();
@@ -653,30 +675,97 @@ impl D2dPdfEngine {
             };
             let render_res = self
                 .renderer
-                .RenderPageToDeviceContext(&page_unk, &self.d2d_ctx, Some(&params));
+                .RenderPageToDeviceContext(page_unk, &self.d2d_ctx, Some(&params));
+            // EndDraw and SetTarget(None) run on every path, so the context never
+            // stays in a draw or holds the target after this call.
             let end_res = self.d2d_ctx.EndDraw(None, None);
             self.d2d_ctx.SetTarget(None);
 
-            render_res.map_err(|e| format!("RenderPageToDeviceContext failed: {e}"))?;
-            end_res.map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
+            end_res.map_err(|e| RenderFail::new("Direct2D EndDraw", e))?;
+            render_res.map_err(|e| RenderFail::new("RenderPageToDeviceContext", e))?;
 
             staging
                 .CopyFromBitmap(None, &target, None)
-                .map_err(|e| format!("CopyFromBitmap failed: {e}"))?;
+                .map_err(|e| RenderFail::new("CopyFromBitmap", e))?;
             let mapped = staging
                 .Map(D2D1_MAP_OPTIONS_READ)
-                .map_err(|e| format!("staging Map failed: {e}"))?;
+                .map_err(|e| RenderFail::new("staging Map", e))?;
 
             let row_bytes = (w as usize) * 4;
             let mut pixels = vec![0u8; row_bytes * (h as usize)];
-            for y in 0..(h as usize) {
-                let src = mapped.bits.add(y * mapped.pitch as usize);
-                let dst = pixels.as_mut_ptr().add(y * row_bytes);
-                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+            if !mapped.bits.is_null() && mapped.pitch as usize >= row_bytes {
+                for y in 0..(h as usize) {
+                    let src = mapped.bits.add(y * mapped.pitch as usize);
+                    let dst = pixels.as_mut_ptr().add(y * row_bytes);
+                    std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+                }
             }
             let _ = staging.Unmap();
+            if mapped.bits.is_null() || (mapped.pitch as usize) < row_bytes {
+                return Err(RenderFail { msg: "staging Map gave no pixels".into(), device_lost: false });
+            }
             Ok(pixels)
         }
+    }
+}
+
+/// The PDF page renderer. It builds its device on first use, and builds a new
+/// one after a device loss, so a lost device does not blank the view for good.
+struct D2dPdfEngine {
+    dev: std::cell::RefCell<Option<D2dDevice>>,
+}
+
+impl D2dPdfEngine {
+    fn new() -> Result<Self, String> {
+        let dev = D2dDevice::new()?;
+        Ok(Self { dev: std::cell::RefCell::new(Some(dev)) })
+    }
+
+    fn render_region(
+        &self,
+        doc: &PdfDocument,
+        page_index: u32,
+        src_rect: D2D_RECT_F,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Vec<u8>, String> {
+        let r = src_rect;
+        if ![r.left, r.top, r.right, r.bottom].iter().all(|v| v.is_finite())
+            || r.right <= r.left
+            || r.bottom <= r.top
+        {
+            return Err(format!(
+                "Invalid PDF source rectangle ({}, {}, {}, {}).",
+                r.left, r.top, r.right, r.bottom
+            ));
+        }
+        let w = out_w.max(1);
+        let h = out_h.max(1);
+        let page = doc
+            .GetPage(page_index)
+            .map_err(|e| format!("GetPage({page_index}) failed: {e}"))?;
+        let page_unk: windows::core::IUnknown = page
+            .cast()
+            .map_err(|e| format!("PdfPage IUnknown cast failed: {e}"))?;
+
+        // One retry on a new device after a device loss.
+        let mut last = String::new();
+        for _ in 0..2 {
+            let mut slot = self.dev.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(D2dDevice::new()?);
+            }
+            let dev = slot.as_ref().expect("device was just built");
+            match dev.render(&page_unk, src_rect, w, h) {
+                Ok(px) => return Ok(px),
+                Err(f) if f.device_lost => {
+                    *slot = None;
+                    last = f.msg;
+                }
+                Err(f) => return Err(f.msg),
+            }
+        }
+        Err(last)
     }
 }
 
@@ -3751,6 +3840,182 @@ mod tests {
             buf.release();
             assert!(buf.is_empty());
             ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
+
+    /// A 4-page PDF. Page 0 holds 7 images of different kinds (raw RGB, Flate RGB,
+    /// gray, RGB with an SMask, a shared XObject drawn twice, an inline image),
+    /// as the PDF that crashed the GPU path did. Returns the page-0 image boxes
+    /// in PDF points (x, y from the bottom, w, h) with their RGB colors.
+    fn write_multi_image_pdf(path: &std::path::Path) -> Vec<([f32; 4], [u8; 3])> {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let n = 32usize;
+        let solid = |c: [u8; 3]| -> Vec<u8> { c.iter().copied().cycle().take(n * n * 3).collect() };
+        let rgb_img = |doc: &mut Document, c: [u8; 3], flate: bool, smask: Option<lopdf::ObjectId>| {
+            let mut d = dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => n as i64, "Height" => n as i64,
+                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            };
+            if let Some(m) = smask {
+                d.set("SMask", m);
+            }
+            let mut s = Stream::new(d, solid(c));
+            if flate {
+                s.compress().unwrap();
+            }
+            doc.add_object(s)
+        };
+        let colors: [[u8; 3]; 6] = [[255, 0, 0], [0, 160, 0], [0, 0, 255], [128, 128, 128], [255, 128, 0], [128, 0, 128]];
+        let im0 = rgb_img(&mut doc, colors[0], false, None);
+        let im1 = rgb_img(&mut doc, colors[1], true, None);
+        let im2 = rgb_img(&mut doc, colors[2], true, None);
+        let gray = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => n as i64, "Height" => n as i64,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 },
+            vec![128u8; n * n],
+        ));
+        let mask = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => n as i64, "Height" => n as i64,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 },
+            vec![255u8; n * n],
+        ));
+        let im4 = rgb_img(&mut doc, colors[4], true, Some(mask));
+        // Boxes: 6 XObject draws (im2 drawn twice) and 1 inline image.
+        let boxes: Vec<([f32; 4], [u8; 3])> = vec![
+            ([40.0, 640.0, 120.0, 100.0], colors[0]),
+            ([200.0, 640.0, 120.0, 100.0], colors[1]),
+            ([360.0, 640.0, 120.0, 100.0], colors[2]),
+            ([40.0, 480.0, 120.0, 100.0], colors[3]),
+            ([200.0, 480.0, 120.0, 100.0], colors[4]),
+            ([360.0, 480.0, 120.0, 100.0], colors[2]),
+            ([40.0, 320.0, 120.0, 100.0], colors[5]),
+        ];
+        let names = ["Im0", "Im1", "Im2", "Im3", "Im4", "Im2"];
+        let mut content = String::new();
+        for (i, name) in names.iter().enumerate() {
+            let [x, y, w, h] = boxes[i].0;
+            content.push_str(&format!("q {w} 0 0 {h} {x} {y} cm /{name} Do Q\n"));
+        }
+        let [x, y, w, h] = boxes[6].0;
+        let mut bytes = content.into_bytes();
+        bytes.extend_from_slice(format!("q {w} 0 0 {h} {x} {y} cm BI /W 4 /H 4 /CS /RGB /BPC 8 ID ").as_bytes());
+        bytes.extend(colors[5].iter().copied().cycle().take(4 * 4 * 3));
+        bytes.extend_from_slice(b"\nEI Q\n");
+        let c0 = doc.add_object(Stream::new(dictionary! {}, bytes));
+        let res = dictionary! {
+            "XObject" => dictionary! { "Im0" => im0, "Im1" => im1, "Im2" => im2, "Im3" => gray, "Im4" => im4 },
+        };
+        let mut kids: Vec<Object> = Vec::new();
+        for pg in 0..4 {
+            let contents = if pg == 0 {
+                c0
+            } else {
+                doc.add_object(Stream::new(dictionary! {}, format!("q 0 0 1 rg 100 100 {} 200 re f Q\n", 100 + pg * 50).into_bytes()))
+            };
+            let page = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "Contents" => contents, "Resources" => res.clone(),
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            });
+            kids.push(page.into());
+        }
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 4 }));
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        doc.save(path).unwrap();
+        boxes
+    }
+
+    fn open_pdf(path: &std::path::Path) -> PdfDocument {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.to_str().unwrap()))
+            .unwrap()
+            .join()
+            .unwrap();
+        PdfDocument::LoadFromFileAsync(&file).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn d2d_engine_uses_warp_multithreaded_d2d_and_protected_d3d() {
+        let engine = D2dPdfEngine::new().expect("engine must build");
+        let slot = engine.dev.borrow();
+        let dev = slot.as_ref().unwrap();
+        unsafe {
+            let d2d_mt: windows::Win32::Graphics::Direct2D::ID2D1Multithread = dev._d2d_factory.cast().unwrap();
+            assert!(d2d_mt.GetMultithreadProtected().as_bool(), "the D2D factory must be multi-threaded");
+            let mt: ID3D11Multithread = dev._d3d.GetImmediateContext().unwrap().cast().unwrap();
+            assert!(mt.GetMultithreadProtected().as_bool(), "the D3D11 context must be multithread-protected");
+            let dxgi: IDXGIDevice = dev._d3d.cast().unwrap();
+            let desc = dxgi.GetAdapter().unwrap().GetDesc().unwrap();
+            // Microsoft Basic Render Driver (WARP): vendor 0x1414, device 0x8C.
+            assert_eq!((desc.VendorId, desc.DeviceId), (0x1414, 0x8C), "the device must be WARP, not the GPU");
+        }
+    }
+
+    #[test]
+    fn d2d_engine_renders_a_multi_image_pdf_cleanly() {
+        let dir = std::env::temp_dir().join(format!("renotepad_pdf_view_render_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("multi-image.pdf");
+        let boxes = write_multi_image_pdf(&path);
+        let doc = open_pdf(&path);
+        assert_eq!(doc.PageCount().unwrap(), 4);
+        let engine = D2dPdfEngine::new().expect("engine must build");
+        let sizes = collect_page_sizes(&doc);
+        let (pw, ph) = sizes[0];
+        assert!((pw - 816.0).abs() < 1.0 && (ph - 1056.0).abs() < 1.0, "612 x 792 pt = 816 x 1056 DIPs: {pw} x {ph}");
+        let full = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32, bottom: ph as f32 };
+
+        // Several passes: the crash came on the first or a later render of page 0.
+        for _ in 0..3 {
+            let (w, h) = (pw as u32, ph as u32);
+            let px = engine.render_region(&doc, 0, full, w, h).expect("page 0 must render");
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            let s = 96.0 / 72.0;
+            for ([x, y, bw, bh], rgb) in &boxes {
+                let cx = ((x + bw / 2.0) * s) as usize;
+                let cy = ((792.0 - (y + bh / 2.0)) * s) as usize;
+                let i = (cy * w as usize + cx) * 4;
+                let got = [px[i + 2], px[i + 1], px[i]];
+                let close = got.iter().zip(rgb).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 24);
+                assert!(close, "image at ({x}, {y}) shows {got:?}, wants {rgb:?}");
+            }
+            for page in 1..4 {
+                let px = engine.render_region(&doc, page, full, 408, 528).expect("pages 1-3 must render");
+                assert!(px.as_chunks::<4>().0.iter().any(|p| p[0] > 200 && p[2] < 60), "page {page} shows its blue box");
+            }
+        }
+        // A zoomed region (the big-page path of WM_PAINT) and a print-size page.
+        let region = D2D_RECT_F { left: 40.0, top: 60.0, right: 400.0, bottom: 300.0 };
+        engine.render_region(&doc, 0, region, 1440, 960).expect("region must render");
+        engine.render_region(&doc, 0, full, 1700, 2200).expect("print size must render");
+
+        // After a device loss the next render builds a new device.
+        *engine.dev.borrow_mut() = None;
+        engine.render_region(&doc, 0, full, 200, 260).expect("render must rebuild the device");
+        assert!(engine.dev.borrow().is_some());
+
+        // Bad source rectangles are errors, not a call into the renderer.
+        for bad in [
+            D2D_RECT_F { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 },
+            D2D_RECT_F { left: 5.0, top: 5.0, right: 1.0, bottom: 10.0 },
+            D2D_RECT_F { left: 0.0, top: 0.0, right: f32::NAN, bottom: 10.0 },
+            D2D_RECT_F { left: 0.0, top: 0.0, right: 10.0, bottom: f32::INFINITY },
+        ] {
+            assert!(engine.render_region(&doc, 0, bad, 10, 10).is_err());
+        }
+        assert!(engine.render_region(&doc, 99, full, 10, 10).is_err(), "a page past the end is an error");
+        drop(doc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_lost_codes_are_known() {
+        for hr in [0x8899_000Cu32, 0x887A_0005, 0x887A_0006, 0x887A_0007, 0x887A_0020] {
+            assert!(is_device_lost(HRESULT(hr as i32)), "{hr:#x}");
+        }
+        for hr in [0x8007_000Eu32, 0x8007_0057, 0] {
+            assert!(!is_device_lost(HRESULT(hr as i32)), "{hr:#x}");
         }
     }
 }
