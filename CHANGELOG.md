@@ -2,6 +2,10 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.24.0:
+  - **Status bar & contextual menus since v0.23.0**:
+    - **All-views 6-segment status bar** (#115): populates relevant live information across every file type — Image (live cursor X, Y px / selection size, canvas dimensions, active layer & tool, clickable Zoom, file size, format/depth), PDF (clickable Page X of N -> Go To Page, active tool & edits, page size, clickable Zoom, file size, PDF), Table/CSV/XLSX/ZIP, Preview (Markdown/Org/RTF/DOCX), and Large-file gate.
+    - **Contextual File, Edit & View menus for Image and PDF tabs** (#115): adds File > New image..., File > New image from clipboard (Ctrl+Shift+V), real Image Print (Ctrl+P), File > Reveal in File Explorer, contextual File > Properties..., PDF Edit > Go to page... (Ctrl+G), Image Edit > Paste as new layer & Clear canvas, View > Zoom In/Out/Reset for Image & PDF, View > Fit to window, and View > Layers panel (EN + zh-CN).
 - 2026-12-18 — 0.23.0:
   - **New features & upgrades since v0.22.3**:
     - **Sidebar file filter** (#107): compact filter box at the top of the folder pane with 100 ms debounced background search, safe caps (4,000 files, depth 8, 200 visible rows), and instant restore of expanded folders on Esc or clear.
