@@ -167,6 +167,9 @@ const AUTOSAVE_TIMER: usize = 9;
 const LIVE_PREVIEW_TIMER: usize = 10;
 const STARTUP_DEFER_TIMER: usize = 11;
 const SMOOTH_SCROLL_TIMER: usize = 12;
+/// The folder pane filter waits this long after the last key before it filters.
+const FILTER_TIMER: usize = 13;
+const FILTER_DEBOUNCE_MS: u32 = 100;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -1289,15 +1292,29 @@ impl App {
                 }
             };
 
-            let tree_vis = !tree.is_null() && (GetWindowLongW(tree, GWL_STYLE) as u32 & WS_VISIBLE != 0);
-            if pane > 0 {
-                let hdr = self.chrome.pane_header_height();
-                defer(tree, 0, top + hdr, pane, (height - hdr).max(0), flags | if tree_vis { 0 } else { SWP_SHOWWINDOW });
-            } else if tree_vis {
-                // The style, not IsWindowVisible: that is false while the main window is hidden.
+            // The style, not IsWindowVisible: that is false while the main window is hidden.
+            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
+            let (fbox, results) = (self.explorer.filter_edit, self.explorer.results);
+            if pane > 0 && !tree.is_null() {
+                let hdr = self.chrome.pane_header_height() + self.chrome.pane_filter_height();
+                let (_, er, _) = self.chrome.pane_filter_parts(&self.pane_filter_rect());
+                if !fbox.is_null() {
+                    defer(fbox, er.left, er.top, (er.right - er.left).max(0), (er.bottom - er.top).max(0), flags | SWP_SHOWWINDOW);
+                }
+                // The tree and the filter view share one place; the filter state picks the one that shows.
+                let (show, hide) = if self.explorer.filter_active() { (results, tree) } else { (tree, results) };
+                defer(show, 0, top + hdr, pane, (height - hdr).max(0), flags | SWP_SHOWWINDOW);
+                if !hide.is_null() {
+                    defer(hide, 0, top + hdr, pane, (height - hdr).max(0), flags | if styled(hide) { SWP_HIDEWINDOW } else { 0 });
+                }
+            } else if styled(tree) || styled(fbox) || styled(results) {
                 let focus = GetFocus();
-                ShowWindow(tree, SW_HIDE);
-                if focus == tree || IsChild(tree, focus) != 0 {
+                for h in [tree, results, fbox] {
+                    if !h.is_null() {
+                        ShowWindow(h, SW_HIDE);
+                    }
+                }
+                if self.explorer.owns(focus) {
                     SetFocus(self.view());
                 }
             }
@@ -1380,6 +1397,7 @@ impl App {
             if pane > 0 && !dragging {
                 InvalidateRect(self.hwnd, &self.splitter_rect(), 0);
                 InvalidateRect(self.hwnd, &self.pane_header_rect(), 0);
+                InvalidateRect(self.hwnd, &self.pane_filter_rect(), 0);
             }
             if let Some(ref mg) = multi_geo {
                 for h in &mg.handles {
@@ -1469,6 +1487,59 @@ impl App {
         let w = self.pane_width();
         let top = self.chrome.top_height();
         RECT { left: 0, top, right: w, bottom: if w > 0 { top + self.chrome.pane_header_height() } else { top } }
+    }
+
+    /// The filter row under the pane header.
+    fn pane_filter_rect(&self) -> RECT {
+        let h = self.pane_header_rect();
+        let fh = if h.right > h.left { self.chrome.pane_filter_height() } else { 0 };
+        RECT { left: h.left, top: h.bottom, right: h.right, bottom: h.bottom + fh }
+    }
+
+    fn paint_pane_filter(&mut self, hdc: HDC) {
+        let r = self.pane_filter_rect();
+        if r.right > r.left && r.bottom > r.top {
+            let f = self.explorer.filter_edit;
+            let has_text = !f.is_null() && unsafe { GetWindowTextLengthW(f) } > 0;
+            let focused = !f.is_null() && unsafe { GetFocus() } == f;
+            self.chrome.paint_pane_filter(hdc, &r, has_text, focused);
+        }
+    }
+
+    /// Filter now, without waiting for the debounce timer.
+    pub(super) fn flush_filter(&mut self) {
+        unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
+        self.explorer.start_filter();
+    }
+
+    /// A key that the filter box gave to the app.
+    fn filter_key(&mut self, vk: u16) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
+        let has_text = !self.explorer.filter_text().trim().is_empty();
+        match vk {
+            VK_ESCAPE if has_text || self.explorer.filter_active() => {
+                unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
+                self.explorer.clear_filter();
+                unsafe { InvalidateRect(self.hwnd, &self.pane_filter_rect(), 0) };
+            }
+            VK_ESCAPE => unsafe {
+                SetFocus(self.view());
+            },
+            VK_DOWN if has_text => {
+                self.flush_filter();
+                self.explorer.focus_results();
+            }
+            VK_DOWN => unsafe {
+                SetFocus(self.explorer.hwnd);
+            },
+            VK_RETURN if has_text => {
+                self.flush_filter();
+                if let Some(p) = self.explorer.first_match() {
+                    self.open_path(&p.to_string_lossy(), None);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn paint_pane_header(&mut self, hdc: HDC) {
@@ -4193,7 +4264,7 @@ impl App {
                 // In the rename box, Ctrl+Z is its own undo; the hidden editor gets nothing.
                 IDM_UNDO => {
                     let f = unsafe { GetFocus() };
-                    if f != self.explorer.hwnd {
+                    if !self.explorer.is_tree(f) {
                         unsafe { SendMessageW(f, WM_UNDO, 0, 0) };
                     }
                     return;
@@ -4201,7 +4272,7 @@ impl App {
                 IDM_REDO | IDM_DUPLICATE | IDM_FORMAT_JSON => return,
                 IDM_SELECT_ALL => {
                     let f = unsafe { GetFocus() };
-                    if f != self.explorer.hwnd {
+                    if !self.explorer.is_tree(f) {
                         unsafe { SendMessageW(f, EM_SETSEL, 0, -1) };
                     }
                     return;
@@ -4450,6 +4521,7 @@ impl App {
                     self.recent_menu = recent_menu;
                     self.sync_update_menu_dot();
                     self.chrome.set_dpi(self.dpi);
+                    self.explorer.apply_strings();
                     self.update_title();
                     self.update_status();
                     self.invalidate_chrome();
@@ -5011,6 +5083,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let hdr = a.pane_header_rect();
                 if hdr.right > hdr.left {
                     InvalidateRect(hwnd, &hdr, 0);
+                    InvalidateRect(hwnd, &a.pane_filter_rect(), 0);
                 }
                 UpdateWindow(hwnd);
                 return 0;
@@ -5139,6 +5212,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.split_drag = Some((x - pw, pw, a.settings.folder_width));
                 InvalidateRect(hwnd, &a.splitter_rect(), 0);
                 SetCapture(hwnd);
+                return 0;
+            }
+            let fr = a.pane_filter_rect();
+            if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
+                let (_, _, clear) = a.chrome.pane_filter_parts(&fr);
+                let on_clear = x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom;
+                if on_clear && GetWindowTextLengthW(a.explorer.filter_edit) > 0 {
+                    KillTimer(hwnd, FILTER_TIMER);
+                    a.explorer.clear_filter();
+                }
+                SetFocus(a.explorer.filter_edit);
+                InvalidateRect(hwnd, &fr, 0);
                 return 0;
             }
             let hdr = a.pane_header_rect();
@@ -5316,7 +5401,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_CONTEXTMENU if wparam as HWND == a.explorer.hwnd => {
+        WM_CONTEXTMENU if a.explorer.is_tree(wparam as HWND) => {
             let c = a.explorer.context_menu(lparam, a.settings.show_hidden);
             if c != 0 {
                 a.tree_command(c);
@@ -5329,6 +5414,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.paint_splitter(hdc);
             a.paint_view_splitter(hdc);
             a.paint_pane_header(hdc);
+            a.paint_pane_filter(hdc);
             if ps.rcPaint.top < a.chrome.top_height() {
                 a.paint_chrome(hdc);
             }
@@ -5366,6 +5452,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.tick_smooth_scroll();
             0
         }
+        WM_TIMER if wparam == FILTER_TIMER => {
+            KillTimer(hwnd, FILTER_TIMER);
+            a.explorer.start_filter();
+            0
+        }
         WM_TIMER if wparam == PREVIEW_TIMER => {
             KillTimer(hwnd, PREVIEW_TIMER);
             let p = a.preview();
@@ -5375,6 +5466,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_ERASEBKGND => 1,
+        WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
             a.chrome.hover = Hit::Nothing;
@@ -5387,7 +5479,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.window_active = (wparam & 0xFFFF) != WA_INACTIVE as usize;
             a.invalidate_chrome();
             if a.window_active {
-                SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.hwnd } else { a.view() });
+                SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.focus_target() } else { a.view() });
             } else {
                 a.tree_had_focus = a.focus_in_tree();
             }
@@ -5447,6 +5539,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
+            if !from.is_null() && from == a.explorer.filter_edit {
+                match code {
+                    EN_CHANGE => {
+                        if a.explorer.filter_edited() {
+                            SetTimer(hwnd, FILTER_TIMER, FILTER_DEBOUNCE_MS, None);
+                        } else {
+                            KillTimer(hwnd, FILTER_TIMER);
+                        }
+                        InvalidateRect(hwnd, &a.pane_filter_rect(), 0);
+                    }
+                    EN_SETFOCUS | EN_KILLFOCUS => {
+                        InvalidateRect(hwnd, &a.pane_filter_rect(), 0);
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
             // A control's notification (the folder pane's rename box sends EN_CHANGE
             // with id 1), not a command: id 1 would be New tab.
             if !from.is_null() {
@@ -5457,7 +5566,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_NOTIFY => {
             let hdr = &*(lparam as *const NMHDR);
-            if !hdr.hwndFrom.is_null() && hdr.hwndFrom == a.explorer.hwnd {
+            if a.explorer.is_tree(hdr.hwndFrom) {
                 let (r, act) = a.explorer.notify(lparam);
                 if let Some(act) = act {
                     let p = Box::into_raw(Box::new(act));
@@ -5486,6 +5595,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         explorer::WM_FOLDER_CHANGED => {
             a.explorer.changed(*Box::from_raw(lparam as *mut explorer::Changes));
+            0
+        }
+        explorer::WM_FOLDER_FILTERED => {
+            a.explorer.filtered(*Box::from_raw(lparam as *mut explorer::FilterResult));
+            0
+        }
+        explorer::WM_FOLDER_FILTER_KEY => {
+            a.filter_key(wparam as u16);
             0
         }
         WM_OPEN_LINK => {

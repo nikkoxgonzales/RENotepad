@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{DeleteObject, ScreenToClient, HFONT};
+use windows_sys::Win32::Graphics::Gdi::{DeleteObject, InvalidateRect, ScreenToClient, HFONT};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
@@ -29,8 +29,21 @@ pub const WM_FOLDER_LISTED: u32 = WM_APP + 4;
 /// LPARAM = Box<Changes>.
 pub const WM_FOLDER_CHANGED: u32 = WM_APP + 5;
 
+/// LPARAM = Box<FilterResult>.
+pub const WM_FOLDER_FILTERED: u32 = WM_APP + 40;
+/// Sent by the filter box: WPARAM = the virtual key (Esc, Down, Enter) for the app to act on.
+pub const WM_FOLDER_FILTER_KEY: u32 = WM_APP + 41;
+
 /// A folder shows this many items at most, then one "N of M items shown" row.
 pub const MAX_ITEMS: usize = 2000;
+
+/// The filter view shows this many matches at most, then one "Showing N of M matches" row.
+pub const FILTER_MAX_SHOWN: usize = 200;
+/// Control ids of the filter box and the filter view: the tree's id plus these.
+const FILTER_EDIT_ID_OFFSET: usize = 1;
+const RESULTS_ID_OFFSET: usize = 2;
+const EM_SETCUEBANNER: u32 = 0x1501;
+const EM_SETMARGINS: u32 = 0x00D3;
 
 // Context menu commands. The app sends each id in CMD_FIRST..=CMD_LAST to its tree_command.
 pub const CMD_OPEN: u16 = 200;
@@ -126,13 +139,51 @@ pub struct Changes {
     dirs: Option<Vec<PathBuf>>,
 }
 
+/// The answer of a filter worker.
+pub struct FilterResult {
+    gen: u32,
+    seq: u32,
+    epoch: u32,
+    /// The file list, when this worker walked the folder (no cached list).
+    walked: Option<Arc<Vec<String>>>,
+    /// The best matches (relative paths with '/'), at most FILTER_MAX_SHOWN.
+    matches: Vec<String>,
+    /// How many files match in all.
+    total: usize,
+}
+
+/// The state of the filter box and its view.
+#[derive(Default)]
+struct FilterState {
+    /// The filter view shows instead of the tree.
+    active: bool,
+    /// The sequence number of the newest filter asked for. An older answer is dropped.
+    seq: u32,
+    /// The query of `seq`.
+    query: String,
+    /// A walk of the folder is in flight. No second walk starts meanwhile.
+    walking: bool,
+    /// The paths of the rows of the view. A row's lParam is its index + 1; 0 is the note row.
+    rows: Vec<PathBuf>,
+    /// The text of the note row.
+    note: Option<String>,
+    /// The file list of the root, kept for the next query. None after a change.
+    files: Option<Arc<Vec<String>>>,
+    /// Bumped each time the kept file list can be old (changes on disk, refresh, show hidden).
+    epoch: u32,
+}
+
 /// What a tree notification asks the app to do, after the notification.
 pub enum Action {
     Open(PathBuf),
     Toggle(isize),
     Command(u16),
     Rename { id: isize, name: String },
+    /// A label edit of a row of the filter view ended.
+    RenameRow { row: usize, name: String },
     Drag(PathBuf),
+    /// Esc, or Up on the first row, in the filter view: back to the filter box.
+    FocusFilter,
     /// A label edit ended: follow the active tab again (a move may have been skipped).
     FollowTab,
     FocusEditor,
@@ -171,6 +222,16 @@ pub struct Explorer {
     /// System image list indexes by icon key ("<dir>", "<open>" or the lowercase extension).
     icons: HashMap<String, i32>,
     font: HFONT,
+    dpi: u32,
+    /// The filter box above the tree (a superclassed EDIT) and its tooltip.
+    pub filter_edit: HWND,
+    filter_tip: HWND,
+    /// The background of the filter box (WM_CTLCOLOREDIT).
+    filter_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
+    /// The flat list of matches that shows instead of the tree while a filter is on.
+    /// Made at the first filter.
+    pub results: HWND,
+    filter: FilterState,
 }
 
 impl Explorer {
@@ -194,6 +255,12 @@ impl Explorer {
             watch_thread: None,
             icons: HashMap::new(),
             font: std::ptr::null_mut(),
+            dpi: 96,
+            filter_edit: std::ptr::null_mut(),
+            filter_tip: std::ptr::null_mut(),
+            filter_brush: std::ptr::null_mut(),
+            results: std::ptr::null_mut(),
+            filter: FilterState::default(),
         }
     }
 
@@ -208,6 +275,7 @@ impl Explorer {
             e.hwnd = hwnd;
             e.parent = parent;
             e.show_hidden = show_hidden;
+            e.create_filter_box(id + FILTER_EDIT_ID_OFFSET);
             e.set_dpi(dpi);
             e.apply_theme();
             e
@@ -223,12 +291,18 @@ impl Explorer {
                 DeleteObject(self.font);
             }
             self.font = theme::font(theme::ui_face(), 14, dpi);
+            self.dpi = dpi;
             SendMessageW(self.hwnd, WM_SETFONT, self.font as usize, 1);
             SendMessageW(self.hwnd, TVM_SETITEMHEIGHT, crate::muldiv(26, dpi as i32, 96) as usize, 0);
+            if !self.filter_edit.is_null() {
+                SendMessageW(self.filter_edit, WM_SETFONT, self.font as usize, 1);
+                SendMessageW(self.filter_edit, EM_SETMARGINS, 3, 0);
+            }
         }
+        self.style_results();
     }
 
-    pub fn apply_theme(&self) {
+    pub fn apply_theme(&mut self) {
         if self.hwnd.is_null() {
             return;
         }
@@ -238,6 +312,14 @@ impl Explorer {
             SendMessageW(self.hwnd, TVM_SETBKCOLOR, 0, p.surface as isize);
             SendMessageW(self.hwnd, TVM_SETTEXTCOLOR, 0, p.text as isize);
         }
+        if !self.filter_edit.is_null() {
+            theme::apply_control(self.filter_edit, "DarkMode_CFD");
+            if !self.filter_tip.is_null() {
+                theme::apply_control(self.filter_tip, "DarkMode_Explorer");
+            }
+            unsafe { InvalidateRect(self.filter_edit, std::ptr::null(), 1) };
+        }
+        self.style_results();
     }
 
     pub fn root(&self) -> Option<&Path> {
@@ -263,6 +345,11 @@ impl Explorer {
     pub fn set_root(&mut self, root: Option<PathBuf>) {
         self.shutdown();
         self.gen = self.gen.wrapping_add(1);
+        // A new root: the filter and its kept list belong to the old one.
+        self.filter.files = None;
+        self.filter.walking = false;
+        self.filter.epoch = self.filter.epoch.wrapping_add(1);
+        self.clear_filter();
         self.reveal = None;
         self.edit_after = None;
         self.bold = 0;
@@ -560,6 +647,7 @@ impl Explorer {
         for id in ids {
             self.list(id);
         }
+        self.filter_list_changed();
     }
 
     /// The watcher saw changes.
@@ -568,6 +656,7 @@ impl Explorer {
             return;
         }
         let Some(dirs) = c.dirs else { return self.refresh_all() };
+        self.filter_list_changed();
         for d in dirs {
             if let Some(id) = self.find(&d).filter(|i| self.nodes[i].load != Load::No) {
                 self.list(id);
@@ -579,7 +668,7 @@ impl Explorer {
 
     /// A rename is open in the tree, or waits for its folder to list.
     pub fn editing(&self) -> bool {
-        self.edit_after.is_some() || unsafe { SendMessageW(self.hwnd, TVM_GETEDITCONTROL, 0, 0) } != 0
+        self.edit_after.is_some() || unsafe { SendMessageW(self.hwnd, TVM_GETEDITCONTROL, 0, 0) } != 0 || self.editing_row()
     }
 
     /// Show `path` in bold and scroll to it, expanding (and listing) its folders.
@@ -653,6 +742,9 @@ impl Explorer {
     /// app to post to itself.
     pub fn notify(&mut self, lparam: LPARAM) -> (LRESULT, Option<Action>) {
         let hdr = unsafe { &*(lparam as *const NMHDR) };
+        if !self.results.is_null() && hdr.hwndFrom == self.results {
+            return self.notify_results(lparam);
+        }
         match hdr.code {
             TVN_ITEMEXPANDINGW => {
                 let nm = unsafe { &*(lparam as *const NMTREEVIEWW) };
@@ -766,6 +858,12 @@ impl Explorer {
 
     /// What a command acts on: the selection, else the root. A note row acts as the root.
     pub fn target(&self) -> Option<Target> {
+        if self.filter.active {
+            if let Some((row, _)) = self.selected_row() {
+                return Some(Target { path: self.filter.rows[row].clone(), kind: Kind::File });
+            }
+            return self.nodes.get(&self.root_id).map(|n| Target { path: n.path.clone(), kind: n.kind });
+        }
         let id = self.selected().filter(|i| self.nodes[i].kind != Kind::Note).unwrap_or(self.root_id);
         self.nodes.get(&id).map(|n| Target { path: n.path.clone(), kind: n.kind })
     }
@@ -773,6 +871,9 @@ impl Explorer {
     /// The right-click menu. `lparam` is WM_CONTEXTMENU's: the screen point, or -1
     /// from the keyboard. Returns the picked command, or 0.
     pub fn context_menu(&mut self, lparam: LPARAM, show_hidden: bool) -> u16 {
+        if self.filter.active {
+            return self.results_menu(lparam, show_hidden);
+        }
         unsafe {
             let (mut x, mut y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
             let keyboard = lparam == -1;
@@ -904,6 +1005,15 @@ impl Explorer {
     }
 
     pub fn start_rename(&self) {
+        if self.filter.active {
+            if let Some((_, item)) = self.selected_row() {
+                unsafe {
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.results);
+                    PostMessageW(self.results, TVM_EDITLABELW, 0, item);
+                }
+            }
+            return;
+        }
         if let Some(id) = self.selected().filter(|i| matches!(self.nodes[i].kind, Kind::Dir | Kind::File | Kind::Link)) {
             unsafe {
                 windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.hwnd);
@@ -963,18 +1073,14 @@ impl Explorer {
     pub fn rename(&mut self, id: isize, typed: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
         let Some(n) = self.nodes.get(&id) else { return Ok(None) };
         let Some(name) = valid_name(typed) else {
-            return Err("A file name can't be empty, can't be a reserved name like CON or NUL, and can't contain any of these characters:\n\\ / : * ? \" < > |".into());
+            return Err(BAD_NAME.into());
         };
         if name == n.name {
             return Ok(None);
         }
         let old = n.path.clone();
         let new = old.with_file_name(&name);
-        let (wo, wn) = (wide(&old.to_string_lossy()), wide(&new.to_string_lossy()));
-        // No MOVEFILE_REPLACE_EXISTING: never overwrite a file of that name.
-        if unsafe { MoveFileExW(wo.as_ptr(), wn.as_ptr(), 0) } == 0 {
-            return Err(format!("{}\n{}", new.display(), std::io::Error::last_os_error()));
-        }
+        move_path(&old, &new)?;
         let kind = n.kind;
         let item = n.item;
         let image = self.icon(kind, &name, false);
@@ -1035,6 +1141,7 @@ impl Explorer {
 
     /// Remove the item of a deleted path at once (the watcher may be slow or off).
     pub fn forget(&mut self, path: &Path) {
+        self.forget_rows(path);
         if let Some(id) = self.find(path).filter(|&i| i != self.root_id) {
             let parent = unsafe { SendMessageW(self.hwnd, TVM_GETNEXTITEM, TVGN_PARENT as usize, self.nodes[&id].item) };
             self.delete_item(id);
@@ -1046,9 +1153,575 @@ impl Explorer {
     }
 }
 
+// ---------------------------------------------------------------- filter
+
+impl Explorer {
+    /// Make the filter box (hidden; the app's layout shows it with the pane) and its tooltip.
+    fn create_filter_box(&mut self, id: usize) {
+        let class = filter_class();
+        unsafe {
+            let edit = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | 0x0080 /* ES_AUTOHSCROLL */, 0, 0, 0, 0, self.parent, id as HMENU, crate::dialogs::hinstance(), std::ptr::null());
+            if edit.is_null() {
+                return;
+            }
+            SetWindowSubclass(edit, Some(filter_edit_proc), 1, self.parent as usize);
+            self.filter_edit = edit;
+            let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, std::ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, self.parent, std::ptr::null_mut(), crate::dialogs::hinstance(), std::ptr::null());
+            if !tip.is_null() {
+                let mut text = wide(crate::i18n::tr().explorer_filter_tip);
+                let mut ti: TTTOOLINFOW = std::mem::zeroed();
+                ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+                ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+                ti.hwnd = self.parent;
+                ti.uId = edit as usize;
+                ti.lpszText = text.as_mut_ptr();
+                SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const _ as isize);
+                self.filter_tip = tip;
+            }
+        }
+        self.apply_strings();
+    }
+
+    /// The placeholder and the tooltip of the filter box, in the current language.
+    pub fn apply_strings(&self) {
+        if self.filter_edit.is_null() {
+            return;
+        }
+        let t = crate::i18n::tr();
+        let cue = wide(t.explorer_filter_placeholder);
+        unsafe {
+            SendMessageW(self.filter_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+            if !self.filter_tip.is_null() {
+                let mut text = wide(t.explorer_filter_tip);
+                let mut ti: TTTOOLINFOW = std::mem::zeroed();
+                ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+                ti.hwnd = self.parent;
+                ti.uId = self.filter_edit as usize;
+                ti.lpszText = text.as_mut_ptr();
+                SendMessageW(self.filter_tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as isize);
+            }
+        }
+    }
+
+    /// The colors of the filter box (WM_CTLCOLOREDIT with its HWND).
+    pub fn filter_color(&mut self, hdc: windows_sys::Win32::Graphics::Gdi::HDC) -> isize {
+        use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, SetBkColor, SetTextColor};
+        let field = theme::field_color();
+        unsafe {
+            if self.filter_brush.is_null() {
+                self.filter_brush = CreateSolidBrush(field);
+            }
+            SetTextColor(hdc, theme::palette().text);
+            SetBkColor(hdc, field);
+        }
+        self.filter_brush as isize
+    }
+
+    /// Colors, font and item height of the filter view; the box's brush follows the theme.
+    fn style_results(&mut self) {
+        if !self.filter_brush.is_null() {
+            unsafe { DeleteObject(self.filter_brush) };
+            self.filter_brush = std::ptr::null_mut();
+        }
+        if self.results.is_null() {
+            return;
+        }
+        let p = theme::palette();
+        theme::apply_control(self.results, "DarkMode_Explorer");
+        unsafe {
+            SendMessageW(self.results, TVM_SETBKCOLOR, 0, p.surface as isize);
+            SendMessageW(self.results, TVM_SETTEXTCOLOR, 0, p.text as isize);
+            SendMessageW(self.results, WM_SETFONT, self.font as usize, 1);
+            SendMessageW(self.results, TVM_SETITEMHEIGHT, crate::muldiv(26, self.dpi as i32, 96) as usize, 0);
+        }
+    }
+
+    /// Make the filter view at the first filter, where the tree is.
+    fn ensure_results(&mut self) {
+        if !self.results.is_null() || self.hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let style = WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | TVS_SHOWSELALWAYS | TVS_EDITLABELS | TVS_FULLROWSELECT | TVS_TRACKSELECT | TVS_NOHSCROLL | TVS_INFOTIP;
+            let id = GetDlgCtrlID(self.hwnd) as usize + RESULTS_ID_OFFSET;
+            let h = CreateWindowExW(0, WC_TREEVIEWW, std::ptr::null(), style, 0, 0, 0, 0, self.parent, id as HMENU, crate::dialogs::hinstance(), std::ptr::null());
+            if h.is_null() {
+                return;
+            }
+            SendMessageW(h, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER as usize, TVS_EX_DOUBLEBUFFER as isize);
+            let list = SendMessageW(self.hwnd, TVM_GETIMAGELIST, TVSIL_NORMAL as usize, 0);
+            if list != 0 {
+                SendMessageW(h, TVM_SETIMAGELIST, TVSIL_NORMAL as usize, list);
+            }
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(self.hwnd, &mut r);
+            windows_sys::Win32::Graphics::Gdi::MapWindowPoints(std::ptr::null_mut(), self.parent, &mut r as *mut RECT as *mut POINT, 2);
+            SetWindowPos(h, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            self.results = h;
+        }
+        self.style_results();
+    }
+
+    /// A filter view shows instead of the tree.
+    pub fn filter_active(&self) -> bool {
+        self.filter.active
+    }
+
+    /// The text in the filter box.
+    pub fn filter_text(&self) -> String {
+        if self.filter_edit.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let len = GetWindowTextLengthW(self.filter_edit).max(0) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = GetWindowTextW(self.filter_edit, buf.as_mut_ptr(), (len + 1) as i32).max(0) as usize;
+            String::from_utf16_lossy(&buf[..got])
+        }
+    }
+
+    /// EN_CHANGE of the filter box. An empty box shows the tree again at once.
+    /// true = the app starts the debounce timer.
+    pub fn filter_edited(&mut self) -> bool {
+        if self.filter_text().trim().is_empty() {
+            self.end_filter();
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Empty the box and show the tree again, with its expanded folders as they were.
+    pub fn clear_filter(&mut self) {
+        if !self.filter_edit.is_null() && unsafe { GetWindowTextLengthW(self.filter_edit) } > 0 {
+            let empty = [0u16];
+            unsafe { SetWindowTextW(self.filter_edit, empty.as_ptr()) };
+        }
+        self.end_filter();
+    }
+
+    fn end_filter(&mut self) {
+        // An answer in flight is now stale.
+        self.filter.seq = self.filter.seq.wrapping_add(1);
+        self.filter.query.clear();
+        if !self.filter.active {
+            return;
+        }
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        let had_focus = !self.results.is_null() && unsafe { GetFocus() } == self.results;
+        self.filter.active = false;
+        self.sync_views();
+        if !self.results.is_null() {
+            unsafe { SendMessageW(self.results, TVM_DELETEITEM, 0, TVI_ROOT) };
+        }
+        self.filter.rows.clear();
+        self.filter.note = None;
+        if had_focus {
+            unsafe { SetFocus(self.filter_edit) };
+        }
+    }
+
+    /// Show the view that goes with the filter state, while the pane shows.
+    /// The app's layout places both views at the same place.
+    fn sync_views(&self) {
+        let shown = |h: HWND| !h.is_null() && unsafe { GetWindowLongW(h, GWL_STYLE) } as u32 & WS_VISIBLE != 0;
+        if !shown(self.filter_edit) {
+            return;
+        }
+        let (show, hide) = if self.filter.active { (self.results, self.hwnd) } else { (self.hwnd, self.results) };
+        unsafe {
+            if !show.is_null() {
+                ShowWindow(show, SW_SHOWNA);
+            }
+            if !hide.is_null() {
+                ShowWindow(hide, SW_HIDE);
+            }
+        }
+    }
+
+    /// The debounce timer ran out: filter the root by the text in the box.
+    pub fn start_filter(&mut self) {
+        let query = self.filter_text().trim().to_string();
+        if query.is_empty() || self.root.is_none() {
+            return self.end_filter();
+        }
+        if self.filter.active && query == self.filter.query {
+            return;
+        }
+        self.filter.seq = self.filter.seq.wrapping_add(1);
+        self.filter.query = query;
+        if !self.filter.active {
+            self.ensure_results();
+            if self.results.is_null() {
+                return;
+            }
+            self.filter.active = true;
+            self.sync_views();
+            if self.filter.files.is_none() {
+                self.show_rows(&[], Some(crate::i18n::tr().explorer_filter_searching.to_string()));
+            }
+        }
+        self.spawn_filter();
+    }
+
+    /// Filter on a worker thread: the kept file list, else a capped walk of the root.
+    fn spawn_filter(&mut self) {
+        let Some(root) = self.root.clone() else { return };
+        let cached = self.filter.files.clone();
+        if cached.is_none() && self.filter.walking {
+            return; // the walk in flight answers, then the newest query runs on its list
+        }
+        self.filter.walking = cached.is_none();
+        let (hwnd, gen, seq, epoch, hidden, query) = (self.parent as usize, self.gen, self.filter.seq, self.filter.epoch, self.show_hidden, self.filter.query.clone());
+        std::thread::spawn(move || {
+            let (walked, files) = match cached {
+                Some(f) => (None, f),
+                None => {
+                    let f = Arc::new(crate::quick_open::collect_files(&root, hidden, crate::quick_open::MAX_FILES));
+                    (Some(f.clone()), f)
+                }
+            };
+            let (shown, total) = filter_matches(&files, &query, FILTER_MAX_SHOWN);
+            let matches = shown.into_iter().map(str::to_string).collect();
+            post(hwnd, WM_FOLDER_FILTERED, Box::new(FilterResult { gen, seq, epoch, walked, matches, total }));
+        });
+    }
+
+    /// The kept file list can be old: drop it. A filter on shows the new answer.
+    fn filter_list_changed(&mut self) {
+        self.filter.epoch = self.filter.epoch.wrapping_add(1);
+        self.filter.files = None;
+        if self.filter.active && !self.editing_row() {
+            self.filter.seq = self.filter.seq.wrapping_add(1);
+            self.spawn_filter();
+        }
+    }
+
+    /// A filter worker answered.
+    pub fn filtered(&mut self, r: FilterResult) {
+        if r.gen != self.gen {
+            return; // an old root
+        }
+        let walked = r.walked.is_some();
+        if let Some(files) = r.walked {
+            self.filter.walking = false;
+            if r.epoch == self.filter.epoch {
+                self.filter.files = Some(files);
+            }
+        }
+        if !self.filter.active {
+            return;
+        }
+        if !filter_applies(self.gen, self.filter.seq, r.gen, r.seq) {
+            // The user typed on. A finished walk lets the newest query run now.
+            if walked {
+                self.spawn_filter();
+            }
+            return;
+        }
+        if self.editing_row() {
+            return; // a rebuild would end the rename; the rename filters again
+        }
+        let t = crate::i18n::tr();
+        let note = filter_note(r.matches.len(), r.total, t.explorer_filter_none, t.explorer_filter_showing);
+        self.show_rows(&r.matches, note);
+        if r.epoch != self.filter.epoch {
+            // The disk changed during the walk: filter again on a new walk.
+            self.filter.seq = self.filter.seq.wrapping_add(1);
+            self.spawn_filter();
+        }
+    }
+
+    /// Fill the filter view. The same rows as now change nothing, so a change on
+    /// disk elsewhere keeps the selection and the scroll.
+    fn show_rows(&mut self, matches: &[String], note: Option<String>) {
+        let Some(root) = self.root.clone() else { return };
+        let paths: Vec<PathBuf> = matches.iter().map(|rel| root.join(rel.replace('/', "\\"))).collect();
+        if paths == self.filter.rows && note == self.filter.note && (!paths.is_empty() || note.is_some()) {
+            return;
+        }
+        let tv = self.results;
+        let keep = self.selected_row().map(|(i, _)| self.filter.rows[i].clone());
+        unsafe {
+            SendMessageW(tv, WM_SETREDRAW, 0, 0);
+            SendMessageW(tv, TVM_DELETEITEM, 0, TVI_ROOT);
+        }
+        self.filter.rows.clear();
+        let mut reselect = 0;
+        for (rel, path) in matches.iter().zip(paths) {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            let image = self.icon(Kind::File, name, false);
+            let item = insert_row(tv, &filter_label(rel), image, self.filter.rows.len() as isize + 1);
+            if keep.as_ref() == Some(&path) {
+                reselect = item;
+            }
+            self.filter.rows.push(path);
+        }
+        if let Some(n) = &note {
+            insert_row(tv, n, -1, 0);
+        }
+        self.filter.note = note;
+        unsafe {
+            if reselect != 0 {
+                SendMessageW(tv, TVM_SELECTITEM, TVGN_CARET as usize, reselect);
+            }
+            SendMessageW(tv, WM_SETREDRAW, 1, 0);
+            InvalidateRect(tv, std::ptr::null(), 1);
+        }
+    }
+
+    /// Down in the filter box: into the view, on its first row. false = no view.
+    pub fn focus_results(&self) -> bool {
+        if !self.filter.active || self.results.is_null() {
+            return false;
+        }
+        unsafe {
+            if SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_CARET as usize, 0) == 0 {
+                let first = SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0);
+                if first != 0 {
+                    SendMessageW(self.results, TVM_SELECTITEM, TVGN_CARET as usize, first);
+                }
+            }
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.results);
+        }
+        true
+    }
+
+    /// Enter in the filter box: the first match, if there is one.
+    pub fn first_match(&self) -> Option<PathBuf> {
+        self.filter.active.then(|| self.filter.rows.first().cloned()).flatten()
+    }
+
+    /// The control that gets the focus for the pane: the filter view or the tree.
+    pub fn focus_target(&self) -> HWND {
+        if self.filter.active && !self.results.is_null() { self.results } else { self.hwnd }
+    }
+
+    /// `h` is a control of the pane: the tree, the filter view, the box, or one of their children.
+    pub fn owns(&self, h: HWND) -> bool {
+        !h.is_null() && [self.hwnd, self.results, self.filter_edit].iter().any(|&c| !c.is_null() && (c == h || unsafe { IsChild(c, h) } != 0))
+    }
+
+    /// `h` is the tree or the filter view itself (not a label editor or the box).
+    pub fn is_tree(&self, h: HWND) -> bool {
+        !h.is_null() && (h == self.hwnd || h == self.results)
+    }
+
+    fn row_of(&self, item: HTREEITEM) -> Option<usize> {
+        if item == 0 || self.results.is_null() {
+            return None;
+        }
+        let mut it = TVITEMW { mask: TVIF_PARAM | TVIF_HANDLE, hItem: item, ..Default::default() };
+        let ok = unsafe { SendMessageW(self.results, TVM_GETITEMW, 0, &mut it as *mut _ as isize) } != 0;
+        (ok && it.lParam > 0 && (it.lParam as usize) <= self.filter.rows.len()).then(|| it.lParam as usize - 1)
+    }
+
+    /// The selected row of the filter view and its item.
+    fn selected_row(&self) -> Option<(usize, HTREEITEM)> {
+        if self.results.is_null() {
+            return None;
+        }
+        let item = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_CARET as usize, 0) };
+        self.row_of(item).map(|r| (r, item))
+    }
+
+    /// The item of a row, or 0.
+    fn row_item(&self, row: usize) -> HTREEITEM {
+        let mut c = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0) };
+        while c != 0 {
+            if self.row_of(c) == Some(row) {
+                return c;
+            }
+            c = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_NEXT as usize, c) };
+        }
+        0
+    }
+
+    /// The row under the pointer, its item and the hit flags.
+    fn row_at_cursor(&self) -> Option<(usize, HTREEITEM, u32)> {
+        let pos = unsafe { GetMessagePos() };
+        let mut pt = POINT { x: (pos & 0xFFFF) as i16 as i32, y: ((pos >> 16) & 0xFFFF) as i16 as i32 };
+        unsafe { ScreenToClient(self.results, &mut pt) };
+        let mut ht = TVHITTESTINFO { pt, ..Default::default() };
+        let item = unsafe { SendMessageW(self.results, TVM_HITTEST, 0, &mut ht as *mut _ as isize) };
+        if ht.flags & (TVHT_ONITEM | TVHT_ONITEMINDENT | TVHT_ONITEMRIGHT) == 0 {
+            return None;
+        }
+        self.row_of(item).map(|r| (r, item, ht.flags))
+    }
+
+    /// A label of the filter view is being edited.
+    fn editing_row(&self) -> bool {
+        !self.results.is_null() && unsafe { SendMessageW(self.results, TVM_GETEDITCONTROL, 0, 0) } != 0
+    }
+
+    /// A WM_NOTIFY from the filter view. Rows act like file items of the tree.
+    fn notify_results(&mut self, lparam: LPARAM) -> (LRESULT, Option<Action>) {
+        let hdr = unsafe { &*(lparam as *const NMHDR) };
+        match hdr.code {
+            NM_CLICK => match self.row_at_cursor() {
+                Some((row, _, flags)) if flags & (TVHT_ONITEMICON | TVHT_ONITEMLABEL | TVHT_ONITEMRIGHT | TVHT_ONITEMINDENT) != 0 => (0, Some(Action::Open(self.filter.rows[row].clone()))),
+                _ => (0, None),
+            },
+            // A single click already opened the file.
+            NM_DBLCLK => (1, None),
+            TVN_GETINFOTIPW => {
+                let nm = unsafe { &mut *(lparam as *mut NMTVGETINFOTIPW) };
+                if !nm.pszText.is_null() && nm.cchTextMax > 1 {
+                    if let Some(row) = self.row_of(nm.hItem) {
+                        let max = (nm.cchTextMax as usize).saturating_sub(1);
+                        let mut w: Vec<u16> = self.filter.rows[row].to_string_lossy().encode_utf16().take(max).collect();
+                        w.push(0);
+                        unsafe { std::ptr::copy_nonoverlapping(w.as_ptr(), nm.pszText, w.len()) };
+                    }
+                }
+                (0, None)
+            }
+            TVN_KEYDOWN => {
+                let nm = unsafe { &*(lparam as *const NMTVKEYDOWN) };
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_ESCAPE, VK_F2, VK_RETURN, VK_UP};
+                let act = match nm.wVKey {
+                    VK_RETURN => Action::Command(CMD_OPEN),
+                    VK_F2 => Action::Command(CMD_RENAME),
+                    VK_DELETE => Action::Command(CMD_DELETE),
+                    VK_ESCAPE => Action::FocusFilter,
+                    VK_UP => {
+                        let caret = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_CARET as usize, 0) };
+                        let prev = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_PREVIOUSVISIBLE as usize, caret) };
+                        if caret != 0 && prev != 0 {
+                            return (0, None);
+                        }
+                        Action::FocusFilter
+                    }
+                    _ => return (0, None),
+                };
+                (1, Some(act))
+            }
+            TVN_BEGINLABELEDITW => {
+                let nm = unsafe { &*(lparam as *const NMTVDISPINFOW) };
+                let Some(row) = self.row_of(nm.item.hItem) else { return (1, None) };
+                // The label also shows the folder: edit only the file name, its stem selected.
+                let name = self.filter.rows[row].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let stem = Path::new(&name).file_stem().map_or(0, |s| s.to_string_lossy().encode_utf16().count());
+                unsafe {
+                    let edit = SendMessageW(self.results, TVM_GETEDITCONTROL, 0, 0) as HWND;
+                    let w = wide(&name);
+                    SetWindowTextW(edit, w.as_ptr());
+                    PostMessageW(edit, EM_SETSEL, 0, stem as isize);
+                }
+                (0, None)
+            }
+            TVN_ENDLABELEDITW => {
+                let nm = unsafe { &*(lparam as *const NMTVDISPINFOW) };
+                if nm.item.pszText.is_null() {
+                    return (0, None);
+                }
+                let name = unsafe { pwstr(nm.item.pszText) };
+                match self.row_of(nm.item.hItem) {
+                    Some(row) => (0, Some(Action::RenameRow { row, name })),
+                    None => (0, None),
+                }
+            }
+            TVN_BEGINDRAGW => {
+                let nm = unsafe { &*(lparam as *const NMTREEVIEWW) };
+                match self.row_of(nm.itemNew.hItem) {
+                    Some(row) => (0, Some(Action::Drag(self.filter.rows[row].clone()))),
+                    None => (0, None),
+                }
+            }
+            _ => (0, None),
+        }
+    }
+
+    /// The right-click menu of the filter view: a file menu on a row, the root menu elsewhere.
+    fn results_menu(&mut self, lparam: LPARAM, show_hidden: bool) -> u16 {
+        unsafe {
+            let (mut x, mut y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+            let keyboard = lparam == -1;
+            let row = if keyboard {
+                self.selected_row()
+            } else {
+                let r = self.row_at_cursor().map(|(r, item, _)| (r, item));
+                if let Some((_, item)) = r {
+                    SendMessageW(self.results, TVM_SELECTITEM, TVGN_CARET as usize, item);
+                }
+                r
+            };
+            if keyboard {
+                let mut pt = match row {
+                    Some((_, item)) => {
+                        let mut r: RECT = std::mem::zeroed();
+                        *(&mut r as *mut RECT as *mut HTREEITEM) = item;
+                        SendMessageW(self.results, TVM_GETITEMRECT, 1, &mut r as *mut _ as isize);
+                        POINT { x: r.left, y: r.bottom }
+                    }
+                    None => POINT { x: 8, y: 8 },
+                };
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.results, &mut pt);
+                (x, y) = (pt.x, pt.y);
+            }
+            match row {
+                Some(_) => self.show_menu(Kind::File, 0, x, y, show_hidden),
+                None if self.root_id != 0 => self.show_menu(Kind::Root, TVI_ROOT, x, y, show_hidden),
+                None => 0,
+            }
+        }
+    }
+
+    /// Rename the file of a row after its label edit. Ok(Some((old, new))) when it moved.
+    pub fn rename_row(&mut self, row: usize, typed: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        let Some(old) = self.filter.rows.get(row).cloned() else { return Ok(None) };
+        let Some(name) = valid_name(typed) else { return Err(BAD_NAME.into()) };
+        if old.file_name().is_some_and(|n| n.to_string_lossy() == name) {
+            return Ok(None);
+        }
+        // The tree shows the file: rename through it, so its item follows.
+        let moved = match self.find(&old) {
+            Some(id) => self.rename(id, &name)?,
+            None => {
+                let new = old.with_file_name(&name);
+                move_path(&old, &new)?;
+                Some((old.clone(), new))
+            }
+        };
+        if let Some((_, new)) = &moved {
+            let item = self.row_item(row);
+            let rel = self.root.as_deref().and_then(|r| relative_path(r, new)).unwrap_or_else(|| name.clone()).replace('\\', "/");
+            self.filter.rows[row] = new.clone();
+            if item != 0 {
+                let image = self.icon(Kind::File, &name, false);
+                let mut text = wide(&filter_label(&rel));
+                let it = TVITEMW { mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_HANDLE, hItem: item, pszText: text.as_mut_ptr(), iImage: image, iSelectedImage: image, ..Default::default() };
+                unsafe { SendMessageW(self.results, TVM_SETITEMW, 0, &it as *const _ as isize) };
+            }
+            self.filter_list_changed();
+        }
+        Ok(moved)
+    }
+
+    /// Take the rows of a deleted path (a file, or a folder with files in it) out of the filter view.
+    fn forget_rows(&mut self, path: &Path) {
+        if self.results.is_null() || self.filter.rows.is_empty() {
+            return;
+        }
+        let mut c = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0) };
+        while c != 0 {
+            let next = unsafe { SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_NEXT as usize, c) };
+            if self.row_of(c).is_some_and(|r| rel_components(path, &self.filter.rows[r]).is_some()) {
+                unsafe { SendMessageW(self.results, TVM_DELETEITEM, 0, c) };
+            }
+            c = next;
+        }
+        self.filter_list_changed();
+    }
+}
+
 impl Drop for Explorer {
     fn drop(&mut self) {
         self.shutdown();
+        if !self.filter_brush.is_null() {
+            unsafe { DeleteObject(self.filter_brush) };
+        }
     }
 }
 
@@ -1073,6 +1746,123 @@ fn post<T>(hwnd: usize, msg: u32, b: Box<T>) {
     let p = Box::into_raw(b);
     if unsafe { PostMessageW(hwnd as HWND, msg, 0, p as isize) } == 0 {
         drop(unsafe { Box::from_raw(p) });
+    }
+}
+
+
+const BAD_NAME: &str = "A file name can't be empty, can't be a reserved name like CON or NUL, and can't contain any of these characters:\n\\ / : * ? \" < > |";
+
+/// Move a file or folder. No MOVEFILE_REPLACE_EXISTING: never overwrite a file of that name.
+fn move_path(old: &Path, new: &Path) -> Result<(), String> {
+    let (wo, wn) = (wide(&old.to_string_lossy()), wide(&new.to_string_lossy()));
+    if unsafe { MoveFileExW(wo.as_ptr(), wn.as_ptr(), 0) } == 0 {
+        return Err(format!("{}\n{}", new.display(), std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Add a row at the end of a flat tree. Returns its item.
+fn insert_row(tv: HWND, label: &str, image: i32, param: isize) -> HTREEITEM {
+    let mut text = wide(label);
+    let mut ins = TVINSERTSTRUCTW { hParent: TVI_ROOT, hInsertAfter: TVI_LAST, ..Default::default() };
+    ins.Anonymous.itemex = TVITEMEXW {
+        mask: TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE,
+        pszText: text.as_mut_ptr(),
+        iImage: image,
+        iSelectedImage: image,
+        lParam: param,
+        ..Default::default()
+    };
+    unsafe { SendMessageW(tv, TVM_INSERTITEMW, 0, &ins as *const _ as isize) }
+}
+
+/// The window class of the filter box: EDIT under its own name, so a script
+/// (and the UI tests) that looks for the editor's "Edit" never finds the box.
+fn filter_class() -> Vec<u16> {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let name = wide("RENotepadFilterEdit");
+    ONCE.call_once(|| unsafe {
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        let edit = wide("EDIT");
+        if GetClassInfoExW(std::ptr::null_mut(), edit.as_ptr(), &mut wc) != 0 {
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.style &= !CS_GLOBALCLASS;
+            wc.hInstance = crate::dialogs::hinstance();
+            wc.lpszClassName = name.as_ptr();
+            RegisterClassExW(&wc);
+        }
+    });
+    name
+}
+
+/// True while the IME shows a composition in `hwnd`: its keys belong to the IME.
+unsafe fn ime_composing(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::Input::Ime::{ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR};
+    let himc = ImmGetContext(hwnd);
+    if himc.is_null() {
+        return false;
+    }
+    let len = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+    ImmReleaseContext(hwnd, himc);
+    len > 0
+}
+
+/// The filter box's keys: Esc, Down and Enter go to the app (WM_FOLDER_FILTER_KEY).
+unsafe extern "system" fn filter_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, parent: usize) -> LRESULT {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
+    match msg {
+        WM_KEYDOWN => {
+            let vk = wp as u16;
+            if (vk == VK_ESCAPE || vk == VK_DOWN || vk == VK_RETURN) && !ime_composing(hwnd) {
+                SendMessageW(parent as HWND, WM_FOLDER_FILTER_KEY, vk as usize, 0);
+                return 0;
+            }
+        }
+        // A single-line EDIT beeps at these characters.
+        WM_CHAR if wp == 0x1B || wp == 0x0D => return 0,
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+/// The filter's matches, best first, at most `limit`, and how many match in all.
+/// Case-insensitive substrings of the file name rank above those of the path;
+/// '\' in the query matches the '/' of the paths.
+pub fn filter_matches<'a>(files: &'a [String], query: &str, limit: usize) -> (Vec<&'a str>, usize) {
+    let q = query.trim().replace('\\', "/").to_ascii_lowercase();
+    if q.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let qb = q.as_bytes();
+    let mut scored: Vec<(i32, &str)> = files.iter().filter_map(|f| crate::quick_open::substring_score_lower(qb, f).map(|s| (s, f.as_str()))).collect();
+    let total = scored.len();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    scored.truncate(limit);
+    (scored.into_iter().map(|(_, f)| f).collect(), total)
+}
+
+/// A filter answer applies only to the root and the query that are current.
+pub fn filter_applies(cur_gen: u32, cur_seq: u32, gen: u32, seq: u32) -> bool {
+    cur_gen == gen && cur_seq == seq
+}
+
+/// The note row under the matches: none found, or how many of them show.
+pub fn filter_note(shown: usize, total: usize, none: &str, showing: &str) -> Option<String> {
+    if total == 0 {
+        Some(none.to_string())
+    } else if total > shown {
+        Some(showing.replace("{shown}", &crate::app::group(shown)).replace("{total}", &crate::app::group(total)))
+    } else {
+        None
+    }
+}
+
+/// The label of a match: its name, then its folder ("mod.rs  ·  src\app").
+pub fn filter_label(rel: &str) -> String {
+    match rel.rsplit_once('/') {
+        Some((dir, name)) => format!("{name}  \u{00B7}  {}", dir.replace('/', "\\")),
+        None => rel.to_string(),
     }
 }
 
@@ -1557,5 +2347,93 @@ mod tests {
         assert!(d.is_dir());
         assert!(ex.create_named(&dir, "nested", true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn files(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn filter_matches_names_first_case_insensitive_and_paths() {
+        let f = files(&["docs/readme.md", "src/app/mod.rs", "src/Main.rs", "src/main_test/util.rs", "README.md", "zz/other.txt"]);
+        let (m, total) = filter_matches(&f, "MAIN", 10);
+        // Name matches (Main.rs) before a path-only match (main_test/util.rs).
+        assert_eq!(m, ["src/Main.rs", "src/main_test/util.rs"]);
+        assert_eq!(total, 2);
+        let (m, _) = filter_matches(&f, "readme", 10);
+        assert_eq!(m, ["README.md", "docs/readme.md"]);
+        // A backslash query matches the folder part of the path.
+        let (m, _) = filter_matches(&f, r"src\app", 10);
+        assert_eq!(m, ["src/app/mod.rs"]);
+        // Substrings only: no fuzzy subsequence match.
+        assert_eq!(filter_matches(&f, "smr", 10).1, 0);
+        // An empty or blank query matches nothing (the tree shows instead).
+        assert_eq!(filter_matches(&f, "   ", 10), (Vec::<&str>::new(), 0));
+    }
+
+    #[test]
+    fn filter_matches_caps_shown_rows_and_counts_all() {
+        let f: Vec<String> = (0..450).map(|i| format!("dir{}/file{i}.txt", i % 7)).collect();
+        let (m, total) = filter_matches(&f, "file", FILTER_MAX_SHOWN);
+        assert_eq!(m.len(), FILTER_MAX_SHOWN);
+        assert_eq!(total, 450);
+        let note = filter_note(m.len(), total, "No matching files", "Showing {shown} of {total} matches");
+        assert_eq!(note.as_deref(), Some("Showing 200 of 450 matches"));
+        assert_eq!(filter_note(3, 3, "none", "{shown}/{total}"), None);
+        assert_eq!(filter_note(0, 0, "No matching files", "{shown}/{total}").as_deref(), Some("No matching files"));
+        assert_eq!(filter_note(200, 4000, "none", "{shown} of {total}").as_deref(), Some("200 of 4,000"));
+    }
+
+    #[test]
+    fn filter_label_puts_the_folder_after_the_name() {
+        assert_eq!(filter_label("src/app/mod.rs"), "mod.rs  \u{00B7}  src\\app");
+        assert_eq!(filter_label("README.md"), "README.md");
+    }
+
+    #[test]
+    fn stale_filter_answers_are_dropped() {
+        assert!(filter_applies(3, 5, 3, 5));
+        assert!(!filter_applies(3, 5, 3, 4), "an older query");
+        assert!(!filter_applies(3, 5, 2, 5), "an older root");
+
+        let mut ex = Explorer::empty();
+        ex.gen = 3;
+        ex.filter.active = true;
+        ex.filter.seq = 5;
+        ex.filter.epoch = 2;
+        ex.filter.walking = true;
+        let list = |n: &str| Some(Arc::new(vec![n.to_string()]));
+        let res = |gen, seq, epoch, walked| FilterResult { gen, seq, epoch, walked, matches: vec!["a.txt".into()], total: 1 };
+        // An answer for an old root changes nothing, not even the walk state.
+        ex.filtered(res(2, 5, 2, list("old-root")));
+        assert!(ex.filter.walking && ex.filter.files.is_none());
+        // A stale query still keeps its walk for the next query, but shows no rows.
+        ex.filtered(res(3, 4, 2, list("walked")));
+        assert!(!ex.filter.walking);
+        assert_eq!(ex.filter.files.as_deref().map(|v| v[0].as_str()), Some("walked"));
+        assert!(ex.filter.rows.is_empty());
+        // A walk that started before a change on disk is not kept.
+        ex.filter.files = None;
+        ex.filtered(res(3, 4, 1, list("before-change")));
+        assert!(ex.filter.files.is_none());
+        // After the filter ends, any answer is stale.
+        ex.end_filter();
+        assert!(!ex.filter.active);
+        let seq = ex.filter.seq;
+        ex.filtered(res(3, seq.wrapping_sub(1), 2, None));
+        assert!(ex.filter.rows.is_empty() && !ex.filter.active);
+    }
+
+    #[test]
+    fn filter_list_changes_drop_the_kept_list_without_scanning_when_off() {
+        let mut ex = Explorer::empty();
+        ex.filter.files = Some(Arc::new(vec!["a".into()]));
+        let (epoch, seq) = (ex.filter.epoch, ex.filter.seq);
+        ex.filter_list_changed();
+        assert!(ex.filter.files.is_none());
+        assert_ne!(ex.filter.epoch, epoch);
+        // No filter on: no new query and no walk.
+        assert_eq!(ex.filter.seq, seq);
+        assert!(!ex.filter.walking);
     }
 }

@@ -60,8 +60,11 @@ const GLYPH_NEW_FILE: u16 = 0xE7C3;
 const GLYPH_NEW_FOLDER: u16 = 0xE8F4;
 const GLYPH_COLLAPSE_ALL: u16 = 0xE73F;
 const GLYPH_MORE: u16 = 0xE712;
+const GLYPH_SEARCH: u16 = 0xE721;
 /// Sidebar header height at 96 DPI.
 pub const PANE_HDR_H: i32 = 28;
+/// Height of the filter row under the sidebar header at 96 DPI.
+pub const PANE_FILTER_H: i32 = 36;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneHeaderBtn {
@@ -243,9 +246,11 @@ pub struct Chrome {
     /// resize/DPI/theme change; released on drop / `release_handles`.
     glass_chrome: theme::GlassCache,
     glass_pane: theme::GlassCache,
+    glass_filter: theme::GlassCache,
     /// Cached non-glass back buffers (Solid backdrop), reused across paints.
     back_chrome: GdiBackBuffer,
     back_pane: GdiBackBuffer,
+    back_filter: GdiBackBuffer,
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
@@ -331,8 +336,10 @@ impl Chrome {
             show_accel: false,
             glass_chrome: theme::GlassCache::empty(),
             glass_pane: theme::GlassCache::empty(),
+            glass_filter: theme::GlassCache::empty(),
             back_chrome: GdiBackBuffer::empty(),
             back_pane: GdiBackBuffer::empty(),
+            back_filter: GdiBackBuffer::empty(),
             update_dot: false,
             first_tab: 0,
         }
@@ -353,6 +360,7 @@ impl Chrome {
         self.dpi = dpi;
         self.glass_chrome.release();
         self.glass_pane.release();
+        self.glass_filter.release();
         unsafe {
             for f in [self.menu_font, self.tab_font, self.glyph_10, self.glyph_12, self.glyph_16] {
                 if !f.is_null() {
@@ -419,7 +427,8 @@ impl Chrome {
         }
         self.glass_chrome.release();
         self.glass_pane.release();
-        unsafe { self.back_chrome.release(); self.back_pane.release(); }
+        self.glass_filter.release();
+        unsafe { self.back_chrome.release(); self.back_pane.release(); self.back_filter.release(); }
     }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
@@ -929,6 +938,88 @@ impl Chrome {
         self.s(PANE_HDR_H)
     }
 
+/// The filter row under the pane header, at 96 DPI.
+    pub fn pane_filter_height(&self) -> i32 {
+        self.s(PANE_FILTER_H)
+    }
+
+    /// The parts of the filter row: the drawn box, the place of the EDIT control,
+    /// and the clear button at the right end of the box.
+    pub fn pane_filter_parts(&self, row: &RECT) -> (RECT, RECT, RECT) {
+        let pad = self.s(8);
+        let left = row.left + pad;
+        let right = (row.right - pad).max(left);
+        let bx = rect(left, row.top + self.s(4), right, (row.bottom - self.s(4) - 1).max(row.top));
+        let icon_w = self.s(26).min(bx.right - bx.left);
+        let clear = rect((bx.right - self.s(26)).max(bx.left + icon_w), bx.top, bx.right, bx.bottom);
+        let eh = self.s(20).min(bx.bottom - bx.top);
+        let ey = bx.top + (bx.bottom - bx.top - eh) / 2;
+        let edit = rect(bx.left + icon_w, ey, clear.left.max(bx.left + icon_w), ey + eh);
+        (bx, edit, clear)
+    }
+
+    /// The filter row: a rounded box with a search glyph, an accent line when it
+    /// has the focus, and a clear button when it holds text. The EDIT control
+    /// paints the text over it.
+    pub fn paint_pane_filter(&mut self, hdc: HDC, row: &RECT, has_text: bool, focused: bool) {
+        let w = row.right - row.left;
+        let h = row.bottom - row.top;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let p = theme::palette();
+        let field = theme::field_color();
+        let local = rect(0, 0, w, h);
+        let (bx, _, clear) = self.pane_filter_parts(&local);
+        let inner = rect(bx.left + 1, bx.top + 1, bx.right - 1, bx.bottom - 1);
+        let accent = rect(bx.left + self.s(3), bx.bottom - self.s(2), bx.right - self.s(3), bx.bottom);
+        let search = rect(bx.left, bx.top, bx.left + self.s(26), bx.bottom);
+        let radius = self.s(4);
+        if theme::has_backdrop() {
+            let mut cache = std::mem::replace(&mut self.glass_filter, theme::GlassCache::empty());
+            if let Some(glass) = cache.acquire(hdc, w, h) {
+                glass.fill_alpha(&local, p.surface, 255);
+                glass.fill_alpha(&rect(0, h - 1, w, h), p.line, 255);
+                if bx.right - bx.left > 2 && bx.bottom - bx.top > 2 {
+                    glass.round_rect_alpha(bx, radius, false, p.separator, 255);
+                    glass.round_rect_alpha(inner, radius - 1, false, field, 255);
+                    if focused {
+                        glass.fill_alpha(&accent, p.accent, 255);
+                    }
+                    glass_glyph(glass, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                    if has_text {
+                        glass_glyph(glass, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
+                    }
+                }
+                glass.blit_to(hdc, row.left, row.top);
+                self.glass_filter = cache;
+                return;
+            }
+            self.glass_filter = cache;
+        }
+        unsafe {
+            let mem = self.back_filter.ensure(hdc, w, h);
+            if mem.is_null() {
+                return;
+            }
+            SetBkMode(mem, TRANSPARENT as i32);
+            theme::fill(mem, &local, p.surface);
+            theme::fill(mem, &rect(0, h - 1, w, h), p.line);
+            if bx.right - bx.left > 2 && bx.bottom - bx.top > 2 {
+                theme::round_rect(mem, bx, radius, false, p.separator, p.surface);
+                theme::round_rect(mem, inner, radius - 1, false, field, p.separator);
+                if focused {
+                    theme::fill(mem, &accent, p.accent);
+                }
+                glyph(mem, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                if has_text {
+                    glyph(mem, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
+                }
+            }
+            BitBlt(hdc, row.left, row.top, w, h, mem, 0, 0, SRCCOPY);
+        }
+    }
+
     pub fn pane_header_buttons(&self, header: &RECT) -> [(PaneHeaderBtn, RECT); 4] {
         let sz = self.s(22);
         let gap = self.s(2);
@@ -1157,6 +1248,22 @@ pub fn format_tab_menu_label(title: &str, modified: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_filter_parts_fit_the_row_at_each_dpi() {
+        for dpi in [96, 144, 192] {
+            let c = Chrome::new(dpi);
+            let row = rect(0, 100, 240, 100 + c.pane_filter_height());
+            let (bx, edit, clear) = c.pane_filter_parts(&row);
+            assert!(bx.left >= row.left && bx.right <= row.right && bx.top >= row.top && bx.bottom <= row.bottom, "box in row at {dpi}");
+            assert!(edit.left > bx.left && edit.right <= clear.left && edit.top >= bx.top && edit.bottom <= bx.bottom, "edit in box at {dpi}");
+            assert!(clear.right == bx.right && clear.right - clear.left >= c.s(20), "clear button at {dpi}");
+        }
+        // A very narrow pane never gives negative sizes.
+        let c = Chrome::new(96);
+        let (bx, edit, clear) = c.pane_filter_parts(&rect(0, 0, 20, c.pane_filter_height()));
+        assert!(bx.right >= bx.left && edit.right >= edit.left && clear.right >= clear.left);
+    }
 
     #[test]
     fn pane_header_buttons_are_ordered_and_hit_tested() {

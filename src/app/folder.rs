@@ -93,8 +93,7 @@ impl App {
     }
 
     pub(super) fn focus_in_tree(&self) -> bool {
-        let f = unsafe { GetFocus() };
-        !f.is_null() && (f == self.explorer.hwnd || unsafe { IsChild(self.explorer.hwnd, f) } != 0)
+        self.explorer.owns(unsafe { GetFocus() })
     }
 
     /// Ctrl+Shift+E: show and focus the folder pane (or return focus to the editor if already focused).
@@ -109,7 +108,7 @@ impl App {
         if self.focus_in_tree() {
             unsafe { SetFocus(self.view()) };
         } else {
-            unsafe { SetFocus(self.explorer.hwnd) };
+            unsafe { SetFocus(self.explorer.focus_target()) };
         }
     }
 
@@ -134,6 +133,8 @@ impl App {
                 return;
             }
         }
+        // The file shows in the tree: a filter on would hide it.
+        self.explorer.clear_filter();
         self.revealed = None;
         self.follow_tab();
         unsafe { SetFocus(self.explorer.hwnd) };
@@ -267,6 +268,14 @@ impl App {
                 SetFocus(self.view());
             },
             Action::FollowTab => self.follow_tab(),
+            Action::FocusFilter => unsafe {
+                SetFocus(self.explorer.filter_edit);
+            },
+            Action::RenameRow { row, name } => match self.explorer.rename_row(row, &name) {
+                Ok(Some((old, new))) => self.renamed_on_disk(&old, &new),
+                Ok(None) => {}
+                Err(e) => self.error(&e),
+            },
             Action::Drag(p) => unsafe {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
                 if GetKeyState(VK_LBUTTON as i32) < 0 {
@@ -275,19 +284,7 @@ impl App {
                 }
             },
             Action::Rename { id, name } => match self.explorer.rename(id, &name) {
-                Ok(Some((old, new))) => {
-                    let (old, new) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
-                    for d in &mut self.docs {
-                        if let Some(p) = d.path.as_mut() {
-                            if explorer::rel_components(std::path::Path::new(&old), std::path::Path::new(p.as_str())).is_some() {
-                                *p = format!("{new}{}", &p[old.len()..]);
-                            }
-                        }
-                    }
-                    self.revealed = None;
-                    self.update_title();
-                    self.invalidate_chrome();
-                }
+                Ok(Some((old, new))) => self.renamed_on_disk(&old, &new),
                 Ok(None) => self.follow_tab(),
                 Err(e) => {
                     self.error(&e);
@@ -295,6 +292,21 @@ impl App {
                 }
             },
         }
+    }
+
+    /// A file or folder of the pane was renamed: open tabs of it, or of files in it, take the new path.
+    fn renamed_on_disk(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        let (old, new) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
+        for d in &mut self.docs {
+            if let Some(p) = d.path.as_mut() {
+                if explorer::rel_components(std::path::Path::new(&old), std::path::Path::new(p.as_str())).is_some() {
+                    *p = format!("{new}{}", &p[old.len()..]);
+                }
+            }
+        }
+        self.revealed = None;
+        self.update_title();
+        self.invalidate_chrome();
     }
 
     /// Drop of a file dragged out of the pane: on the editor, or on the title bar
