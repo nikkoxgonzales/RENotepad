@@ -143,7 +143,10 @@ Root: HKCU; Subkey: "Software\RENotepad"; ValueType: dword; ValueName: "fNotepad
 
 [Run]
 ; Notepad's pins go to the user who ran Setup, also when it's elevated for all users.
-Filename: "{app}\{#AppExe}"; Parameters: "/ImportNotepadPins"; StatusMsg: "Bringing over Notepad's pinned files..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: importpins
+; No runhidden: RENotepad.exe is a GUI-subsystem binary and /ImportNotepadPins
+; exits before it makes a window, so nothing shows. A hidden child process is
+; also an AV sandbox heuristic (#101).
+Filename: "{app}\{#AppExe}"; Parameters: "/ImportNotepadPins"; StatusMsg: "Bringing over Notepad's pinned files..."; Flags: waituntilterminated runasoriginaluser; Tasks: importpins
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 Filename: "{code:DefaultAppsUri}"; Description: "Choose {#AppName} as the default app for text files (opens Settings)"; Flags: shellexec nowait postinstall skipifsilent unchecked
 
