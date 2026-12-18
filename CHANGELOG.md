@@ -2,6 +2,9 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-19 — 0.24.1:
+  - **Fixes since v0.24.0**:
+    - **Taskbar jump list pin toggle** (#116, #117 — thanks @sch401): clicking the pin button or File > Unpin from jump list on an already-pinned file now unpins it, with updated icon/hover/tooltip/menu state (EN + zh-CN) and automatic async focus-regain sync when pins change directly in the Windows taskbar.
 - 2026-12-18 — 0.24.0:
   - **Status bar & contextual menus since v0.23.0**:
     - **All-views 6-segment status bar** (#115): populates relevant live information across every file type — Image (live cursor X, Y px / selection size, canvas dimensions, active layer & tool, clickable Zoom, file size, format/depth), PDF (clickable Page X of N -> Go To Page, active tool & edits, page size, clickable Zoom, file size, PDF), Table/CSV/XLSX/ZIP, Preview (Markdown/Org/RTF/DOCX), and Large-file gate.
