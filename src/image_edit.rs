@@ -1,8 +1,9 @@
-//! The image editor's model: a 32bpp premultiplied BGRA canvas, a floating
-//! selection, the paint tools and shapes, a capped undo history, and the WIC
-//! scaler, encoders and clipboard DIB conversion. No window code here:
-//! image_view.rs drives it and draws the ribbon.
+//! The image editor's model: 32bpp premultiplied BGRA layers (the active one
+//! is `Editor::canvas`), a floating selection, the paint tools and shapes, a
+//! capped undo history, and the WIC scaler, encoders and clipboard DIB
+//! conversion. No window code here: image_view.rs drives it and draws the ribbon.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// A color as 0xAARRGGBB with straight (not premultiplied) alpha.
@@ -657,32 +658,49 @@ pub struct Selection {
     pub moved: bool,
 }
 
+// ------------------------------------------------------------------ layers
+
+/// One layer. The editor keeps its layers bottom to top. The pixels of the
+/// active layer are `Editor::canvas`; its `pixels` here stay empty until
+/// another layer becomes active.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Layer {
+    pub name: String,
+    pub visible: bool,
+    /// 0..=255, applied when the layers are composited.
+    pub opacity: u8,
+    pub pixels: Canvas,
+}
+
+/// At most this many layers...
+pub const MAX_LAYERS: usize = 32;
+/// ...and this many bytes of layer pixels in total.
+pub const MAX_LAYER_BYTES: usize = 1024 * 1024 * 1024;
+
 // ------------------------------------------------------------------ history
 
 enum Entry {
-    /// The pixels of `rect` before the step.
-    Patch { rect: Rect, px: Canvas },
-    /// The whole canvas before the step (crop, rotate, resize).
-    Full(Canvas),
+    /// The pixels of `rect` of layer `layer` before the step.
+    Patch { layer: usize, rect: Rect, px: Canvas },
+    /// All layers before the step (crop, rotate, flip, resize, merge down, a paste that grows the image).
+    Stack { layers: Vec<Layer>, active: usize },
+    /// A layer to put back at `index` (undoes Delete layer).
+    Insert { index: usize, layer: Layer, active: usize },
+    /// The layer at `index` to take out (undoes Add layer and Duplicate layer).
+    Remove { index: usize, active: usize },
+    /// The look of the layer at `index` before the step.
+    Props { index: usize, visible: bool, opacity: u8 },
+    /// Two layers to swap back (undoes Move up and Move down).
+    Swap { a: usize, b: usize, active: usize },
 }
 
 impl Entry {
     fn bytes(&self) -> usize {
         match self {
             Entry::Patch { px, .. } => px.byte_len(),
-            Entry::Full(c) => c.byte_len(),
-        }
-    }
-
-    /// Puts the stored pixels back and returns the entry that undoes that.
-    fn apply(self, canvas: &mut Canvas) -> Entry {
-        match self {
-            Entry::Patch { rect, px } => {
-                let cur = canvas.copy_rect(rect);
-                canvas.blit(&px, rect.x, rect.y);
-                Entry::Patch { rect, px: cur }
-            }
-            Entry::Full(c) => Entry::Full(std::mem::replace(canvas, c)),
+            Entry::Stack { layers, .. } => layers.iter().map(|l| l.pixels.byte_len()).sum(),
+            Entry::Insert { layer, .. } => layer.pixels.byte_len(),
+            Entry::Remove { .. } | Entry::Props { .. } | Entry::Swap { .. } => 0,
         }
     }
 }
@@ -742,7 +760,11 @@ pub enum Rotation {
 }
 
 pub struct Editor {
+    /// The pixels of the active layer: every tool draws here.
     pub canvas: Canvas,
+    /// Bottom to top; the active entry's pixels are `canvas`.
+    layers: Vec<Layer>,
+    active: usize,
     sel: Option<Selection>,
     pub color1: Rgba,
     pub color2: Rgba,
@@ -768,6 +790,8 @@ impl Editor {
     pub fn with_limits(canvas: Canvas, max_steps: usize, max_bytes: usize) -> Editor {
         Editor {
             canvas,
+            layers: vec![Layer { name: "Layer 1".into(), visible: true, opacity: 255, pixels: Canvas::default() }],
+            active: 0,
             sel: None,
             color1: rgba(0, 0, 0, 255),
             color2: rgba(255, 255, 255, 255),
@@ -796,9 +820,10 @@ impl Editor {
         self.canvas.h
     }
 
-    /// The background pixel: transparent, or Color 2.
+    /// The background pixel: transparent, or Color 2. Only the bottom layer has Color 2:
+    /// erased pixels of a layer above it let the layers below show.
     pub fn bg_px(&self) -> [u8; 4] {
-        if self.transparent_bg {
+        if self.transparent_bg || self.active > 0 {
             [0; 4]
         } else {
             premul(self.color2)
@@ -829,10 +854,33 @@ impl Editor {
         self.version = self.next_version;
     }
 
-    fn record_full(&mut self) {
-        let before = self.canvas.clone();
-        self.record(Entry::Full(before));
+    /// Records all layers as they are now (one undo step).
+    fn record_stack(&mut self) {
+        let mut layers = self.layers.clone();
+        layers[self.active].pixels = self.canvas.clone();
+        let active = self.active;
+        self.record(Entry::Stack { layers, active });
         self.base = None;
+    }
+
+    /// Puts `new` in place of the pixels of each layer, bottom to top, as one undo step.
+    fn replace_layers(&mut self, new: Vec<Canvas>) {
+        self.park();
+        let old: Vec<Layer> = self
+            .layers
+            .iter_mut()
+            .zip(new)
+            .map(|(l, px)| Layer { name: l.name.clone(), visible: l.visible, opacity: l.opacity, pixels: std::mem::replace(&mut l.pixels, px) })
+            .collect();
+        let active = self.active;
+        self.unpark();
+        self.record(Entry::Stack { layers: old, active });
+        self.base = None;
+    }
+
+    /// Each layer's pixels through `f` (crop, rotate, flip).
+    fn map_layers(&self, f: impl Fn(&Canvas) -> Canvas) -> Vec<Canvas> {
+        (0..self.layers.len()).map(|i| f(self.layer_canvas(i))).collect()
     }
 
     // -------------------------------------------------- operations
@@ -875,7 +923,8 @@ impl Editor {
             return r;
         }
         let px = self.base.as_ref().map(|b| b.copy_rect(r)).unwrap_or_default();
-        self.record(Entry::Patch { rect: r, px });
+        let layer = self.active;
+        self.record(Entry::Patch { layer, rect: r, px });
         r
     }
 
@@ -1040,9 +1089,13 @@ impl Editor {
         self.end()
     }
 
-    /// The straight color at (x, y).
+    /// The straight color at (x, y) of the visible image (all visible layers).
     pub fn pick(&self, x: i32, y: i32) -> Option<Rgba> {
-        self.canvas.bounds().contains(x, y).then(|| unpremul(self.canvas.get(x, y)))
+        if !self.canvas.bounds().contains(x, y) {
+            return None;
+        }
+        let p = if self.is_simple() { self.canvas.get(x, y) } else { self.composite_px(x, y, None, [0; 4]) };
+        Some(unpremul(p))
     }
 
     /// Draws text (Segoe UI, antialiased) into the box `at`, wrapped to its width.
@@ -1156,10 +1209,15 @@ impl Editor {
         let need_w = self.canvas.w.max(x + img.w);
         let need_h = self.canvas.h.max(y + img.h);
         if (need_w != self.canvas.w || need_h != self.canvas.h) && size_ok(need_w, need_h) {
-            self.record_full();
-            let mut grown = Canvas::new(need_w, need_h, self.bg_px());
-            grown.blit(&self.canvas, 0, 0);
-            self.canvas = grown;
+            let bottom = if self.transparent_bg { [0; 4] } else { premul(self.color2) };
+            let new = (0..self.layers.len())
+                .map(|i| {
+                    let mut grown = Canvas::new(need_w, need_h, if i == 0 { bottom } else { [0; 4] });
+                    grown.blit(self.layer_canvas(i), 0, 0);
+                    grown
+                })
+                .collect();
+            self.replace_layers(new);
         }
         self.sel = Some(Selection { rect: Rect::new(x, y, img.w, img.h), pixels: img, origin: None, moved: true });
         true
@@ -1174,25 +1232,27 @@ impl Editor {
         if c.is_empty() || c == self.canvas.bounds() {
             return false;
         }
-        self.record_full();
-        self.canvas = self.canvas.copy_rect(c);
+        let new = self.map_layers(|l| l.copy_rect(c));
+        self.replace_layers(new);
         true
     }
 
+    /// Rotates every layer, as one undo step.
     pub fn rotate(&mut self, rot: Rotation) {
         self.commit_selection();
-        self.record_full();
-        self.canvas = match rot {
-            Rotation::Right90 => self.canvas.rotated_cw(),
-            Rotation::Left90 => self.canvas.rotated_ccw(),
-            Rotation::Half => self.canvas.rotated_180(),
-        };
+        let new = self.map_layers(|l| match rot {
+            Rotation::Right90 => l.rotated_cw(),
+            Rotation::Left90 => l.rotated_ccw(),
+            Rotation::Half => l.rotated_180(),
+        });
+        self.replace_layers(new);
     }
 
+    /// Flips every layer, as one undo step.
     pub fn flip(&mut self, horizontal: bool) {
         self.commit_selection();
-        self.record_full();
-        self.canvas = if horizontal { self.canvas.flipped_h() } else { self.canvas.flipped_v() };
+        let new = self.map_layers(|l| if horizontal { l.flipped_h() } else { l.flipped_v() });
+        self.replace_layers(new);
     }
 
     /// Resizes the image with WIC's high-quality scaler.
@@ -1204,9 +1264,11 @@ impl Editor {
             return Ok(());
         }
         self.commit_selection();
-        let scaled = scale(&self.canvas, w, h)?;
-        self.record_full();
-        self.canvas = scaled;
+        let mut new = Vec::with_capacity(self.layers.len());
+        for i in 0..self.layers.len() {
+            new.push(scale(self.layer_canvas(i), w, h)?);
+        }
+        self.replace_layers(new);
         Ok(())
     }
 
@@ -1222,7 +1284,7 @@ impl Editor {
             }
         }
         let Some(step) = self.hist.undo.pop_back() else { return false };
-        let inv = step.entry.apply(&mut self.canvas);
+        let inv = self.apply_entry(step.entry);
         self.hist.redo.push(Step { entry: inv, version: self.version });
         self.version = step.version;
         true
@@ -1234,20 +1296,390 @@ impl Editor {
         }
         self.commit_selection();
         let Some(step) = self.hist.redo.pop() else { return false };
-        let inv = step.entry.apply(&mut self.canvas);
+        let inv = self.apply_entry(step.entry);
         self.hist.undo.push_back(Step { entry: inv, version: self.version });
         self.hist.trim();
         self.version = step.version;
         true
     }
 
-    /// Stamps the selection down and returns the final pixels (for Save).
-    pub fn flatten(&mut self) -> &Canvas {
+    /// Puts the state of an undo entry back and returns the entry that undoes that.
+    fn apply_entry(&mut self, e: Entry) -> Entry {
+        match e {
+            Entry::Patch { layer, rect, px } => {
+                let c = self.layer_canvas_mut(layer);
+                let cur = c.copy_rect(rect);
+                c.blit(&px, rect.x, rect.y);
+                Entry::Patch { layer, rect, px: cur }
+            }
+            Entry::Stack { layers, active } => {
+                self.park();
+                let cur = std::mem::replace(&mut self.layers, layers);
+                let prev = std::mem::replace(&mut self.active, active);
+                self.unpark();
+                Entry::Stack { layers: cur, active: prev }
+            }
+            Entry::Insert { index, layer, active } => {
+                let prev = self.active;
+                self.park();
+                self.layers.insert(index, layer);
+                self.active = active;
+                self.unpark();
+                Entry::Remove { index, active: prev }
+            }
+            Entry::Remove { index, active } => {
+                let prev = self.active;
+                self.park();
+                let layer = self.layers.remove(index);
+                self.active = active;
+                self.unpark();
+                Entry::Insert { index, layer, active: prev }
+            }
+            Entry::Props { index, visible, opacity } => {
+                let l = &mut self.layers[index];
+                let inv = Entry::Props { index, visible: l.visible, opacity: l.opacity };
+                l.visible = visible;
+                l.opacity = opacity;
+                inv
+            }
+            Entry::Swap { a, b, active } => {
+                let prev = self.active;
+                self.swap_layers(a, b, active);
+                Entry::Swap { a, b, active: prev }
+            }
+        }
+    }
+
+    /// Ends the operation and stamps the selection: nothing is half done.
+    fn settle(&mut self) {
         if self.in_op {
             self.end();
         }
         self.commit_selection();
-        &self.canvas
+    }
+
+    /// Stamps the selection down and returns the visible image: the active
+    /// canvas as is for one plain layer, else all visible layers composited (for Save).
+    pub fn flatten(&mut self) -> Cow<'_, Canvas> {
+        self.settle();
+        if self.is_simple() {
+            Cow::Borrowed(&self.canvas)
+        } else {
+            Cow::Owned(self.composite())
+        }
+    }
+
+    // -------------------------------------------------- layers
+
+    /// The layers, bottom to top. The active one's pixels are `canvas`, not `pixels`.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    pub fn active_layer(&self) -> usize {
+        self.active
+    }
+
+    /// One visible layer at full opacity: the visible image is `canvas` as is.
+    pub fn is_simple(&self) -> bool {
+        self.layers.len() == 1 && self.layers[0].visible && self.layers[0].opacity == 255
+    }
+
+    pub fn active_visible(&self) -> bool {
+        self.layers[self.active].visible
+    }
+
+    /// The pixels of layer `i`.
+    pub fn layer_canvas(&self, i: usize) -> &Canvas {
+        if i == self.active {
+            &self.canvas
+        } else {
+            &self.layers[i].pixels
+        }
+    }
+
+    fn layer_canvas_mut(&mut self, i: usize) -> &mut Canvas {
+        if i == self.active {
+            &mut self.canvas
+        } else {
+            &mut self.layers[i].pixels
+        }
+    }
+
+    /// Moves the active pixels into the layer list, before the list changes.
+    fn park(&mut self) {
+        let a = self.active;
+        self.layers[a].pixels = std::mem::take(&mut self.canvas);
+    }
+
+    /// Takes the active layer's pixels out of the list into `canvas`.
+    fn unpark(&mut self) {
+        self.active = self.active.min(self.layers.len() - 1);
+        let a = self.active;
+        self.canvas = std::mem::take(&mut self.layers[a].pixels);
+        self.mask.clear();
+    }
+
+    fn swap_layers(&mut self, a: usize, b: usize, active: usize) {
+        self.park();
+        self.layers.swap(a, b);
+        self.active = active;
+        self.unpark();
+    }
+
+    /// Room for one more layer of this size.
+    pub fn can_add_layer(&self) -> bool {
+        self.layers.len() < MAX_LAYERS && (self.layers.len() + 1).saturating_mul(self.canvas.byte_len()) <= MAX_LAYER_BYTES
+    }
+
+    /// Names layer `i` (not an undo step: the first layer's name, set by the view).
+    pub fn set_layer_name(&mut self, i: usize, name: String) {
+        if let Some(l) = self.layers.get_mut(i) {
+            l.name = name;
+        }
+    }
+
+    /// Makes layer `i` the one that the tools draw on. Not an undo step.
+    pub fn set_active_layer(&mut self, i: usize) -> bool {
+        if i >= self.layers.len() || i == self.active {
+            return false;
+        }
+        self.settle();
+        self.park();
+        self.active = i;
+        self.unpark();
+        true
+    }
+
+    fn insert_above_active(&mut self, layer: Layer) {
+        let index = self.active + 1;
+        let active = self.active;
+        self.record(Entry::Remove { index, active });
+        self.park();
+        self.layers.insert(index, layer);
+        self.active = index;
+        self.unpark();
+    }
+
+    /// Adds a transparent layer above the active one and makes it active.
+    pub fn add_layer(&mut self, name: String) -> bool {
+        self.settle();
+        if !self.can_add_layer() {
+            return false;
+        }
+        let pixels = Canvas::new(self.canvas.w, self.canvas.h, [0; 4]);
+        self.insert_above_active(Layer { name, visible: true, opacity: 255, pixels });
+        true
+    }
+
+    /// Copies the active layer above itself and makes the copy active.
+    pub fn duplicate_layer(&mut self, name: String) -> bool {
+        self.settle();
+        if !self.can_add_layer() {
+            return false;
+        }
+        let l = &self.layers[self.active];
+        let layer = Layer { name, visible: l.visible, opacity: l.opacity, pixels: self.canvas.clone() };
+        self.insert_above_active(layer);
+        true
+    }
+
+    /// Deletes the active layer; the one below it becomes active. The last layer stays.
+    pub fn delete_layer(&mut self) -> bool {
+        if self.layers.len() < 2 {
+            return false;
+        }
+        self.settle();
+        let index = self.active;
+        self.park();
+        let layer = self.layers.remove(index);
+        self.active = index.saturating_sub(1);
+        self.unpark();
+        self.record(Entry::Insert { index, layer, active: index });
+        true
+    }
+
+    fn set_props(&mut self, i: usize, visible: bool, opacity: u8) -> bool {
+        let Some(l) = self.layers.get(i) else { return false };
+        if l.visible == visible && l.opacity == opacity {
+            return false;
+        }
+        self.settle();
+        let l = &self.layers[i];
+        let e = Entry::Props { index: i, visible: l.visible, opacity: l.opacity };
+        self.record(e);
+        self.layers[i].visible = visible;
+        self.layers[i].opacity = opacity;
+        true
+    }
+
+    /// Shows or hides layer `i` (one undo step).
+    pub fn set_layer_visible(&mut self, i: usize, visible: bool) -> bool {
+        let Some(op) = self.layers.get(i).map(|l| l.opacity) else { return false };
+        self.set_props(i, visible, op)
+    }
+
+    /// Sets the opacity of layer `i` (one undo step).
+    pub fn set_layer_opacity(&mut self, i: usize, opacity: u8) -> bool {
+        let Some(v) = self.layers.get(i).map(|l| l.visible) else { return false };
+        self.set_props(i, v, opacity)
+    }
+
+    /// Moves the active layer one place up (toward the top) or down; it stays active.
+    pub fn move_layer(&mut self, up: bool) -> bool {
+        let a = self.active;
+        let b = if up { a + 1 } else { a.wrapping_sub(1) };
+        if b >= self.layers.len() {
+            return false;
+        }
+        self.settle();
+        self.record(Entry::Swap { a, b, active: a });
+        self.swap_layers(a, b, b);
+        true
+    }
+
+    /// Composites the active layer (at its opacity) onto the layer below it,
+    /// which keeps its name and visibility and becomes active at full opacity.
+    /// A hidden active layer merges too: its pixels are never dropped.
+    pub fn merge_down(&mut self) -> bool {
+        let i = self.active;
+        if i == 0 {
+            return false;
+        }
+        self.settle();
+        self.record_stack();
+        self.park();
+        let upper = self.layers.remove(i);
+        let lower = &mut self.layers[i - 1];
+        let (ou, ol) = (upper.opacity as u32, lower.opacity as u32);
+        for (d, s) in lower.pixels.px.as_chunks_mut::<4>().0.iter_mut().zip(upper.pixels.px.as_chunks::<4>().0) {
+            let below = if ol == 255 { *d } else { scale_px(*d, ol) };
+            let above = if ou == 255 { *s } else { scale_px(*s, ou) };
+            *d = if above[3] == 255 { above } else { over(below, above) };
+        }
+        lower.opacity = 255;
+        self.active = i - 1;
+        self.unpark();
+        true
+    }
+
+    /// The composited pixel at (x, y): the visible layers bottom to top, each at its
+    /// opacity. `floating` (a moved selection) shows on the active layer, and its
+    /// origin shows `bg`, as they will be when it is stamped.
+    fn composite_px(&self, x: i32, y: i32, floating: Option<&Selection>, bg: [u8; 4]) -> [u8; 4] {
+        let mut acc = [0u8; 4];
+        for (i, l) in self.layers.iter().enumerate() {
+            if !l.visible || l.opacity == 0 {
+                continue;
+            }
+            let mut p = if i == self.active { self.canvas.get(x, y) } else { l.pixels.get(x, y) };
+            if i == self.active {
+                if let Some(s) = floating {
+                    if s.rect.contains(x, y) {
+                        p = s.pixels.get(x - s.rect.x, y - s.rect.y);
+                    } else if s.origin.is_some_and(|o| o.contains(x, y)) {
+                        p = bg;
+                    }
+                }
+            }
+            if p == [0; 4] {
+                continue;
+            }
+            if l.opacity < 255 {
+                p = scale_px(p, l.opacity as u32);
+            }
+            acc = if p[3] == 255 { p } else { over(acc, p) };
+        }
+        acc
+    }
+
+    /// Writes the visible image of `r` into `dst` (the image's size, stride w * 4).
+    /// One plain layer is a row copy; more layers composite, with a moved selection in place.
+    pub fn render_into(&self, r: Rect, dst: &mut [u8]) {
+        let r = r.intersect(&self.canvas.bounds());
+        if r.is_empty() || dst.len() < self.canvas.px.len() {
+            return;
+        }
+        let row = self.canvas.w as usize * 4;
+        if self.is_simple() {
+            let n = r.w as usize * 4;
+            for y in r.y..r.bottom() {
+                let o = y as usize * row + r.x as usize * 4;
+                dst[o..o + n].copy_from_slice(&self.canvas.px[o..o + n]);
+            }
+            return;
+        }
+        let floating = self.sel.as_ref().filter(|s| s.moved);
+        if floating.is_none() {
+            // No floating pixels: index the visible layers' rows directly.
+            let srcs: Vec<(&[u8], u32)> = self
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.visible && l.opacity > 0)
+                .map(|(i, l)| (if i == self.active { &self.canvas.px[..] } else { &l.pixels.px[..] }, l.opacity as u32))
+                .collect();
+            for y in r.y..r.bottom() {
+                let o0 = y as usize * row + r.x as usize * 4;
+                for o in (o0..o0 + r.w as usize * 4).step_by(4) {
+                    let mut acc = [0u8; 4];
+                    for &(px, op) in &srcs {
+                        let mut p = [px[o], px[o + 1], px[o + 2], px[o + 3]];
+                        if p == [0; 4] {
+                            continue;
+                        }
+                        if op < 255 {
+                            p = scale_px(p, op);
+                        }
+                        acc = if p[3] == 255 { p } else { over(acc, p) };
+                    }
+                    dst[o..o + 4].copy_from_slice(&acc);
+                }
+            }
+            return;
+        }
+        let bg = self.bg_px();
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                let o = y as usize * row + x as usize * 4;
+                dst[o..o + 4].copy_from_slice(&self.composite_px(x, y, floating, bg));
+            }
+        }
+    }
+
+    /// The visible image as one canvas (Save, Copy of the whole image).
+    pub fn composite(&self) -> Canvas {
+        if self.is_simple() {
+            return self.canvas.clone();
+        }
+        let mut c = Canvas::new(self.canvas.w, self.canvas.h, [0; 4]);
+        let b = c.bounds();
+        self.render_into(b, &mut c.px);
+        c
+    }
+
+    /// Layer `i` scaled (nearest pixel) to fit a `max` x `max` box, for the Layers panel.
+    pub fn thumbnail(&self, i: usize, max: i32) -> Canvas {
+        let c = self.layer_canvas(i);
+        if c.w <= 0 || c.h <= 0 || max <= 0 {
+            return Canvas::default();
+        }
+        let k = max as f64 / c.w.max(c.h) as f64;
+        let tw = ((c.w as f64 * k).round() as i32).clamp(1, max);
+        let th = ((c.h as f64 * k).round() as i32).clamp(1, max);
+        let mut out = Canvas::new(tw, th, [0; 4]);
+        for y in 0..th {
+            let sy = ((y as i64 * c.h as i64) / th as i64) as i32;
+            for x in 0..tw {
+                let sx = ((x as i64 * c.w as i64) / tw as i64) as i32;
+                out.put(x, y, c.get(sx, sy));
+            }
+        }
+        out
     }
 }
 
@@ -2078,5 +2510,249 @@ mod tests {
         assert_eq!(format_for_path("a.gif"), None);
         assert_eq!(format_for_path("a.svg"), None);
         assert!(save_atomic(&c, "Z:\\no\\such\\dir\\x.png", SaveFormat::Png).is_err());
+    }
+
+    // -------------------------------------------------- layers
+
+    /// The visible (composited) color at (x, y).
+    fn vis(e: &Editor, x: i32, y: i32) -> Rgba {
+        e.pick(x, y).unwrap()
+    }
+
+    fn names(e: &Editor) -> Vec<String> {
+        e.layers().iter().map(|l| l.name.clone()).collect()
+    }
+
+    #[test]
+    fn one_layer_is_the_fast_path() {
+        let mut e = white(8, 4);
+        e.canvas.put(1, 1, premul(RED));
+        assert!(e.is_simple());
+        assert_eq!(e.layer_count(), 1);
+        assert_eq!(e.composite(), e.canvas);
+        let mut dst = vec![0u8; e.canvas.px.len()];
+        e.render_into(e.canvas.bounds(), &mut dst);
+        assert_eq!(dst, e.canvas.px);
+        assert!(matches!(e.flatten(), Cow::Borrowed(_)), "one plain layer saves without a copy");
+        assert!(!e.delete_layer(), "the last layer stays");
+        assert!(!e.merge_down() && !e.move_layer(true) && !e.move_layer(false));
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn layers_composite_bottom_to_top_with_opacity_and_visibility() {
+        let mut e = white(10, 10);
+        assert!(e.add_layer("Layer 2".into()));
+        assert_eq!((e.layer_count(), e.active_layer()), (2, 1));
+        assert!(!e.is_simple());
+        assert!(e.canvas.px.iter().all(|&b| b == 0), "a new layer is transparent");
+        assert_eq!(vis(&e, 3, 3), WHITE);
+        // Tools draw on the active layer only.
+        e.stroke(&Pen::pencil(1, RED), (3, 3), (6, 3));
+        e.end();
+        assert_eq!(vis(&e, 4, 3), RED);
+        assert_eq!(unpremul(e.layer_canvas(0).get(4, 3)), WHITE, "the bottom layer is untouched");
+        // Opacity 50 %: red over white.
+        assert!(e.set_layer_opacity(1, 128));
+        let p = vis(&e, 4, 3);
+        assert_eq!((p >> 16) & 0xFF, 255);
+        assert!(((p >> 8) & 0xFF).abs_diff(127) <= 2, "{p:08x}");
+        // Hidden: the layer below shows.
+        assert!(e.set_layer_visible(1, false));
+        assert_eq!(vis(&e, 4, 3), WHITE);
+        assert!(!e.set_layer_visible(1, false), "no change, no step");
+        // Hide the bottom too: transparent.
+        assert!(e.set_layer_visible(0, false));
+        assert_eq!(vis(&e, 4, 3) >> 24, 0);
+        // Undo walks back through the visibility and opacity steps.
+        assert!(e.undo());
+        assert!(e.undo());
+        assert_eq!(e.layers()[1].opacity, 128);
+        assert!(e.layers()[1].visible);
+        assert!(e.undo());
+        assert_eq!(vis(&e, 4, 3), RED);
+        assert!(e.redo());
+        assert_eq!(e.layers()[1].opacity, 128);
+        // The row loop of render_into and the per-pixel composite agree.
+        let flat = e.composite();
+        for (x, y) in [(0, 0), (4, 3), (6, 3), (9, 9)] {
+            assert_eq!(unpremul(flat.get(x, y)), vis(&e, x, y), "({x}, {y})");
+        }
+        // A floating selection on the upper layer shows in the composite at its new place.
+        let mut e = white(10, 10);
+        e.add_layer("L2".into());
+        e.canvas.fill_rect(Rect::new(0, 0, 2, 2), premul(BLUE));
+        e.select(Rect::new(0, 0, 2, 2));
+        e.move_selection_to(5, 5);
+        let mut dst = vec![0u8; e.canvas.px.len()];
+        e.render_into(e.canvas.bounds(), &mut dst);
+        let at_px = |x: usize, y: usize| unpremul([dst[(y * 10 + x) * 4], dst[(y * 10 + x) * 4 + 1], dst[(y * 10 + x) * 4 + 2], dst[(y * 10 + x) * 4 + 3]]);
+        assert_eq!(at_px(5, 5), BLUE);
+        assert_eq!(at_px(0, 0), WHITE, "the vacated place shows the layer below");
+    }
+
+    #[test]
+    fn add_delete_duplicate_reorder_and_undo() {
+        let mut e = white(6, 6);
+        e.set_layer_name(0, "Background".into());
+        e.add_layer("A".into());
+        e.canvas.put(1, 1, premul(RED));
+        e.duplicate_layer("A copy".into());
+        assert_eq!(names(&e), ["Background", "A", "A copy"]);
+        assert_eq!(e.active_layer(), 2);
+        assert_eq!(unpremul(e.canvas.get(1, 1)), RED, "the copy has the pixels");
+        assert!(!e.move_layer(true), "the top layer can't go up");
+        assert!(e.move_layer(false));
+        assert_eq!(names(&e), ["Background", "A copy", "A"]);
+        assert_eq!(e.active_layer(), 1, "the moved layer stays active");
+        assert!(e.set_active_layer(2));
+        assert!(e.delete_layer());
+        assert_eq!(names(&e), ["Background", "A copy"]);
+        assert_eq!(e.active_layer(), 1);
+        assert!(e.set_active_layer(0));
+        e.canvas.put(0, 0, premul(BLUE));
+        assert_eq!(unpremul(e.layer_canvas(1).get(1, 1)), RED, "switching keeps each layer's pixels");
+        // Undo all: back to one white layer, unmodified.
+        while e.undo() {}
+        assert_eq!(names(&e), ["Background"]);
+        assert_eq!(e.active_layer(), 0);
+        assert!(!e.is_modified());
+        // Redo all: the same stack again.
+        while e.redo() {}
+        assert_eq!(names(&e), ["Background", "A copy"]);
+        assert_eq!(unpremul(e.layer_canvas(1).get(1, 1)), RED);
+        // The layer cap.
+        let mut e = white(2, 2);
+        for i in 1..MAX_LAYERS {
+            assert!(e.add_layer(format!("L{i}")));
+        }
+        assert!(!e.can_add_layer());
+        assert!(!e.add_layer("over".into()) && !e.duplicate_layer("over".into()));
+        assert_eq!(e.layer_count(), MAX_LAYERS);
+    }
+
+    #[test]
+    fn merge_down_composites_and_undoes() {
+        let mut e = white(4, 4);
+        e.add_layer("top".into());
+        e.canvas.fill_rect(Rect::new(0, 0, 2, 4), premul(RED));
+        e.set_layer_opacity(1, 128);
+        let before = e.composite();
+        assert!(e.merge_down());
+        assert_eq!((e.layer_count(), e.active_layer()), (1, 0));
+        assert!(e.is_simple());
+        let after = e.composite();
+        for (a, b) in before.px.iter().zip(after.px.iter()) {
+            assert!(a.abs_diff(*b) <= 1, "merge keeps the look");
+        }
+        assert_eq!(vis(&e, 3, 0), WHITE);
+        assert!(e.undo());
+        assert_eq!(e.layer_count(), 2);
+        assert_eq!(e.active_layer(), 1);
+        assert_eq!(e.layers()[1].opacity, 128);
+        assert_eq!(unpremul(e.layer_canvas(0).get(0, 0)), WHITE, "the lower layer is back as it was");
+        assert!(e.redo());
+        assert_eq!(e.layer_count(), 1);
+        assert!(e.set_active_layer(0) || e.active_layer() == 0);
+        assert!(!e.merge_down(), "nothing below the bottom layer");
+    }
+
+    #[test]
+    fn whole_image_ops_change_every_layer_together() {
+        let mut e = white(6, 4);
+        e.add_layer("top".into());
+        e.canvas.put(0, 0, premul(RED));
+        e.rotate(Rotation::Right90);
+        for i in 0..2 {
+            let c = e.layer_canvas(i);
+            assert_eq!((c.w, c.h), (4, 6), "layer {i}");
+        }
+        assert_eq!(vis(&e, 3, 0), RED);
+        e.flip(true);
+        assert_eq!(vis(&e, 0, 0), RED);
+        e.select(Rect::new(0, 0, 2, 3));
+        assert!(e.crop_to_selection());
+        for i in 0..2 {
+            assert_eq!((e.layer_canvas(i).w, e.layer_canvas(i).h), (2, 3));
+        }
+        e.resize(4, 6).unwrap();
+        for i in 0..2 {
+            assert_eq!((e.layer_canvas(i).w, e.layer_canvas(i).h), (4, 6));
+        }
+        // A paste that grows the image grows every layer: white below, clear above.
+        assert!(e.paste(Canvas::new(8, 2, premul(BLUE)), 0, 0));
+        e.commit_selection();
+        assert_eq!((e.layer_canvas(0).w, e.layer_canvas(1).w), (8, 8));
+        assert_eq!(unpremul(e.layer_canvas(0).get(7, 5)), WHITE);
+        assert_eq!(e.layer_canvas(1).get(7, 5), [0; 4]);
+        while e.undo() {}
+        assert_eq!(e.layer_count(), 1);
+        assert_eq!((e.width(), e.height()), (6, 4));
+        assert!(!e.is_modified());
+    }
+
+    #[test]
+    fn eraser_and_delete_on_an_upper_layer_make_it_clear() {
+        let mut e = white(8, 8);
+        e.transparent_bg = false; // a JPEG: the bottom layer erases to Color 2
+        e.color2 = BLUE;
+        e.add_layer("top".into());
+        e.canvas.fill_rect(Rect::new(0, 0, 8, 8), premul(RED));
+        assert_eq!(e.bg_px(), [0; 4]);
+        e.stroke(&Pen::eraser(2, e.bg_px()), (4, 4), (4, 4));
+        e.end();
+        assert_eq!(vis(&e, 4, 4), WHITE, "the erased hole shows the layer below");
+        e.select(Rect::new(0, 0, 2, 2));
+        e.delete_selection();
+        assert_eq!(vis(&e, 0, 0), WHITE);
+        e.set_active_layer(0);
+        assert_eq!(e.bg_px(), premul(BLUE));
+    }
+
+    #[test]
+    fn flattened_save_composites_visible_layers() {
+        let mut e = white(16, 8);
+        e.set_layer_visible(0, false);
+        e.add_layer("top".into());
+        e.canvas.fill_rect(Rect::new(0, 0, 8, 8), premul(RED));
+        e.add_layer("hidden".into());
+        e.canvas.fill_rect(Rect::new(0, 0, 16, 8), premul(BLUE));
+        e.set_layer_visible(2, false);
+        for (ext, fmt) in [("png", SaveFormat::Png), ("jpg", SaveFormat::Jpeg)] {
+            let path = temp(&format!("layers.{ext}"));
+            let flat = e.flatten().into_owned();
+            save_atomic(&flat, &path, fmt).unwrap();
+            let dec = crate::image_view::decode_raster(&std::fs::read(&path).unwrap()).unwrap();
+            let p = |x: usize, y: usize| {
+                let i = (y * 16 + x) * 4;
+                unpremul([dec.pbgra[i], dec.pbgra[i + 1], dec.pbgra[i + 2], dec.pbgra[i + 3]])
+            };
+            let red = p(3, 3);
+            assert!((red >> 16) & 0xFF > 230 && red & 0xFF < 30, "{ext}: the visible layer shows, the hidden blue does not: {red:08x}");
+            let right = p(12, 4);
+            if fmt == SaveFormat::Png {
+                assert_eq!(right >> 24, 0, "PNG keeps the transparency of the hidden bottom layer");
+            } else {
+                assert!(right & 0xFF > 230 && (right >> 16) & 0xFF > 230, "JPEG flattens on white: {right:08x}");
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        assert_eq!(e.layer_count(), 3, "Save keeps the layers");
+    }
+
+    #[test]
+    fn layer_history_respects_the_byte_cap() {
+        // 100x100 = 40 000 bytes a layer; a merge records both layers (80 000).
+        let mut e = Editor::with_limits(Canvas::new(100, 100, premul(WHITE)), 100, 100_000);
+        e.add_layer("a".into());
+        e.merge_down();
+        e.flip(true);
+        assert!(e.history().bytes() <= 100_000 || e.history().undo_len() == 1);
+        let t = e.thumbnail(0, 20);
+        assert_eq!((t.w, t.h), (20, 20));
+        let wide = Editor::new(Canvas::new(40, 10, premul(RED)));
+        let t = wide.thumbnail(0, 20);
+        assert_eq!((t.w, t.h), (20, 5));
+        assert_eq!(unpremul(t.get(10, 2)), RED);
     }
 }

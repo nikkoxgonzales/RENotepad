@@ -1,8 +1,8 @@
 //! The Paint-style editing layer of the image view: the ribbon (Selection,
-//! Image, Tools, Brushes, Shapes, Size, Colors), the tools and their mouse
-//! and key handling, the text box, and the Resize and color dialogs. The
-//! pixels and the undo history live in image_edit::Editor; the ribbon look
-//! comes from ribbon.rs.
+//! Image, Tools, Brushes, Shapes, Size, Colors, and Layers at the right end),
+//! the Layers panel, the tools and their mouse and key handling, the text box,
+//! and the Resize and color dialogs. The pixels, the layers and the undo
+//! history live in image_edit::Editor; the ribbon look comes from ribbon.rs.
 
 use super::{geom, notify, sync, zoom_at, Geom, State};
 use crate::image_edit::{self as ie, BrushKind, Editor, Pen, Rect, Rgba, Rotation, Shape, ShapeStyle};
@@ -124,6 +124,25 @@ enum Hit {
     /// The arrows at the ends of a ribbon too wide for the view.
     ScrollLeft,
     ScrollRight,
+    /// Opens and closes the Layers panel (pinned at the right end of the ribbon).
+    Layers,
+    Panel(PHit),
+}
+
+/// The parts of the Layers panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PHit {
+    Add,
+    Close,
+    /// A layer card (index into the layers, bottom = 0).
+    Card(usize),
+    Eye(usize),
+    Up,
+    Down,
+    Duplicate,
+    Merge,
+    Delete,
+    Opacity,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -186,6 +205,11 @@ pub struct EditState {
     text_brush: HBRUSH,
     sel_bmp: HBITMAP,
     sel_dirty: bool,
+    /// The Layers panel shows at the right of the image (closed by default).
+    pub layers_open: bool,
+    panel_scroll: i32,
+    /// The number of the last "Layer n" name.
+    layer_seq: u32,
 }
 
 /// Erased and vacated pixels are transparent unless the file can't hold alpha.
@@ -197,6 +221,7 @@ impl EditState {
     pub fn new(canvas: ie::Canvas, path: &str) -> EditState {
         let mut editor = Editor::new(canvas);
         editor.transparent_bg = transparent_for(path);
+        editor.set_layer_name(0, i18n::tr().img_layer_name.replace("{n}", "1"));
         EditState {
             editor,
             tool: Tool::Hand,
@@ -224,6 +249,9 @@ impl EditState {
             text_brush: std::ptr::null_mut(),
             sel_bmp: std::ptr::null_mut(),
             sel_dirty: true,
+            layers_open: false,
+            panel_scroll: 0,
+            layer_seq: 1,
         }
     }
 
@@ -307,6 +335,19 @@ fn hit_name(es: &EditState, h: Hit) -> String {
         Hit::EditColors => t.img_edit_colors,
         Hit::ScrollLeft => t.img_scroll_left,
         Hit::ScrollRight => t.img_scroll_right,
+        Hit::Layers => t.img_group_layers,
+        Hit::Panel(p) => match p {
+            PHit::Add => t.img_layer_add,
+            PHit::Close => t.img_layers_close,
+            PHit::Card(i) => return es.editor.layers().get(i).map(|l| l.name.clone()).unwrap_or_default(),
+            PHit::Eye(_) => t.img_layer_show_hide,
+            PHit::Up => t.img_layer_up,
+            PHit::Down => t.img_layer_down,
+            PHit::Duplicate => t.img_layer_duplicate,
+            PHit::Merge => t.img_layer_merge,
+            PHit::Delete => t.img_layer_delete,
+            PHit::Opacity => t.img_layer_opacity,
+        },
     };
     s.replace('&', "")
 }
@@ -332,6 +373,8 @@ struct Layout {
     clip: RECT,
     /// 0 = the ribbon fits; else the largest `ribbon_scroll`.
     scroll_max: i32,
+    /// The Layers group, pinned at the right end: (label, left, right).
+    pinned: (&'static str, i32, i32),
 }
 
 fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
@@ -342,8 +385,8 @@ const GALLERY_ROWS: usize = 3;
 
 fn gallery_cols(width: i32, dpi: u32) -> usize {
     let s = |v: i32| muldiv(v, dpi as i32, 96);
-    // Every group but the gallery itself, with the gaps.
-    let fixed = s(6 + 48 + 66 + 100 + 48 + 16 + 4 + 46 + 48 + 88 + 200 + 4 + 44) + s(20) * 7;
+    // Every group but the gallery itself, with the gaps, and the pinned Layers group.
+    let fixed = s(6 + 48 + 66 + 100 + 48 + 16 + 4 + 46 + 48 + 88 + 200 + 4 + 44) + s(20) * 7 + s(LAYERS_PIN);
     (((width - fixed) / s(20)).clamp(4, 8)) as usize
 }
 
@@ -427,14 +470,21 @@ fn layout(es: &EditState, width: i32, dpi: u32) -> Layout {
         s(90 + 204 + 44)
     });
     let total = x - gap * 2 + s(6);
+    // Layers stays at the right end, as in Windows 11 Paint; the groups use the rest.
     // Too narrow (for example with the folder pane open): scroll the groups between two arrows.
-    let ov = ribbon::overflow(&mut items, &mut groups, total, width, es.ribbon_scroll, dpi);
+    let avail = (width - s(LAYERS_PIN)).max(s(64));
+    let ov = ribbon::overflow(&mut items, &mut groups, total, avail, es.ribbon_scroll, dpi);
     if ov.scroll_max > 0 {
         items.push((Hit::ScrollLeft, ov.left));
         items.push((Hit::ScrollRight, ov.right));
     }
-    Layout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max }
+    let lx = width - s(6) - s(48);
+    items.push((Hit::Layers, rc(lx, top, s(48), full)));
+    Layout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max, pinned: (t.img_group_layers, lx, lx + s(48)) }
 }
+
+/// The width (96 DPI) of the pinned Layers group: its button, the margin and a separator gap.
+const LAYERS_PIN: i32 = 48 + 6 + 20;
 
 unsafe fn ribbon_layout_of(hwnd: HWND, es: &EditState) -> Layout {
     let mut cr: RECT = std::mem::zeroed();
@@ -460,13 +510,17 @@ unsafe fn ribbon_height(hwnd: HWND) -> i32 {
 
 unsafe fn hit_test(hwnd: HWND, es: &EditState, x: i32, y: i32) -> Option<Hit> {
     if y >= ribbon_height(hwnd) {
-        return None;
+        if !es.layers_open {
+            return None;
+        }
+        let (cw, ch) = client_size(hwnd);
+        return panel_hit_at(&panel_layout(es, cw, ch, GetDpiForWindow(hwnd).max(96)), x, y).map(Hit::Panel);
     }
     let l = ribbon_layout_of(hwnd, es);
     let in_clip = x >= l.clip.left && x < l.clip.right;
     l.items
         .iter()
-        .filter(|(h, _)| in_clip || matches!(h, Hit::ScrollLeft | Hit::ScrollRight))
+        .filter(|(h, _)| in_clip || matches!(h, Hit::ScrollLeft | Hit::ScrollRight | Hit::Layers))
         .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
         .map(|(h, _)| *h)
 }
@@ -501,7 +555,22 @@ const IC_UP: u32 = 18;
 const IC_DOWN: u32 = 19;
 const IC_LEFT: u32 = 20;
 const IC_RIGHT: u32 = 21;
+const IC_LAYERS: u32 = 22;
+const IC_PLUS: u32 = 23;
+const IC_CLOSE: u32 = 24;
+const IC_EYE: u32 = 25;
+const IC_EYE_OFF: u32 = 26;
+const IC_DUPLICATE: u32 = 27;
+const IC_MERGE: u32 = 28;
+const IC_DELETE: u32 = 29;
 const IC_SHAPE0: u32 = 100;
+
+/// An eye: an almond outline and a pupil.
+fn eye_ops() -> Vec<Op> {
+    let mut outline = ie::bezier((2.0, 10.0), (6.0, 3.5), (14.0, 3.5), (18.0, 10.0));
+    outline.extend(ie::bezier((18.0, 10.0), (14.0, 16.5), (6.0, 16.5), (2.0, 10.0)));
+    vec![Op::Line(outline, true, 1.4), Op::Fill(circle(10.0, 10.0, 2.6, 2.6))]
+}
 
 fn dashes(pts: &[(f32, f32)], dash: f32) -> Vec<Op> {
     let mut ops = Vec::new();
@@ -578,6 +647,32 @@ fn icon_ops(id: u32) -> Vec<Op> {
         IC_DOWN => vec![Op::Line(vec![(5.0, 8.0), (10.0, 13.0), (15.0, 8.0)], false, 1.6)],
         IC_LEFT => ribbon::arrow_ops(true),
         IC_RIGHT => ribbon::arrow_ops(false),
+        IC_LAYERS => vec![
+            Op::Line(vec![(10.0, 2.5), (18.0, 6.5), (10.0, 10.5), (2.0, 6.5)], true, 1.4),
+            Op::Line(vec![(2.0, 10.0), (10.0, 14.0), (18.0, 10.0)], false, 1.4),
+            Op::Line(vec![(2.0, 13.5), (10.0, 17.5), (18.0, 13.5)], false, 1.4),
+        ],
+        IC_PLUS => vec![Op::Line(vec![(10.0, 3.0), (10.0, 17.0)], false, 1.6), Op::Line(vec![(3.0, 10.0), (17.0, 10.0)], false, 1.6)],
+        IC_CLOSE => vec![Op::Line(vec![(4.5, 4.5), (15.5, 15.5)], false, 1.5), Op::Line(vec![(15.5, 4.5), (4.5, 15.5)], false, 1.5)],
+        IC_EYE => eye_ops(),
+        IC_EYE_OFF => {
+            let mut v = eye_ops();
+            v.push(Op::Line(vec![(3.5, 16.5), (16.5, 3.5)], false, 1.5));
+            v
+        }
+        IC_DUPLICATE => vec![Op::Line(vec![(7.0, 7.0), (17.0, 7.0), (17.0, 17.0), (7.0, 17.0)], true, 1.4), Op::Line(vec![(3.0, 13.0), (3.0, 3.0), (13.0, 3.0)], false, 1.4)],
+        IC_MERGE => vec![
+            Op::Line(vec![(10.0, 2.5), (10.0, 10.0)], false, 1.5),
+            Op::Fill(vec![(5.5, 8.5), (14.5, 8.5), (10.0, 13.5)]),
+            Op::Line(vec![(3.0, 16.5), (17.0, 16.5)], false, 1.8),
+        ],
+        IC_DELETE => vec![
+            Op::Line(vec![(3.0, 5.0), (17.0, 5.0)], false, 1.4),
+            Op::Line(vec![(8.0, 5.0), (8.0, 2.8), (12.0, 2.8), (12.0, 5.0)], false, 1.3),
+            Op::Line(vec![(5.0, 5.0), (6.0, 17.5), (14.0, 17.5), (15.0, 5.0)], false, 1.4),
+            Op::Line(vec![(8.5, 8.0), (8.5, 15.0)], false, 1.1),
+            Op::Line(vec![(11.5, 8.0), (11.5, 15.0)], false, 1.1),
+        ],
         id if id >= IC_SHAPE0 => shape_icon((id - IC_SHAPE0) as usize),
         _ => Vec::new(),
     }
@@ -605,7 +700,7 @@ pub unsafe fn paint_ribbon(dc: HDC, st: &mut State, width: i32, dpi: u32) {
     let mid = s(18);
     for (hit, r) in &l.items {
         let r = *r;
-        if matches!(hit, Hit::ScrollLeft | Hit::ScrollRight) {
+        if matches!(hit, Hit::ScrollLeft | Hit::ScrollRight | Hit::Layers | Hit::Panel(_)) {
             continue;
         }
         let selected = match hit {
@@ -678,7 +773,7 @@ pub unsafe fn paint_ribbon(dc: HDC, st: &mut State, width: i32, dpi: u32) {
             Hit::EditColors => {
                 draw_icon(dc, RECT { bottom: r.top + s(40), ..r }, IC_WHEEL, big, fg);
             }
-            Hit::ScrollLeft | Hit::ScrollRight => {}
+            Hit::ScrollLeft | Hit::ScrollRight | Hit::Layers | Hit::Panel(_) => {}
         }
         if selected && matches!(hit, Hit::SelectTool | Hit::Tool(_) | Hit::BrushMain) {
             ribbon::selected_bar(dc, r, dpi);
@@ -693,6 +788,18 @@ pub unsafe fn paint_ribbon(dc: HDC, st: &mut State, width: i32, dpi: u32) {
             _ => continue,
         };
         ribbon::paint_arrow(dc, *r, left, live, es.hover == Some(*hit), dpi);
+    }
+    // The pinned Layers group: a separator, the button and its label.
+    let (label, x0, x1) = l.pinned;
+    ribbon::paint_groups(dc, &[(label, x0, x1)], font, dpi);
+    ribbon::separator(dc, x0 - s(10), s(8), s(84));
+    if let Some(&(_, r)) = l.items.iter().find(|(h, _)| *h == Hit::Layers) {
+        let state = BtnState { hover: es.hover == Some(Hit::Layers), pressed: false, selected: es.layers_open };
+        ribbon::button_bg(dc, r, state, s(4));
+        draw_icon(dc, r, IC_LAYERS, big, col.text);
+        if es.layers_open {
+            ribbon::selected_bar(dc, r, dpi);
+        }
     }
     DeleteObject(font);
 }
@@ -716,9 +823,11 @@ unsafe fn dashed_frame(dc: HDC, r: RECT) {
 pub unsafe fn paint_overlay(dc: HDC, st: &mut State, g: &Geom) {
     let checker = st.checker_brush;
     let es = es(st);
+    // With layers the composite already shows the moved selection in its place.
+    let simple = es.editor.is_simple();
     if let Some(sel) = es.editor.selection() {
         let r = g.rect_to_client(sel.rect);
-        if sel.moved {
+        if sel.moved && simple {
             if let Some(o) = sel.origin {
                 let orc = g.rect_to_client(o);
                 if es.editor.transparent_bg && !checker.is_null() {
@@ -939,6 +1048,11 @@ unsafe fn ribbon_click(hwnd: HWND, st: &mut State, hit: Hit, at: RECT, right: bo
         Hit::EditColors => edit_colors(hwnd, st),
         Hit::ScrollLeft => scroll_ribbon(hwnd, st, -muldiv(120, GetDpiForWindow(hwnd).max(96) as i32, 96)),
         Hit::ScrollRight => scroll_ribbon(hwnd, st, muldiv(120, GetDpiForWindow(hwnd).max(96) as i32, 96)),
+        Hit::Layers => {
+            let open = !es(st).layers_open;
+            toggle_layers(hwnd, st, open);
+        }
+        Hit::Panel(p) => panel_click(hwnd, st, p, at),
     }
     invalidate_ribbon(hwnd);
     notify(hwnd, st);
@@ -1009,7 +1123,7 @@ pub unsafe fn command(hwnd: HWND, st: &mut State, cmd: EditCmd) -> bool {
         }
         EditCmd::Copy => match es(st).editor.selection_pixels() {
             Some(px) => ie::copy_to_clipboard(owner, &px),
-            None => ie::copy_to_clipboard(owner, &es(st).editor.canvas.clone()),
+            None => ie::copy_to_clipboard(owner, &es(st).editor.composite()),
         },
         EditCmd::Cut => match es(st).editor.selection_pixels() {
             Some(px) => ie::copy_to_clipboard(owner, &px) && es(st).editor.cut_selection().is_some(),
@@ -1221,12 +1335,19 @@ unsafe fn preview_poly(st: &mut State) -> Rect {
 unsafe fn button_down(hwnd: HWND, st: &mut State, x: i32, y: i32, right: bool, dbl: bool) {
     SetFocus(hwnd);
     if let Some(hit) = hit_test(hwnd, es(st), x, y) {
+        if let Hit::Panel(p) = hit {
+            if !right {
+                let at = panel_rect(hwnd, es(st), p).unwrap_or(rc(x, y, 0, 0));
+                panel_click(hwnd, st, p, at);
+            }
+            return;
+        }
         let l = ribbon_layout_of(hwnd, es(st));
         let at = l.items.iter().find(|(h, _)| *h == hit).map_or(rc(x, y, 0, 0), |(_, r)| *r);
         ribbon_click(hwnd, st, hit, at, right);
         return;
     }
-    if y < ribbon_height(hwnd) {
+    if y < ribbon_height(hwnd) || in_panel(hwnd, es(st), x, y) {
         return;
     }
     let g = geom(hwnd, st);
@@ -1238,6 +1359,11 @@ unsafe fn button_down(hwnd: HWND, st: &mut State, x: i32, y: i32, right: bool, d
         }
     }
     let tool = es(st).tool;
+    // A hidden layer takes no paint: the result could not be seen.
+    let paints = matches!(tool, Tool::Pencil | Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Text | Tool::Shape);
+    if paints && !es(st).editor.active_visible() {
+        return;
+    }
     match tool {
         Tool::Hand => {
             if dbl {
@@ -1368,8 +1494,13 @@ unsafe fn mouse_move(hwnd: HWND, st: &mut State, x: i32, y: i32) {
         Drag::None => {
             let hit = hit_test(hwnd, es(st), x, y);
             if hit != es(st).hover {
+                let panel = matches!(hit, Some(Hit::Panel(_))) || matches!(es(st).hover, Some(Hit::Panel(_)));
                 es(st).hover = hit;
-                invalidate_ribbon(hwnd);
+                if panel {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                } else {
+                    invalidate_ribbon(hwnd);
+                }
                 notify(hwnd, st);
             }
             if !es(st).tracking {
@@ -1391,7 +1522,13 @@ unsafe fn mouse_move(hwnd: HWND, st: &mut State, x: i32, y: i32) {
             notify(hwnd, st);
         }
         Drag::Move(ox, oy) => {
-            es(st).editor.move_selection_to(p.0 - ox, p.1 - oy);
+            let e = es(st);
+            let before = e.editor.selection().map_or(Rect::default(), |s| s.rect.union(&s.origin.unwrap_or_default()));
+            e.editor.move_selection_to(p.0 - ox, p.1 - oy);
+            if !e.editor.is_simple() {
+                let after = e.editor.selection().map_or(Rect::default(), |s| s.rect);
+                sync(st, Some(before.union(&after)));
+            }
             InvalidateRect(hwnd, std::ptr::null(), 0);
             notify(hwnd, st);
         }
@@ -1483,7 +1620,7 @@ unsafe fn set_cursor(hwnd: HWND, st: &mut State) -> bool {
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
     ScreenToClient(hwnd, &mut pt);
-    if pt.y < ribbon_height(hwnd) {
+    if pt.y < ribbon_height(hwnd) || in_panel(hwnd, es(st), pt.x, pt.y) {
         SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
         return true;
     }
@@ -1542,6 +1679,9 @@ unsafe fn key_down(hwnd: HWND, st: &mut State, vk: u16) -> bool {
                 _ => (0, 1),
             };
             e.editor.move_selection_to(r.x + dx, r.y + dy);
+            if !e.editor.is_simple() {
+                sync(st, Some(r.inflate(1)));
+            }
             InvalidateRect(hwnd, std::ptr::null(), 0);
             notify(hwnd, st);
             true
@@ -1567,11 +1707,16 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             // Over the ribbon the wheel scrolls it; elsewhere the view zooms.
             let mut pt = POINT { x, y };
             ScreenToClient(hwnd, &mut pt);
+            let delta = ((wp >> 16) as u16) as i16 as i32;
+            let step = muldiv(60, GetDpiForWindow(hwnd).max(96) as i32, 96);
+            if in_panel(hwnd, es(st), pt.x, pt.y) {
+                // Over the Layers panel the wheel scrolls its list.
+                scroll_panel(hwnd, st, -delta * step / 120);
+                return Some(0);
+            }
             if pt.y >= ribbon_height(hwnd) {
                 return None;
             }
-            let delta = ((wp >> 16) as u16) as i16 as i32;
-            let step = muldiv(60, GetDpiForWindow(hwnd).max(96) as i32, 96);
             let dir = if msg == WM_MOUSEHWHEEL { delta } else { -delta };
             scroll_ribbon(hwnd, st, dir * step / 120);
             Some(0)
@@ -1599,7 +1744,7 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             let e = es(st);
             e.tracking = false;
             if e.hover.take().is_some() {
-                invalidate_ribbon(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
                 notify(hwnd, st);
             }
             Some(0)
@@ -1721,7 +1866,386 @@ unsafe fn test_cmd(hwnd: HWND, st: &mut State, cmd: usize, arg: isize) -> LRESUL
             1
         }
         21 => Tool::ALL.iter().position(|t| *t == es(st).tool).map_or(-1, |i| i as LRESULT),
+        // Layers: 22 panel (0 close, 1 open, 2 toggle), 23 add, 24 delete, 25 duplicate,
+        // 26 visible (index, on), 27 move (1 up), 28 merge down, 29 opacity (index, 0..255),
+        // 30 state, 31 make active, 32 the client point of a ribbon or panel button.
+        22 => {
+            let open = match arg {
+                0 => false,
+                1 => true,
+                _ => !es(st).layers_open,
+            };
+            toggle_layers(hwnd, st, open);
+            es(st).layers_open as LRESULT
+        }
+        23..=29 | 31 => {
+            finish_pending(hwnd, st);
+            let t = i18n::tr();
+            let e = es(st);
+            let a = e.editor.active_layer();
+            let done = match cmd {
+                23 => {
+                    e.layer_seq += 1;
+                    let name = t.img_layer_name.replace("{n}", &e.layer_seq.to_string());
+                    e.editor.add_layer(name)
+                }
+                24 => e.editor.delete_layer(),
+                25 => {
+                    let name = t.img_layer_copy_name.replace("{name}", &e.editor.layers()[a].name);
+                    e.editor.duplicate_layer(name)
+                }
+                26 => e.editor.set_layer_visible(lo(arg, 0) as usize, lo(arg, 16) != 0),
+                27 => e.editor.move_layer(arg != 0),
+                28 => e.editor.merge_down(),
+                29 => e.editor.set_layer_opacity(lo(arg, 0) as usize, lo(arg, 16).clamp(0, 255) as u8),
+                _ => e.editor.set_active_layer(arg as usize),
+            };
+            changed(hwnd, st, None);
+            done as LRESULT
+        }
+        30 => {
+            // Count | active << 8 | visible flags (first 16 layers) << 16.
+            let e = &es(st).editor;
+            let vis = e.layers().iter().take(16).enumerate().fold(0, |m, (i, l)| m | ((l.visible as LRESULT) << i));
+            e.layer_count() as LRESULT | ((e.active_layer() as LRESULT) << 8) | (vis << 16)
+        }
+        32 => {
+            let (cw, _) = client_size(hwnd);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let i = (arg >> 8) as usize;
+            let r = if arg & 0xFF == 0 {
+                layout(es(st), cw, dpi).items.iter().find(|(h, _)| *h == Hit::Layers).map(|(_, r)| *r)
+            } else {
+                let want = match arg & 0xFF {
+                    1 => PHit::Add,
+                    2 => PHit::Close,
+                    3 => PHit::Eye(i),
+                    4 => PHit::Card(i),
+                    5 => PHit::Up,
+                    6 => PHit::Down,
+                    7 => PHit::Duplicate,
+                    8 => PHit::Merge,
+                    9 => PHit::Delete,
+                    _ => PHit::Opacity,
+                };
+                panel_rect(hwnd, es(st), want)
+            };
+            r.map_or(-1, |r| {
+                let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                (x as LRESULT & 0xFFFF) | ((y as LRESULT & 0xFFFF) << 16)
+            })
+        }
         _ => 0,
+    }
+}
+
+// ------------------------------------------------------------------ Layers panel
+
+/// The panel's width, the header's height, and a card's height (+ its action row when active), at 96 DPI.
+const PANEL_W: i32 = 256;
+const HEADER_H: i32 = 44;
+const CARD_H: i32 = 60;
+const ACTIONS_H: i32 = 36;
+/// The opacity steps of the Opacity menu.
+const OPACITY_STEPS: [u8; 4] = [255, 191, 128, 64];
+
+unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut cr);
+    (cr.right, cr.bottom)
+}
+
+fn panel_w(client_w: i32, dpi: u32) -> i32 {
+    muldiv(PANEL_W, dpi as i32, 96).min(client_w / 2).max(0)
+}
+
+/// The width that the open Layers panel takes from the image area (0 when closed).
+pub fn panel_width(st: &State, client_w: i32, dpi: u32) -> i32 {
+    match st.ed.as_deref() {
+        Some(e) if e.layers_open => panel_w(client_w, dpi),
+        _ => 0,
+    }
+}
+
+struct Panel {
+    area: RECT,
+    /// The scrolling list of cards, under the header.
+    list: RECT,
+    /// Buttons first, cards last: the first hit wins.
+    items: Vec<(PHit, RECT)>,
+    /// Top to bottom on screen: the top layer first, as in Windows 11 Paint.
+    cards: Vec<(usize, RECT)>,
+    scroll_max: i32,
+}
+
+fn panel_layout(es: &EditState, cw: i32, ch: i32, dpi: u32) -> Panel {
+    let s = |v: i32| muldiv(v, dpi as i32, 96);
+    let top = s(RIBBON_H);
+    let area = RECT { left: cw - panel_w(cw, dpi), top, right: cw, bottom: ch.max(top) };
+    let mut items = vec![
+        (PHit::Add, rc(area.right - s(76), top + s(8), s(32), s(28))),
+        (PHit::Close, rc(area.right - s(40), top + s(8), s(32), s(28))),
+    ];
+    let list = RECT { left: area.left, top: (top + s(HEADER_H)).min(area.bottom), right: area.right, bottom: area.bottom };
+    let n = es.editor.layer_count();
+    let active = es.editor.active_layer();
+    let content = n as i32 * (s(CARD_H) + s(4)) + s(ACTIONS_H) + s(8);
+    let scroll_max = (content - (list.bottom - list.top)).max(0);
+    let mut y = list.top + s(4) - es.panel_scroll.clamp(0, scroll_max);
+    let (l, r) = (area.left + s(8), area.right - s(8));
+    let mut cards = Vec::with_capacity(n);
+    for i in (0..n).rev() {
+        let h = s(CARD_H) + if i == active { s(ACTIONS_H) } else { 0 };
+        cards.push((i, RECT { left: l, top: y, right: r, bottom: y + h }));
+        items.push((PHit::Eye(i), rc(r - s(40), y + s(14), s(32), s(32))));
+        if i == active {
+            // Five icon buttons and the opacity button; a narrow panel packs them closer.
+            let ay = y + s(CARD_H) - s(2);
+            let step = ((r - l - s(16) - s(44)) / 5).clamp(s(20), s(34));
+            for (k, a) in [PHit::Up, PHit::Down, PHit::Duplicate, PHit::Merge, PHit::Delete].into_iter().enumerate() {
+                items.push((a, rc(l + s(8) + k as i32 * step, ay, step - s(2), s(30))));
+            }
+            let ox = l + s(8) + 5 * step;
+            items.push((PHit::Opacity, rc(ox, ay, (r - s(8) - ox).max(s(20)), s(30))));
+        }
+        y += h + s(4);
+    }
+    items.extend(cards.iter().map(|&(i, c)| (PHit::Card(i), c)));
+    Panel { area, list, items, cards, scroll_max }
+}
+
+fn inside(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn panel_hit_at(p: &Panel, x: i32, y: i32) -> Option<PHit> {
+    if !inside(&p.area, x, y) {
+        return None;
+    }
+    let in_list = inside(&p.list, x, y);
+    p.items.iter().filter(|(h, _)| in_list || matches!(h, PHit::Add | PHit::Close)).find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h)
+}
+
+/// The point (x, y) is over the open Layers panel.
+unsafe fn in_panel(hwnd: HWND, es: &EditState, x: i32, y: i32) -> bool {
+    if !es.layers_open || y < ribbon_height(hwnd) {
+        return false;
+    }
+    let (cw, _) = client_size(hwnd);
+    x >= cw - panel_w(cw, GetDpiForWindow(hwnd).max(96))
+}
+
+unsafe fn panel_rect(hwnd: HWND, es: &EditState, h: PHit) -> Option<RECT> {
+    if !es.layers_open {
+        return None;
+    }
+    let (cw, ch) = client_size(hwnd);
+    panel_layout(es, cw, ch, GetDpiForWindow(hwnd).max(96)).items.iter().find(|(k, _)| *k == h).map(|(_, r)| *r)
+}
+
+/// Can the panel button act now?
+fn phit_enabled(e: &Editor, h: PHit) -> bool {
+    let (n, a) = (e.layer_count(), e.active_layer());
+    match h {
+        PHit::Add | PHit::Duplicate => e.can_add_layer(),
+        PHit::Up => a + 1 < n,
+        PHit::Down | PHit::Merge => a > 0,
+        PHit::Delete => n > 1,
+        PHit::Close | PHit::Card(_) | PHit::Eye(_) | PHit::Opacity => true,
+    }
+}
+
+fn opacity_pct(o: u8) -> u32 {
+    (o as u32 * 100 + 127) / 255
+}
+
+unsafe fn toggle_layers(hwnd: HWND, st: &mut State, open: bool) {
+    finish_pending(hwnd, st);
+    let e = es(st);
+    e.layers_open = open;
+    e.hover = None;
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+    notify(hwnd, st);
+}
+
+unsafe fn scroll_panel(hwnd: HWND, st: &mut State, delta: i32) {
+    let (cw, ch) = client_size(hwnd);
+    let max = panel_layout(es(st), cw, ch, GetDpiForWindow(hwnd).max(96)).scroll_max;
+    let e = es(st);
+    let next = (e.panel_scroll.clamp(0, max) + delta).clamp(0, max);
+    if next != e.panel_scroll {
+        e.panel_scroll = next;
+        e.hover = None;
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+unsafe fn panel_click(hwnd: HWND, st: &mut State, h: PHit, at: RECT) {
+    if !phit_enabled(&es(st).editor, h) {
+        return;
+    }
+    if h == PHit::Close {
+        toggle_layers(hwnd, st, false);
+        return;
+    }
+    finish_pending(hwnd, st);
+    let t = i18n::tr();
+    let e = es(st);
+    let a = e.editor.active_layer();
+    let done = match h {
+        PHit::Add => {
+            e.layer_seq += 1;
+            let name = t.img_layer_name.replace("{n}", &e.layer_seq.to_string());
+            e.editor.add_layer(name)
+        }
+        PHit::Card(i) => e.editor.set_active_layer(i),
+        PHit::Eye(i) => {
+            let v = !e.editor.layers().get(i).is_some_and(|l| l.visible);
+            e.editor.set_layer_visible(i, v)
+        }
+        PHit::Up => e.editor.move_layer(true),
+        PHit::Down => e.editor.move_layer(false),
+        PHit::Duplicate => {
+            let name = t.img_layer_copy_name.replace("{name}", &e.editor.layers()[a].name);
+            e.editor.duplicate_layer(name)
+        }
+        PHit::Merge => e.editor.merge_down(),
+        PHit::Delete => e.editor.delete_layer(),
+        PHit::Opacity => {
+            let cur = e.editor.layers()[a].opacity;
+            let items: Vec<_> = OPACITY_STEPS.iter().enumerate().map(|(k, v)| (k as u32 + 1, format!("{}%", opacity_pct(*v)), *v == cur, true)).collect();
+            let pick = popup(hwnd, at, &items) as usize;
+            (1..=OPACITY_STEPS.len()).contains(&pick) && es(st).editor.set_layer_opacity(a, OPACITY_STEPS[pick - 1])
+        }
+        PHit::Close => false,
+    };
+    if done {
+        changed(hwnd, st, None);
+    }
+}
+
+unsafe fn text_left(dc: HDC, r: RECT, s: &str, font: HFONT, color: u32) {
+    let old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, color);
+    let w = wide(s);
+    let mut r = r;
+    DrawTextW(dc, w.as_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, old);
+}
+
+unsafe fn panel_button(dc: HDC, es: &EditState, h: PHit, r: RECT, dpi: u32, font: HFONT) {
+    let s = |v: i32| muldiv(v, dpi as i32, 96);
+    let col = ribbon::colors();
+    let on = phit_enabled(&es.editor, h);
+    let hover = on && es.hover == Some(Hit::Panel(h));
+    ribbon::button_bg(dc, r, BtnState { hover, pressed: false, selected: false }, s(4));
+    let fg = if on { col.text } else { theme::mix(col.bg, col.label, 0.55) };
+    let id = match h {
+        PHit::Add => IC_PLUS,
+        PHit::Close => IC_CLOSE,
+        PHit::Eye(i) => {
+            if es.editor.layers().get(i).is_some_and(|l| l.visible) {
+                IC_EYE
+            } else {
+                IC_EYE_OFF
+            }
+        }
+        PHit::Up => IC_UP,
+        PHit::Down => IC_DOWN,
+        PHit::Duplicate => IC_DUPLICATE,
+        PHit::Merge => IC_MERGE,
+        PHit::Delete => IC_DELETE,
+        PHit::Opacity => {
+            let o = es.editor.layers()[es.editor.active_layer()].opacity;
+            ribbon::label(dc, r, &format!("{}%", opacity_pct(o)), font, fg);
+            return;
+        }
+        PHit::Card(_) => return,
+    };
+    draw_icon(dc, r, id, s(if matches!(h, PHit::Up | PHit::Down) { 18 } else { 16 }), fg);
+}
+
+/// Paints the open Layers panel at the right of the image, under the ribbon.
+pub unsafe fn paint_layers(dc: HDC, st: &mut State, cw: i32, ch: i32, dpi: u32) {
+    let checker = st.checker_brush;
+    let es = es(st);
+    if !es.layers_open {
+        return;
+    }
+    let s = |v: i32| muldiv(v, dpi as i32, 96);
+    let t = i18n::tr();
+    let col = ribbon::colors();
+    let line = theme::palette().line;
+    let p = panel_layout(es, cw, ch, dpi);
+    theme::fill(dc, &p.area, col.bg);
+    theme::fill(dc, &RECT { right: p.area.left + 1, ..p.area }, line);
+    let title = theme::font(theme::ui_face(), 15, dpi);
+    let font = theme::font(theme::ui_face(), 13, dpi);
+    let small = theme::font(theme::ui_face(), 11, dpi);
+    text_left(dc, rc(p.area.left + s(14), p.area.top, s(150), s(HEADER_H)), &t.img_group_layers.replace('&', ""), title, col.text);
+    for &(h, r) in &p.items {
+        if matches!(h, PHit::Add | PHit::Close) {
+            panel_button(dc, es, h, r, dpi, font);
+        }
+    }
+    theme::fill(dc, &RECT { left: p.area.left + 1, top: p.list.top - 1, right: p.area.right, bottom: p.list.top }, line);
+    let saved = SaveDC(dc);
+    IntersectClipRect(dc, p.list.left, p.list.top, p.list.right, p.list.bottom);
+    let frame = CreateSolidBrush(col.sep);
+    let e = &es.editor;
+    let thumb = s(44);
+    for &(i, r) in &p.cards {
+        if r.bottom < p.list.top || r.top > p.list.bottom {
+            continue;
+        }
+        let active = i == e.active_layer();
+        if active {
+            theme::round_rect(dc, r, s(6), false, col.selected, col.bg);
+            theme::round_rect(dc, rc(r.left, r.top + s(18), s(3), s(24)), s(1), false, col.accent, col.selected);
+        } else if es.hover == Some(Hit::Panel(PHit::Card(i))) {
+            theme::round_rect(dc, r, s(6), false, col.hover, col.bg);
+        }
+        let layer = &e.layers()[i];
+        let tb = rc(r.left + s(10), r.top + s(8), thumb, thumb);
+        if checker.is_null() {
+            theme::fill(dc, &tb, col.bg);
+        } else {
+            SetBrushOrgEx(dc, tb.left, tb.top, std::ptr::null_mut());
+            FillRect(dc, &tb, checker);
+        }
+        let th = e.thumbnail(i, thumb);
+        if th.w > 0 {
+            let bmp = ribbon::dib_of(&th);
+            ribbon::blend(dc, bmp, tb.left + (thumb - th.w) / 2, tb.top + (thumb - th.h) / 2, th.w, th.h);
+            DeleteObject(bmp);
+        }
+        FrameRect(dc, &tb.inflate_rect(1), frame);
+        let tx = tb.right + s(10);
+        let fg = if layer.visible { col.text } else { col.label };
+        text_left(dc, RECT { left: tx, top: r.top + s(9), right: r.right - s(44), bottom: r.top + s(31) }, &layer.name, font, fg);
+        let sub = if layer.visible { format!("{}%", opacity_pct(layer.opacity)) } else { t.img_layer_hidden.to_string() };
+        text_left(dc, RECT { left: tx, top: r.top + s(31), right: r.right - s(44), bottom: r.top + s(50) }, &sub, small, col.label);
+    }
+    for &(h, r) in &p.items {
+        if !matches!(h, PHit::Add | PHit::Close | PHit::Card(_)) {
+            panel_button(dc, es, h, r, dpi, font);
+        }
+    }
+    DeleteObject(frame);
+    RestoreDC(dc, saved);
+    for f in [title, font, small] {
+        DeleteObject(f);
+    }
+}
+
+trait Inflate {
+    fn inflate_rect(&self, d: i32) -> RECT;
+}
+
+impl Inflate for RECT {
+    fn inflate_rect(&self, d: i32) -> RECT {
+        RECT { left: self.left - d, top: self.top - d, right: self.right + d, bottom: self.bottom + d }
     }
 }
 
@@ -1879,11 +2403,13 @@ mod tests {
             }
             let arrows = l.items.iter().filter(|(h, _)| matches!(h, Hit::ScrollLeft | Hit::ScrollRight)).count();
             assert_eq!(arrows, if l.scroll_max > 0 { 2 } else { 0 }, "{width}");
+            let (_, lr) = l.items.iter().find(|(h, _)| *h == Hit::Layers).expect("Layers is always on the ribbon");
+            assert!(lr.right <= width && lr.left >= l.clip.right, "Layers is pinned right of the groups at {width}");
             for (i, (a, ra)) in l.items.iter().enumerate() {
                 for (b, rb) in &l.items[i + 1..] {
                     assert_ne!(a, b);
-                    if [a, b].iter().any(|h| matches!(h, Hit::ScrollLeft | Hit::ScrollRight)) {
-                        continue; // Groups scroll under the arrows; the clip hides them.
+                    if [a, b].iter().any(|h| matches!(h, Hit::ScrollLeft | Hit::ScrollRight | Hit::Layers)) {
+                        continue; // Groups scroll under the arrows and the pinned Layers button; the clip hides them.
                     }
                     let overlap = ra.left < rb.right && rb.left < ra.right && ra.top < rb.bottom && rb.top < ra.bottom;
                     assert!(!overlap, "{a:?} overlaps {b:?}");
@@ -1909,8 +2435,55 @@ mod tests {
     }
 
     #[test]
+    fn layers_panel_lists_the_top_layer_first() {
+        let mut es = EditState::new(ie::Canvas::new(8, 8, [0; 4]), "a.png");
+        assert!(!es.layers_open, "closed by default");
+        assert_eq!(es.editor.layers()[0].name, i18n::tr().img_layer_name.replace("{n}", "1"));
+        es.editor.add_layer("two".into());
+        es.editor.add_layer("three".into());
+        es.layers_open = true;
+        for dpi in [96, 144] {
+            let p = panel_layout(&es, 1200, 700, dpi);
+            assert_eq!(p.area.right - p.area.left, muldiv(PANEL_W, dpi as i32, 96));
+            let order: Vec<usize> = p.cards.iter().map(|(i, _)| *i).collect();
+            assert_eq!(order, [2, 1, 0], "top layer first");
+            assert!(p.cards.windows(2).all(|w| w[0].1.bottom <= w[1].1.top), "cards do not overlap");
+            // The action row belongs to the active (top) card only.
+            let (_, top_card) = p.cards[0];
+            for h in [PHit::Up, PHit::Down, PHit::Duplicate, PHit::Merge, PHit::Delete, PHit::Opacity] {
+                let (_, r) = p.items.iter().find(|(k, _)| *k == h).unwrap();
+                assert!(r.top >= top_card.top && r.bottom <= top_card.bottom && r.right <= top_card.right, "{h:?} in the active card");
+                let c = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                assert_eq!(panel_hit_at(&p, c.0, c.1), Some(h));
+            }
+            let (_, eye) = p.items.iter().find(|(k, _)| *k == PHit::Eye(0)).unwrap();
+            assert_eq!(panel_hit_at(&p, (eye.left + eye.right) / 2, (eye.top + eye.bottom) / 2), Some(PHit::Eye(0)));
+            let (_, add) = p.items.iter().find(|(k, _)| *k == PHit::Add).unwrap();
+            assert_eq!(panel_hit_at(&p, add.left + 2, add.top + 2), Some(PHit::Add));
+            assert_eq!(panel_hit_at(&p, p.area.left - 5, p.list.top + 10), None, "left of the panel is the image");
+        }
+        // Many layers in a short window: the list scrolls.
+        for i in 0..12 {
+            es.editor.add_layer(format!("x{i}"));
+        }
+        assert!(panel_layout(&es, 1200, 500, 96).scroll_max > 0);
+        // A narrow view: the panel takes half of it, and the action row stays inside the card.
+        for cw in [440, 520, 700] {
+            let p = panel_layout(&es, cw, 600, 96);
+            let (_, card) = p.cards.iter().find(|(i, _)| *i == es.editor.active_layer()).unwrap();
+            let (_, op) = p.items.iter().find(|(k, _)| *k == PHit::Opacity).unwrap();
+            assert!(op.right <= card.right && op.right - op.left >= 40, "{cw}: opacity {}..{} card ..{}", op.left, op.right, card.right);
+        }
+        assert!(phit_enabled(&es.editor, PHit::Delete) && !phit_enabled(&es.editor, PHit::Up));
+        es.editor.set_active_layer(0);
+        assert!(!phit_enabled(&es.editor, PHit::Merge) && !phit_enabled(&es.editor, PHit::Down));
+        assert_eq!(opacity_pct(255), 100);
+        assert_eq!(OPACITY_STEPS.map(opacity_pct), [100, 75, 50, 25]);
+    }
+
+    #[test]
     fn every_icon_draws_something() {
-        let mut ids: Vec<u32> = (IC_SELECT..=IC_RIGHT).collect();
+        let mut ids: Vec<u32> = (IC_SELECT..=IC_DELETE).collect();
         ids.extend((0..Shape::ALL.len() as u32).map(|i| IC_SHAPE0 + i));
         for id in ids {
             let c = ribbon::render(&icon_ops(id), 20, 0xFFFF_FFFF);

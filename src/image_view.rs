@@ -722,12 +722,14 @@ unsafe fn make_dib(w: i32, h: i32) -> (HBITMAP, *mut u8) {
     (hbmp, bits.cast())
 }
 
-/// Copies the editor's pixels to the screen DIB: `r` only, or all of them
-/// (and a new DIB) when None or when the image size changed.
+/// Copies the editor's visible image (its layers composited) to the screen DIB:
+/// `r` only, or all of it (and a new DIB) when None or when the image size changed.
 unsafe fn sync(st: &mut State, r: Option<image_edit::Rect>) {
     let State { ed, bitmap, bits, img_w, img_h, .. } = st;
     let Some(es) = ed.as_ref() else { return };
-    let c = &es.editor.canvas;
+    let e = &es.editor;
+    let c = &e.canvas;
+    let mut r = r.unwrap_or(c.bounds());
     if bitmap.is_null() || bits.is_null() || c.w != *img_w || c.h != *img_h {
         if !bitmap.is_null() {
             DeleteObject(*bitmap);
@@ -737,18 +739,13 @@ unsafe fn sync(st: &mut State, r: Option<image_edit::Rect>) {
         *bits = p;
         *img_w = c.w;
         *img_h = c.h;
-        if !p.is_null() {
-            std::ptr::copy_nonoverlapping(c.px.as_ptr(), p, c.px.len());
-        }
+        r = c.bounds();
+    }
+    if bits.is_null() {
         return;
     }
-    let r = r.unwrap_or(c.bounds()).intersect(&c.bounds());
-    let row = c.w as usize * 4;
-    let n = r.w.max(0) as usize * 4;
-    for y in r.y..r.bottom() {
-        let o = y as usize * row + r.x as usize * 4;
-        std::ptr::copy_nonoverlapping(c.px.as_ptr().add(o), bits.add(o), n);
-    }
+    let dst = std::slice::from_raw_parts_mut(*bits, c.px.len());
+    e.render_into(r, dst);
 }
 
 /// Tells the app that the status (zoom, size, modified) changed.
@@ -917,7 +914,7 @@ unsafe fn geom(hwnd: HWND, st: &State) -> Geom {
     GetClientRect(hwnd, &mut rc);
     let dpi = GetDpiForWindow(hwnd).max(96);
     let top = if st.ed.is_some() { muldiv(editor::RIBBON_H, dpi as i32, 96) } else { 0 };
-    let w = rc.right - rc.left;
+    let w = rc.right - rc.left - editor::panel_width(st, rc.right - rc.left, dpi);
     let h = (rc.bottom - rc.top - top).max(0);
     let z = effective_zoom(st, w, h, muldiv(24, dpi as i32, 96));
     let dw = ((st.img_w as f64) * z).round().max(1.0) as i32;
@@ -1033,8 +1030,7 @@ pub fn save(hwnd: HWND, path: &str) -> Result<(), String> {
         let fmt = image_edit::format_for_path(path).ok_or_else(|| format!("{path}: PNG, JPEG or BMP"))?;
         editor::settle(hwnd, st);
         let es = st.ed.as_deref_mut().expect("editor");
-        es.editor.flatten();
-        image_edit::save_atomic(&es.editor.canvas, path, fmt)?;
+        image_edit::save_atomic(&es.editor.flatten(), path, fmt)?;
         es.editor.mark_saved();
         es.editor.transparent_bg = editor::transparent_for(path);
         st.format_label = match fmt {
@@ -1139,6 +1135,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         }
         if st.ed.is_some() {
             editor::paint_overlay(mem, st, &g);
+            editor::paint_layers(mem, st, w, h, dpi);
             editor::paint_ribbon(mem, st, w, dpi);
         }
     } else if let Some(err) = &st.error {
