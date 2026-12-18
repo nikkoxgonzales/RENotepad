@@ -123,7 +123,7 @@ impl App {
                 return false;
             }
         };
-        let iv = image_view::create(self.hwnd, kind, &bytes);
+        let iv = image_view::create(self.hwnd, kind, &bytes, path);
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.encoding = Encoding::Utf8;
@@ -433,6 +433,34 @@ impl App {
         }
     }
 
+    /// Before Save writes the tab's own file: if another program changed or
+    /// deleted it since the tab loaded or saved, ask Reload / Keep mine /
+    /// Cancel. True = go ahead and overwrite.
+    fn guard_external_change(&mut self, path: &str) -> bool {
+        let SaveGuard::Changed(deleted) = save_guard(self.doc().disk_stamp, file_stamp(path)) else { return true };
+        let tr = crate::i18n::tr();
+        let body = if deleted { tr.prompt_overwrite_deleted_body } else { tr.prompt_overwrite_body };
+        let msg = format!("{path}\n\n{body}");
+        let mut buttons: Vec<(&str, i32)> = Vec::new();
+        if !deleted {
+            buttons.push((tr.dlg_reload, IDYES));
+        }
+        buttons.push((tr.dlg_keep_mine, IDNO));
+        buttons.push((tr.dlg_cancel, IDCANCEL));
+        self.prompting_reload = true;
+        let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &buttons);
+        self.prompting_reload = false;
+        match ans {
+            x if x == IDYES => {
+                let enc = self.doc().encoding;
+                self.load(path, Some(enc));
+                false // reloaded: nothing of ours is saved
+            }
+            x if x == IDNO => true, // overwrite, on purpose
+            _ => false,             // cancelled: keep our edits, write nothing
+        }
+    }
+
     /// Write the active tab to `path`. `own_path` is true only for Save
     /// (and Save All through it): the tab's own file, where an external
     /// change must be asked about first. Save As passes false: the file
@@ -444,33 +472,8 @@ impl App {
         // the active tab while the window is being reactivated, so a
         // background tab (Save All switches to it here) or an edit made
         // while RENotepad kept focus would be clobbered.
-        if own_path {
-            match save_guard(self.doc().disk_stamp, file_stamp(path)) {
-                SaveGuard::Unchanged => {}
-                SaveGuard::Changed(deleted) => {
-                    let tr = crate::i18n::tr();
-                    let body = if deleted { tr.prompt_overwrite_deleted_body } else { tr.prompt_overwrite_body };
-                    let msg = format!("{path}\n\n{body}");
-                    let mut buttons: Vec<(&str, i32)> = Vec::new();
-                    if !deleted {
-                        buttons.push((tr.dlg_reload, IDYES));
-                    }
-                    buttons.push((tr.dlg_keep_mine, IDNO));
-                    buttons.push((tr.dlg_cancel, IDCANCEL));
-                    self.prompting_reload = true;
-                    let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &buttons);
-                    self.prompting_reload = false;
-                    match ans {
-                        x if x == IDYES => {
-                            let enc = self.doc().encoding;
-                            self.load(path, Some(enc));
-                            return false; // reloaded: nothing of ours is saved
-                        }
-                        x if x == IDNO => {} // overwrite, on purpose
-                        _ => return false,    // cancelled: keep our edits, write nothing
-                    }
-                }
-            }
+        if own_path && !self.guard_external_change(path) {
+            return false;
         }
         let content = get_edit_text(self.edit());
         let bytes = match encoding::encode(&content, enc, false) {
@@ -514,6 +517,13 @@ impl App {
                 None => self.save_as(),
             };
         }
+        if image_view::is_editable(self.image_view()) {
+            // PNG, JPEG and BMP save in place; SVG, GIF and the rest keep their source and go to Save As.
+            return match self.doc().path.clone() {
+                Some(p) if crate::image_edit::format_for_path(&p).is_some() => self.guard_external_change(&p) && self.save_image_to(&p),
+                _ => self.save_as(),
+            };
+        }
         if self.doc().binary_readonly || self.doc().image_hex_readonly || !self.doc().gate.is_null() || !self.doc().image_view.is_null() {
             return false;
         }
@@ -540,7 +550,39 @@ impl App {
         }
     }
 
+    fn save_image_to(&mut self, path: &str) -> bool {
+        match image_view::save(self.image_view(), path) {
+            Ok(()) => {
+                let moved = self.doc().path.as_deref() != Some(path);
+                let d = self.doc_mut();
+                d.path = Some(path.to_string());
+                d.disk_stamp = file_stamp(path);
+                if moved {
+                    if let Some(k) = image_view::detect(path) {
+                        d.kind = DocKind::Image(k);
+                        d.image_kind = Some(k);
+                    }
+                    settings::add_recent(path);
+                }
+                self.update_title();
+                self.invalidate_chrome();
+                self.update_status();
+                true
+            }
+            Err(e) => {
+                self.error(&format!("{}{e}", crate::i18n::tr().img_save_failed_prefix));
+                false
+            }
+        }
+    }
+
     pub(super) fn save_as(&mut self) -> bool {
+        if image_view::is_editable(self.image_view()) {
+            return match filedlg::save_image_as(self.hwnd, self.doc().path.as_deref()) {
+                Some(path) => self.save_image_to(&path),
+                None => false,
+            };
+        }
         if !self.pdf_view().is_null() {
             return match filedlg::save_pdf_as(self.hwnd, self.doc().path.as_deref()) {
                 Some(path) => self.save_pdf_to(&path),

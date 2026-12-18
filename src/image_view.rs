@@ -3,6 +3,11 @@
 //! JPEG, GIF, BMP, ICO, TIFF, WebP/HEIF/AVIF (via system codecs) and Direct2D
 //! ID2D1DeviceContext5::CreateSvgDocument for SVG/SVGZ.
 
+mod editor;
+
+pub use editor::EditCmd;
+
+use crate::image_edit;
 use crate::{dialogs, gate, muldiv, theme, wide};
 use std::cell::RefCell;
 use windows::core::Interface;
@@ -65,7 +70,6 @@ pub struct DecodedImage {
 }
 
 /// Decodes a raster image from raw bytes using Windows Imaging Component (WIC).
-#[cfg(test)]
 pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -120,87 +124,6 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
         conv.CopyPixels(std::ptr::null(), stride, &mut pbgra)
             .map_err(|e| format!("WIC copy failed: {e}"))?;
         Ok(DecodedImage { width: w, height: h, pbgra })
-    }
-}
-
-/// Decodes a raster image straight into a top-down 32bpp PBGRA DIB section,
-/// avoiding a duplicate full-frame Vec<u8> allocation for large images.
-fn decode_raster_to_dib(bytes: &[u8]) -> Result<(HBITMAP, i32, i32), String> {
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-
-    if bytes.is_empty() {
-        return Err("Empty image file.".into());
-    }
-    unsafe {
-        let com_hr = windows::Win32::System::Com::CoInitializeEx(
-            None,
-            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-        );
-        struct ComGuard(bool);
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe { windows::Win32::System::Com::CoUninitialize(); }
-                }
-            }
-        }
-        let _com = ComGuard(com_hr.is_ok());
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("WIC factory failed: {e}"))?;
-        let stream = factory.CreateStream().map_err(|e| format!("WIC stream failed: {e}"))?;
-        stream.InitializeFromMemory(bytes).map_err(|e| format!("WIC memory init failed: {e}"))?;
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
-        let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
-        let mut w = 0u32;
-        let mut h = 0u32;
-        frame.GetSize(&mut w, &mut h).map_err(|e| format!("WIC size failed: {e}"))?;
-        if w == 0 || h == 0 || w > 16384 || h > 16384 {
-            return Err(format!("Unsupported image dimensions: {w}x{h}"));
-        }
-        let conv = factory
-            .CreateFormatConverter()
-            .map_err(|e| format!("WIC converter failed: {e}"))?;
-        conv.Initialize(
-            &frame,
-            &GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )
-        .map_err(|e| format!("WIC convert failed: {e}"))?;
-        let stride = w.checked_mul(4).ok_or("Image stride overflow")?;
-        let total = (stride as usize).checked_mul(h as usize).ok_or("Image size overflow")?;
-
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bi.bmiHeader.biWidth = w as i32;
-        bi.bmiHeader.biHeight = -(h as i32);
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let hbmp = CreateDIBSection(
-            std::ptr::null_mut(),
-            &bi,
-            DIB_RGB_COLORS,
-            &mut bits,
-            std::ptr::null_mut(),
-            0,
-        );
-        if hbmp.is_null() || bits.is_null() {
-            return Err("CreateDIBSection failed.".into());
-        }
-        let dst = std::slice::from_raw_parts_mut(bits.cast::<u8>(), total);
-        if let Err(e) = conv.CopyPixels(std::ptr::null(), stride, dst) {
-            DeleteObject(hbmp);
-            return Err(format!("WIC copy failed: {e}"));
-        }
-        Ok((hbmp, w as i32, h as i32))
     }
 }
 
@@ -754,7 +677,9 @@ impl Drop for ImageBackBuffer {
 
 struct State {
     parent: HWND,
+    /// The screen copy of the pixels (a DIB section) and its bits.
     bitmap: HBITMAP,
+    bits: *mut u8,
     img_w: i32,
     img_h: i32,
     format_label: &'static str,
@@ -773,29 +698,62 @@ struct State {
     back_buf: ImageBackBuffer,
     frame_brush: HBRUSH,
     frame_brush_color: u32,
+    /// The Paint-style editor; None when the image did not decode.
+    ed: Option<Box<editor::EditState>>,
 }
 
-unsafe fn create_pbgra_dib(img: &DecodedImage) -> HBITMAP {
+/// A top-down 32bpp DIB section and its bits.
+unsafe fn make_dib(w: i32, h: i32) -> (HBITMAP, *mut u8) {
     let mut bi: BITMAPINFO = std::mem::zeroed();
     bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bi.bmiHeader.biWidth = img.width as i32;
-    bi.bmiHeader.biHeight = -(img.height as i32); // top-down
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; // top-down
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let hbmp = CreateDIBSection(
-        std::ptr::null_mut(),
-        &bi,
-        DIB_RGB_COLORS,
-        &mut bits,
-        std::ptr::null_mut(),
-        0,
-    );
-    if !hbmp.is_null() && !bits.is_null() {
-        std::ptr::copy_nonoverlapping(img.pbgra.as_ptr(), bits.cast(), img.pbgra.len());
+    let hbmp = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if hbmp.is_null() || bits.is_null() {
+        if !hbmp.is_null() {
+            DeleteObject(hbmp);
+        }
+        return (std::ptr::null_mut(), std::ptr::null_mut());
     }
-    hbmp
+    (hbmp, bits.cast())
+}
+
+/// Copies the editor's pixels to the screen DIB: `r` only, or all of them
+/// (and a new DIB) when None or when the image size changed.
+unsafe fn sync(st: &mut State, r: Option<image_edit::Rect>) {
+    let State { ed, bitmap, bits, img_w, img_h, .. } = st;
+    let Some(es) = ed.as_ref() else { return };
+    let c = &es.editor.canvas;
+    if bitmap.is_null() || bits.is_null() || c.w != *img_w || c.h != *img_h {
+        if !bitmap.is_null() {
+            DeleteObject(*bitmap);
+        }
+        let (b, p) = make_dib(c.w, c.h);
+        *bitmap = b;
+        *bits = p;
+        *img_w = c.w;
+        *img_h = c.h;
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(c.px.as_ptr(), p, c.px.len());
+        }
+        return;
+    }
+    let r = r.unwrap_or(c.bounds()).intersect(&c.bounds());
+    let row = c.w as usize * 4;
+    let n = r.w.max(0) as usize * 4;
+    for y in r.y..r.bottom() {
+        let o = y as usize * row + r.x as usize * 4;
+        std::ptr::copy_nonoverlapping(c.px.as_ptr().add(o), bits.add(o), n);
+    }
+}
+
+/// Tells the app that the status (zoom, size, modified) changed.
+unsafe fn notify(hwnd: HWND, st: &State) {
+    PostMessageW(st.parent, WM_IMAGE_STATUS, hwnd as WPARAM, 0);
 }
 
 unsafe fn make_checker_brush(dark: bool, dpi: u32) -> HBRUSH {
@@ -811,24 +769,8 @@ unsafe fn make_checker_brush(dark: bool, dpi: u32) -> HBRUSH {
     };
     let p1 = to_bgra(c1);
     let p2 = to_bgra(c2);
-
-    let mut bi: BITMAPINFO = std::mem::zeroed();
-    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bi.bmiHeader.biWidth = dim;
-    bi.bmiHeader.biHeight = -dim;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let hbmp = CreateDIBSection(
-        std::ptr::null_mut(),
-        &bi,
-        DIB_RGB_COLORS,
-        &mut bits,
-        std::ptr::null_mut(),
-        0,
-    );
-    if hbmp.is_null() || bits.is_null() {
+    let (hbmp, bits) = make_dib(dim, dim);
+    if hbmp.is_null() {
         return std::ptr::null_mut();
     }
     let slice = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (dim * dim) as usize);
@@ -861,22 +803,31 @@ fn ensure_class() {
     });
 }
 
-/// Creates a hidden image viewer child window populated from raw image bytes.
-pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
+/// Creates a hidden image view child window from raw image bytes. A decoded
+/// image gets the Paint-style editor; `path` decides whether erased pixels are
+/// transparent.
+pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8], path: &str) -> HWND {
     ensure_class();
-    let (bitmap, img_w, img_h, error) = match kind {
-        ImageKind::Raster(_) => match decode_raster_to_dib(bytes) {
-            Ok((hbmp, w, h)) => (hbmp, w, h, None),
-            Err(e) => (std::ptr::null_mut(), 0, 0, Some(e)),
-        },
-        ImageKind::Svg => match decode_svg(bytes) {
-            Ok(img) => (unsafe { create_pbgra_dib(&img) }, img.width as i32, img.height as i32, None),
-            Err(e) => (std::ptr::null_mut(), 0, 0, Some(e)),
-        },
+    let decoded = match kind {
+        ImageKind::Raster(_) => decode_raster(bytes),
+        ImageKind::Svg => decode_svg(bytes),
+    };
+    let (bitmap, bits, img_w, img_h, error, ed) = match decoded {
+        Ok(img) => {
+            let (w, h) = (img.width as i32, img.height as i32);
+            let (bmp, bits) = unsafe { make_dib(w, h) };
+            if !bits.is_null() {
+                unsafe { std::ptr::copy_nonoverlapping(img.pbgra.as_ptr(), bits, img.pbgra.len()) };
+            }
+            let ed = image_edit::Canvas::from_pbgra(w, h, img.pbgra).map(|c| Box::new(editor::EditState::new(c, path)));
+            (bmp, bits, w, h, None, ed)
+        }
+        Err(e) => (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, Some(e), None),
     };
     let st = Box::new(State {
         parent,
         bitmap,
+        bits,
         img_w,
         img_h,
         format_label: kind.label(),
@@ -895,6 +846,7 @@ pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
         back_buf: ImageBackBuffer::empty(),
         frame_brush: std::ptr::null_mut(),
         frame_brush_color: 0,
+        ed,
     });
     let cls = wide(CLASS);
     unsafe {
@@ -902,7 +854,7 @@ pub fn create(parent: HWND, kind: ImageKind, bytes: &[u8]) -> HWND {
             0,
             cls.as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP,
+            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP,
             0,
             0,
             0,
@@ -929,61 +881,101 @@ fn effective_zoom(st: &State, view_w: i32, view_h: i32, pad: i32) -> f64 {
     sx.min(sy).clamp(MIN_ZOOM, 1.0)
 }
 
-pub fn zoom_in(hwnd: HWND) {
-    if hwnd.is_null() {
-        return;
+/// Where the image is drawn: the area under the ribbon, the zoom and the image rectangle.
+#[derive(Clone, Copy, Debug)]
+struct Geom {
+    top: i32,
+    w: i32,
+    h: i32,
+    z: f64,
+    dx: i32,
+    dy: i32,
+    dw: i32,
+    dh: i32,
+}
+
+impl Geom {
+    /// The image pixel under a client point (may be outside the image).
+    fn to_img(self, x: i32, y: i32) -> (i32, i32) {
+        (((x - self.dx) as f64 / self.z).floor() as i32, ((y - self.dy) as f64 / self.z).floor() as i32)
     }
+
+    /// The client point of an image pixel's top-left corner.
+    fn to_client(self, x: i32, y: i32) -> (i32, i32) {
+        (self.dx + (x as f64 * self.z).round() as i32, self.dy + (y as f64 * self.z).round() as i32)
+    }
+
+    fn rect_to_client(self, r: image_edit::Rect) -> RECT {
+        let (l, t) = self.to_client(r.x, r.y);
+        let (rr, b) = self.to_client(r.right(), r.bottom());
+        RECT { left: l, top: t, right: rr.max(l + 1), bottom: b.max(t + 1) }
+    }
+}
+
+unsafe fn geom(hwnd: HWND, st: &State) -> Geom {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let top = if st.ed.is_some() { muldiv(editor::RIBBON_H, dpi as i32, 96) } else { 0 };
+    let w = rc.right - rc.left;
+    let h = (rc.bottom - rc.top - top).max(0);
+    let z = effective_zoom(st, w, h, muldiv(24, dpi as i32, 96));
+    let dw = ((st.img_w as f64) * z).round().max(1.0) as i32;
+    let dh = ((st.img_h as f64) * z).round().max(1.0) as i32;
+    let dx = ((w - dw) as f64 / 2.0 + st.pan_x).round() as i32;
+    let dy = top + ((h - dh) as f64 / 2.0 + st.pan_y).round() as i32;
+    Geom { top, w, h, z, dx, dy, dw, dh }
+}
+
+unsafe fn state<'a>(hwnd: HWND) -> Option<&'a mut State> {
+    if hwnd.is_null() {
+        return None;
+    }
+    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
+}
+
+/// Zooms to `next` keeping the image point under the client point (x, y) in place.
+unsafe fn zoom_at(hwnd: HWND, st: &mut State, next: f64, x: i32, y: i32) {
+    let g = geom(hwnd, st);
+    let next = next.clamp(MIN_ZOOM, MAX_ZOOM);
+    let ratio = next / g.z;
+    let cx = x as f64 - g.w as f64 / 2.0;
+    let cy = y as f64 - (g.top as f64 + g.h as f64 / 2.0);
+    st.pan_x = cx - (cx - st.pan_x) * ratio;
+    st.pan_y = cy - (cy - st.pan_y) * ratio;
+    set_zoom(hwnd, st, next, false);
+}
+
+pub fn zoom_in(hwnd: HWND) {
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
-        if let Some(st) = ptr.as_mut() {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
-            set_zoom(hwnd, st, cur * 1.25, false);
+        if let Some(st) = state(hwnd) {
+            let z = geom(hwnd, st).z;
+            set_zoom(hwnd, st, z * 1.25, false);
         }
     }
 }
 
 pub fn zoom_out(hwnd: HWND) {
-    if hwnd.is_null() {
-        return;
-    }
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
-        if let Some(st) = ptr.as_mut() {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
-            set_zoom(hwnd, st, cur / 1.25, false);
+        if let Some(st) = state(hwnd) {
+            let z = geom(hwnd, st).z;
+            set_zoom(hwnd, st, z / 1.25, false);
         }
     }
 }
 
 pub fn zoom_fit_toggle(hwnd: HWND) {
-    if hwnd.is_null() {
-        return;
-    }
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
-        if let Some(st) = ptr.as_mut() {
-            if st.fit {
-                set_zoom(hwnd, st, 1.0, false);
-            } else {
-                set_zoom(hwnd, st, 1.0, true);
-            }
+        if let Some(st) = state(hwnd) {
+            let fit = !st.fit;
+            set_zoom(hwnd, st, 1.0, fit);
         }
     }
 }
 
 pub fn retheme(hwnd: HWND) {
-    if hwnd.is_null() {
-        return;
-    }
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
-        if let Some(st) = ptr.as_mut() {
+        if let Some(st) = state(hwnd) {
             if !st.checker_brush.is_null() {
                 DeleteObject(st.checker_brush);
                 st.checker_brush = std::ptr::null_mut();
@@ -999,36 +991,68 @@ pub fn retheme(hwnd: HWND) {
 }
 
 pub fn status_text(hwnd: HWND) -> String {
-    if hwnd.is_null() {
-        return String::new();
-    }
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
-        if ptr.is_null() {
-            return String::new();
-        }
-        let st = &*ptr;
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let pad = muldiv(24, dpi as i32, 96);
-        let z = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, pad);
-        let pct = (z * 100.0).round() as i32;
+        let Some(st) = state(hwnd) else { return String::new() };
+        let g = geom(hwnd, st);
+        let pct = (g.z * 100.0).round() as i32;
         if st.img_w > 0 && st.img_h > 0 {
             let mode = if st.fit { " (Fit)" } else { "" };
-            format!(
-                "{} x {}  |  {}  |  {}  |  {}%{}",
-                st.img_w,
-                st.img_h,
-                st.format_label,
-                gate::format_size(st.file_size),
-                pct,
-                mode
-            )
+            let tail = st.ed.as_ref().map(|e| e.status()).unwrap_or_default();
+            format!("{} x {}  |  {}  |  {}  |  {}%{}{}", st.img_w, st.img_h, st.format_label, gate::format_size(st.file_size), pct, mode, tail)
         } else {
             format!("{}  |  {}", st.format_label, gate::format_size(st.file_size))
         }
     }
+}
+
+/// True when the image has edits that are not saved.
+pub fn is_modified(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified()) }
+}
+
+/// Can the Edit menu command run now?
+pub fn can(hwnd: HWND, cmd: EditCmd) -> bool {
+    unsafe { state(hwnd).is_some_and(|st| st.ed.is_some() && editor::can(st, cmd)) }
+}
+
+/// Runs an Edit menu command on the image. False when there is no editor.
+pub fn command(hwnd: HWND, cmd: EditCmd) -> bool {
+    unsafe {
+        match state(hwnd) {
+            Some(st) if st.ed.is_some() => editor::command(hwnd, st, cmd),
+            _ => false,
+        }
+    }
+}
+
+/// Saves the edited image to `path` (PNG, JPEG or BMP by its extension),
+/// through a temp file in the same folder.
+pub fn save(hwnd: HWND, path: &str) -> Result<(), String> {
+    unsafe {
+        let st = state(hwnd).filter(|s| s.ed.is_some()).ok_or_else(|| "There is no image to save.".to_string())?;
+        let fmt = image_edit::format_for_path(path).ok_or_else(|| format!("{path}: PNG, JPEG or BMP"))?;
+        editor::settle(hwnd, st);
+        let es = st.ed.as_deref_mut().expect("editor");
+        es.editor.flatten();
+        image_edit::save_atomic(&es.editor.canvas, path, fmt)?;
+        es.editor.mark_saved();
+        es.editor.transparent_bg = editor::transparent_for(path);
+        st.format_label = match fmt {
+            image_edit::SaveFormat::Png => "PNG",
+            image_edit::SaveFormat::Jpeg => "JPEG",
+            image_edit::SaveFormat::Bmp => "BMP",
+        };
+        st.file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        sync(st, None);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        notify(hwnd, st);
+        Ok(())
+    }
+}
+
+/// True when the view holds a decoded, editable image.
+pub fn is_editable(hwnd: HWND) -> bool {
+    unsafe { state(hwnd).is_some_and(|st| st.ed.is_some()) }
 }
 
 unsafe fn paint(hwnd: HWND, st: &mut State) {
@@ -1058,33 +1082,28 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     theme::fill(mem, &rc, bg);
 
     if !st.bitmap.is_null() && st.img_w > 0 && st.img_h > 0 {
-        let z = effective_zoom(st, w, h, s(24));
-        let dw = ((st.img_w as f64) * z).round().max(1.0) as i32;
-        let dh = ((st.img_h as f64) * z).round().max(1.0) as i32;
-        let dx = ((w - dw) as f64 / 2.0 + st.pan_x).round() as i32;
-        let dy = ((h - dh) as f64 / 2.0 + st.pan_y).round() as i32;
+        let g = geom(hwnd, st);
+        let (dx, dy, dw, dh) = (g.dx, g.dy, g.dw, g.dh);
         let dst = RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh };
 
         // Fast tiled transparency checkerboard via cached pattern brush.
         let vis = RECT {
             left: dst.left.max(0),
-            top: dst.top.max(0),
+            top: dst.top.max(g.top),
             right: dst.right.min(w),
             bottom: dst.bottom.min(h),
         };
-        if vis.right > vis.left && vis.bottom > vis.top {
-            if st.checker_brush.is_null() || st.checker_dark != dark || st.checker_dpi != dpi {
-                if !st.checker_brush.is_null() {
-                    DeleteObject(st.checker_brush);
-                }
-                st.checker_brush = make_checker_brush(dark, dpi);
-                st.checker_dark = dark;
-                st.checker_dpi = dpi;
-            }
+        if st.checker_brush.is_null() || st.checker_dark != dark || st.checker_dpi != dpi {
             if !st.checker_brush.is_null() {
-                SetBrushOrgEx(mem, dst.left, dst.top, std::ptr::null_mut());
-                FillRect(mem, &vis, st.checker_brush);
+                DeleteObject(st.checker_brush);
             }
+            st.checker_brush = make_checker_brush(dark, dpi);
+            st.checker_dark = dark;
+            st.checker_dpi = dpi;
+        }
+        if vis.right > vis.left && vis.bottom > vis.top && !st.checker_brush.is_null() {
+            SetBrushOrgEx(mem, dst.left, dst.top, std::ptr::null_mut());
+            FillRect(mem, &vis, st.checker_brush);
         }
 
         let src_dc = CreateCompatibleDC(mem);
@@ -1118,6 +1137,10 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         if !st.frame_brush.is_null() {
             FrameRect(mem, &frame_rc, st.frame_brush);
         }
+        if st.ed.is_some() {
+            editor::paint_overlay(mem, st, &g);
+            editor::paint_ribbon(mem, st, w, dpi);
+        }
     } else if let Some(err) = &st.error {
         let font = theme::font(theme::ui_face(), 14, dpi);
         let old_f = SelectObject(mem, font);
@@ -1137,6 +1160,9 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
 }
 
 unsafe fn set_zoom(hwnd: HWND, st: &mut State, new_zoom: f64, fit: bool) {
+    if st.ed.is_some() {
+        editor::settle(hwnd, st);
+    }
     st.fit = fit;
     st.zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     if fit {
@@ -1158,6 +1184,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let st = &mut *ptr;
+    if st.ed.is_some() && msg != WM_NCDESTROY {
+        if let Some(r) = editor::handle(hwnd, st, msg, wparam, lparam) {
+            return r;
+        }
+    }
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
@@ -1166,34 +1197,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) as u16) as i16;
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let w = (rc.right - rc.left) as f64;
-            let h = (rc.bottom - rc.top) as f64;
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
+            let cur = geom(hwnd, st).z;
             let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
-            let next = (cur * factor).clamp(MIN_ZOOM, MAX_ZOOM);
             // Zoom toward the cursor position inside the viewport.
             let mut pt = POINT {
                 x: (lparam as u32 & 0xFFFF) as i16 as i32,
                 y: ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32,
             };
             ScreenToClient(hwnd, &mut pt);
-            let ratio = next / cur;
-            let cx = pt.x as f64 - w / 2.0;
-            let cy = pt.y as f64 - h / 2.0;
-            st.pan_x = cx - (cx - st.pan_x) * ratio;
-            st.pan_y = cy - (cy - st.pan_y) * ratio;
-            set_zoom(hwnd, st, next, false);
+            zoom_at(hwnd, st, cur * factor, pt.x, pt.y);
             0
         }
         WM_LBUTTONDBLCLK => {
-            if st.fit {
-                set_zoom(hwnd, st, 1.0, false);
-            } else {
-                set_zoom(hwnd, st, 1.0, true);
-            }
+            let fit = !st.fit;
+            set_zoom(hwnd, st, 1.0, fit);
             0
         }
         WM_LBUTTONDOWN => {
@@ -1224,10 +1241,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_KEYDOWN => {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let cur = effective_zoom(st, rc.right - rc.left, rc.bottom - rc.top, muldiv(24, dpi as i32, 96));
+            let cur = geom(hwnd, st).z;
             match wparam as u32 {
                 0xBB | 0x6B => { set_zoom(hwnd, st, cur * 1.25, false); 0 } // + / =
                 0xBD | 0x6D => { set_zoom(hwnd, st, cur / 1.25, false); 0 } // -
@@ -1345,9 +1359,8 @@ mod tests {
         assert_eq!(dec.pbgra[2], 255);
         assert_eq!(dec.pbgra[3], 255);
 
-        let (hbmp, w, h) = decode_raster_to_dib(png).expect("WIC direct DIB should decode 1x1 PNG");
-        assert!(!hbmp.is_null());
-        assert_eq!((w, h), (1, 1));
+        let (hbmp, bits) = unsafe { make_dib(1, 1) };
+        assert!(!hbmp.is_null() && !bits.is_null());
         unsafe { DeleteObject(hbmp); }
     }
 
@@ -1355,7 +1368,6 @@ mod tests {
     fn decode_raster_and_svg_reject_empty_or_corrupt() {
         assert!(decode_raster(b"").is_err());
         assert!(decode_raster(b"not an image").is_err());
-        assert!(decode_raster_to_dib(b"").is_err());
         assert!(decode_svg(b"").is_err());
     }
 
