@@ -195,7 +195,7 @@ Download the latest binaries from [GitHub Releases](https://github.com/nikkoxgon
 - **Installer (recommended):** `RENotepad-x.y.z-setup.exe` (x64) or `RENotepad-x.y.z-arm64-setup.exe` (ARM64). Installs per-user without admin privileges (all-users mode also supported), registers file associations for *Open with* and *Default apps*, and adds Start menu and uninstall entries.
 - **Portable:** `RENotepad-x.y.z-portable.zip` (x64) or `RENotepad-x.y.z-arm64-portable.zip` (ARM64). Extract anywhere and run `RENotepad.exe`. Settings are stored in `HKCU\Software\RENotepad`.
 
-Every release includes `SHA256SUMS.txt` for verification. Until code signing is active (see [Code signing policy](#code-signing-policy)), Windows SmartScreen may prompt on first launch (*More info › Run anyway*).
+Every release includes `SHA256SUMS.txt` for verification. Releases are not code-signed, so Windows SmartScreen may prompt on first launch (*More info › Run anyway*).
 
 ## Make it your default
 
@@ -344,12 +344,7 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 
 ![About RE:Notepad](docs/screenshots/about.png)
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Committers and reviewers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
-- **Approvers:** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
+## Privacy
 
 **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network capability RE:Notepad includes is an optional update check against GitHub Releases (using the `releases/latest` redirect with `api.github.com` fallback) and a user-initiated in-app update download from `https://github.com/nikkoxgonzales/RENotepad/`, which sends no personal data and can be disabled under *Settings › Check for updates at startup*.
 

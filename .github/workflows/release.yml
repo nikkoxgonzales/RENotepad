@@ -47,7 +47,7 @@ jobs:
 
           **ARM64** (Snapdragon / Windows on ARM): ``RENotepad-$v-arm64-setup.exe`` and ``RENotepad-$v-arm64-portable.zip``.
 
-          The files aren't code-signed yet, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums. See the [Code signing policy](https://github.com/nikkoxgonzales/RENotepad#code-signing-policy).
+          The files aren't code-signed, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums.
           "@ | Add-Content "$env:RUNNER_TEMP/notes.md"
           $assets = (Get-ChildItem dist -File).FullName
           if ($assets.Count -ne 5) { throw "expected 5 release files in dist, found $($assets.Count)" }

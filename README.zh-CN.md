@@ -195,7 +195,7 @@ RE:Notepad 是完全基于 Win32 与 GDI（`windows-sys`）从零编写的洁净
 - **安装版（推荐）：** `RENotepad-x.y.z-setup.exe`（x64）或 `RENotepad-x.y.z-arm64-setup.exe`（ARM64）。默认按当前用户安装无需管理员权限（同样支持所有用户安装模式），自动注册 *打开方式* 与 *默认应用* 关联，并创建开始菜单与卸载条目。
 - **便携版：** `RENotepad-x.y.z-portable.zip`（x64）或 `RENotepad-x.y.z-arm64-portable.zip`（ARM64）。解压至任意目录即可运行 `RENotepad.exe`，配置保存在 `HKCU\Software\RENotepad`。
 
-每个版本均附带 `SHA256SUMS.txt` 供校验。在代码签名生效前（参见[代码签名政策](#代码签名政策)），Windows SmartScreen 在首次启动时可能会弹出提示（点击 *更多信息 › 仍要运行* 即可）。
+每个版本均附带 `SHA256SUMS.txt` 供校验。本程序的发布版本未进行代码签名，因此 Windows SmartScreen 在首次启动时可能会弹出提示（点击 *更多信息 › 仍要运行* 即可）。
 
 ## 设为默认应用
 
@@ -344,12 +344,7 @@ pwsh tests/ui/installer.ps1  # 安装程序注册与卸载验证
 
 ![关于 RE:Notepad](docs/screenshots/about.png)
 
-## 代码签名政策
-
-免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 颁发。
-
-- **提交者与审核者：** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
-- **批准者：** [@nikkoxgonzales](https://github.com/nikkoxgonzales)
+## 隐私
 
 **隐私政策：** 除非用户或安装/操作该程序的人员明确请求，否则本程序不会向任何其他网络系统传输任何信息。RE:Notepad 唯一的网络能力是针对 GitHub Releases 的可选更新检查（优先使用 `releases/latest` 重定向并支持回退至 `api.github.com`），以及由用户主动发起、仅从 `https://github.com/nikkoxgonzales/RENotepad/` 下载的应用内更新；该过程不发送任何个人数据，且可在 *设置 › 启动时自动检查更新* 中关闭。
 
