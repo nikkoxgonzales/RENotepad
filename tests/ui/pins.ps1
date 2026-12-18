@@ -6,6 +6,8 @@
 # - A pinned file that no longer exists is skipped: a pin to it would only open
 #   a "can't find" box. A second run pins nothing new.
 # - /PinToJumpList pins one file; again says already pinned; a missing file isn't.
+# - /ToggleJumpListPin unpins a pinned file and pins it again (exit code 2, then
+#   1; 3 for a missing file). /ListJumpListPins writes the pinned files.
 # - The gear menu import answers with a dialog; File > Pin to jump list pins the
 #   open file.
 # Usage: pwsh tests/ui/pins.ps1 [-Exe ...]
@@ -29,6 +31,14 @@ function Run([string[]]$argv) {
   (Start-Process $Exe -ArgumentList $argv -PassThru -Wait -WindowStyle Hidden).ExitCode
 }
 
+function ListPins {
+  $env:RENOTEPAD_PINS_TO = $to
+  $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path, '/ListJumpListPins')
+  $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $pr = [Diagnostics.Process]::Start($psi); $o = $pr.StandardOutput.ReadToEnd(); $pr.WaitForExit()
+  @($o -split "`r?`n" | Where-Object { $_ })
+}
+
 $p = $null
 try {
   foreach ($f in $files) { [Pins.L]::Pin($from, $f) }
@@ -42,6 +52,13 @@ try {
   Check 'it is last in the list' (([Pins.L]::Pinned($to) | Select-Object -Last 1) -eq $extra) $true
   Check 'pin it again: already pinned' (Run '/PinToJumpList', "`"$extra`"") (Code 0 1 0)
   Check 'pin a missing file: not pinned' (Run '/PinToJumpList', "`"$($files[2])`"") (Code 0 0 1)
+
+  Check '/ListJumpListPins writes the pinned files' ((ListPins) -contains $extra) $true
+  Check 'toggle a pinned file: unpinned (2)' (Run '/ToggleJumpListPin', "`"$extra`"") 2
+  Check 'the unpinned file left the list' (@([Pins.L]::Pinned($to) | Where-Object { $_ -ieq $extra }).Count) 0
+  Check '/ListJumpListPins no longer has it' ((ListPins) -contains $extra) $false
+  Check 'toggle it again: pinned (1)' (Run '/ToggleJumpListPin', "`"$extra`"") 1
+  Check 'toggle a missing file: nothing (3)' (Run '/ToggleJumpListPin', "`"$($files[2])`"") 3
 
   # The menus run the same code in a child process.
   [Pins.L]::Clear($to)

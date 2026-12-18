@@ -480,11 +480,21 @@ pub struct App {
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
     vim: vim::VimState,
-    /// Paths confirmed pinned to the taskbar Jump List during this session (lowercased).
+    /// Files pinned to the taskbar jump list, as jumplist::pin_key keys. Read again
+    /// from the jump list when the window becomes active (refresh_pins).
     pinned_paths: std::collections::HashSet<String>,
-    /// Path currently being pinned asynchronously via /PinToJumpList.
+    /// Path being pinned or toggled in a child process (/PinToJumpList, /ToggleJumpListPin).
     pending_pin_path: Option<String>,
+    /// A /ListJumpListPins query is running: never start a second one.
+    pin_sync_running: bool,
+    /// When the last query started: at most one each PIN_SYNC_GAP.
+    pin_sync_at: Option<std::time::Instant>,
+    /// Goes up at each pin or toggle. A query that started before it is stale.
+    pin_gen: usize,
 }
+
+/// The shortest time between two reads of the jump list's pins.
+const PIN_SYNC_GAP: std::time::Duration = std::time::Duration::from_secs(2);
 
 static mut APP: *mut App = std::ptr::null_mut();
 
@@ -566,6 +576,9 @@ impl App {
             vim: vim::VimState::default(),
             pinned_paths: std::collections::HashSet::new(),
             pending_pin_path: None,
+            pin_sync_running: false,
+            pin_sync_at: None,
+            pin_gen: 0,
         };
         if !a.settings.autosave {
             a.settings.autosave = true;
@@ -690,6 +703,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             }),
             pinned_paths: std::collections::HashSet::new(),
             pending_pin_path: None,
+            pin_sync_running: false,
+            pin_sync_at: None,
+            pin_gen: 0,
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -2294,6 +2310,9 @@ impl App {
     }
 
     fn invalidate_chrome(&self) {
+        if self.hwnd.is_null() {
+            return; // a unit test's App: InvalidateRect(NULL) would repaint the desktop
+        }
         unsafe {
             let rc = RECT { left: 0, top: 0, right: self.client_width(), bottom: self.chrome.top_height() };
             InvalidateRect(self.hwnd, &rc, 0);
@@ -2324,11 +2343,7 @@ impl App {
         };
         self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.split_active = self.view_split.is_open();
-        self.chrome.pin = self
-            .docs
-            .get(self.cur)
-            .and_then(|d| d.path.as_ref())
-            .map(|p| self.pinned_paths.contains(&p.to_ascii_lowercase()));
+        self.chrome.pin = self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned()));
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         self.chrome.pane = Some(self.pane_on());
@@ -2347,7 +2362,7 @@ impl App {
             if h == Hit::Pin {
                 let tr = crate::i18n::tr();
                 let pinned = self.chrome.pin == Some(true);
-                self.set_message(if pinned { tr.tip_pinned_jumplist } else { tr.tip_pin_jumplist });
+                self.set_message(if pinned { tr.tip_unpin_jumplist } else { tr.tip_pin_jumplist });
             } else if prev == Hit::Pin {
                 self.set_message("");
             }
@@ -2699,9 +2714,10 @@ impl App {
         if what == jumplist::PIN {
             let tr = crate::i18n::tr();
             let pin_target = self.pending_pin_path.take();
+            self.pin_gen = self.pin_gen.wrapping_add(1);
             if result.as_ref().is_some_and(|t| t.pinned > 0 || t.already > 0) {
                 if let Some(p) = pin_target.or_else(|| self.doc().path.clone()) {
-                    self.pinned_paths.insert(p.to_ascii_lowercase());
+                    self.pinned_paths.insert(jumplist::pin_key(&p));
                     self.invalidate_chrome();
                 }
             }
@@ -4235,8 +4251,75 @@ impl App {
         }
     }
 
+    /// True when the active tab's file is in the pinned set.
+    fn active_pinned(&self) -> bool {
+        self.docs
+            .get(self.cur)
+            .and_then(|d| d.path.as_deref())
+            .is_some_and(|p| self.pinned_paths.contains(&jumplist::pin_key(p)))
+    }
+
+    /// File > Pin to jump list and the pin button: pins the active file, or
+    /// unpins it when it is pinned. One change at a time.
+    fn toggle_pin(&mut self) {
+        if self.pending_pin_path.is_some() {
+            return;
+        }
+        let Some(path) = self.doc().path.clone() else { return };
+        self.pin_gen = self.pin_gen.wrapping_add(1);
+        self.pending_pin_path = Some(path.clone());
+        jumplist::run_async(self.hwnd, jumplist::TOGGLE, vec!["/ToggleJumpListPin".into(), path]);
+    }
+
+    /// The end of toggle_pin.
+    fn pin_toggled(&mut self, outcome: Option<jumplist::PinToggle>) {
+        let Some(path) = self.pending_pin_path.take() else { return };
+        let was_pinned = self.pinned_paths.contains(&jumplist::pin_key(&path));
+        jumplist::apply_toggle(&mut self.pinned_paths, &path, outcome);
+        self.pin_gen = self.pin_gen.wrapping_add(1);
+        self.invalidate_chrome();
+        self.set_message(jumplist::toggle_message(crate::i18n::tr(), was_pinned, outcome));
+    }
+
+    /// Reads the jump list's pins again in a child process, so that a pin added
+    /// or removed on the taskbar shows here. Never two queries at a time, at
+    /// most one each PIN_SYNC_GAP, none while a pin change runs.
+    fn refresh_pins(&mut self) {
+        if self.pin_sync_running || self.pending_pin_path.is_some() || !self.docs.iter().any(|d| d.path.is_some()) {
+            return;
+        }
+        // Like add_recent: a test instance reads only a made-up list.
+        if settings::is_test_mode() && std::env::var_os("RENOTEPAD_PINS_TO").is_none() {
+            return;
+        }
+        if self.pin_sync_at.is_some_and(|t| t.elapsed() < PIN_SYNC_GAP) {
+            return;
+        }
+        self.pin_sync_running = true;
+        self.pin_sync_at = Some(std::time::Instant::now());
+        jumplist::query_pins_async(self.hwnd, self.pin_gen);
+    }
+
+    /// The end of refresh_pins. None: the query failed, keep what we have.
+    fn pins_listed(&mut self, generation: usize, keys: Option<std::collections::HashSet<String>>) {
+        self.pin_sync_running = false;
+        if generation != self.pin_gen {
+            return; // a pin or unpin ran meanwhile: this answer is stale
+        }
+        if let Some(keys) = keys {
+            if keys != self.pinned_paths {
+                self.pinned_paths = keys;
+                self.invalidate_chrome();
+            }
+        }
+    }
+
     fn pin_recent(&mut self, i: usize) {
+        if self.pending_pin_path.is_some() {
+            return;
+        }
         let Some(path) = settings::recent().get(i).cloned() else { return };
+        self.pin_gen = self.pin_gen.wrapping_add(1);
         self.pending_pin_path = Some(path.clone());
         jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
     }
@@ -4348,6 +4431,14 @@ impl App {
             en(IDM_FIND_PREV, has_text);
             en(IDM_REPLACE, has_text);
             en(IDM_PIN, self.doc().path.is_some());
+            // One item: Pin, or Unpin when the active file is pinned.
+            let tr = crate::i18n::tr();
+            let pin_label = wide(if self.active_pinned() { tr.file_unpin } else { tr.file_pin });
+            let mut mii: MENUITEMINFOW = std::mem::zeroed();
+            mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+            mii.fMask = MIIM_STRING;
+            mii.dwTypeData = pin_label.as_ptr() as *mut u16;
+            SetMenuItemInfoW(menu, IDM_PIN as u32, 0, &mii);
             ck(IDM_WRAP, self.settings.wrap);
             ck(IDM_SYNTAX, self.settings.syntax);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
@@ -4769,12 +4860,7 @@ impl App {
                     self.set_message(crate::i18n::tr().msg_importing_pins);
                     jumplist::run_async(self.hwnd, jumplist::IMPORT, vec!["/ImportNotepadPins".into()]);
                 }
-                IDM_PIN => {
-                    if let Some(path) = self.doc().path.clone() {
-                        self.pending_pin_path = Some(path.clone());
-                        jumplist::run_async(self.hwnd, jumplist::PIN, vec!["/PinToJumpList".into(), path]);
-                    }
-                }
+                IDM_PIN => self.toggle_pin(),
                 IDM_CLEAR_RECENT => settings::set_recent(&[]),
                 // By design: it works on any tab, not only .md, and
                 // Save As to a .txt name keeps the preview on. Print prints the text, as Notepad does.
@@ -5679,6 +5765,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.window_active = (wparam & 0xFFFF) != WA_INACTIVE as usize;
             a.invalidate_chrome();
             if a.window_active {
+                a.refresh_pins();
                 SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.focus_target() } else { a.view() });
             } else {
                 a.tree_had_focus = a.focus_in_tree();
@@ -5820,7 +5907,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         jumplist::WM_JUMPLIST_RESULT => {
-            a.jumplist_result(wparam, jumplist::Tally::from_code(lparam as u32));
+            if wparam == jumplist::TOGGLE {
+                a.pin_toggled(jumplist::PinToggle::from_code(lparam as u32));
+            } else {
+                a.jumplist_result(wparam, jumplist::Tally::from_code(lparam as u32));
+            }
+            0
+        }
+        jumplist::WM_JUMPLIST_PINS => {
+            let keys = *Box::from_raw(lparam as *mut Option<std::collections::HashSet<String>>);
+            a.pins_listed(wparam, keys);
             0
         }
         gate::WM_GATE_OPEN => {
@@ -6769,6 +6865,52 @@ mod tests {
         assert_eq!(super::session::read_buffer(&ro, &super::session::buffer_filename(424242)).as_deref(), Some("unsaved draft"));
         let _ = std::fs::remove_dir_all(&base);
         unsafe { DestroyWindow(e) };
+    }
+
+    #[test]
+    fn pin_toggle_and_focus_sync_update_the_pinned_set() {
+        let mut hist = super::undo::History::default();
+        hist.reset();
+        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None };
+        let mut app = super::App::from_raw_parts_for_test(vec![doc]);
+        use super::jumplist::PinToggle;
+        assert!(!app.active_pinned());
+
+        // A toggle that pins: the key goes in, the generation moves on.
+        app.pending_pin_path = Some(r"C:\Notes\Todo.txt".into());
+        let g0 = app.pin_gen;
+        app.pin_toggled(Some(PinToggle::Pinned));
+        assert!(app.active_pinned() && app.pending_pin_path.is_none() && app.pin_gen != g0);
+
+        // A result with nothing pending changes nothing.
+        app.pin_toggled(Some(PinToggle::Unpinned));
+        assert!(app.active_pinned());
+
+        // A failed toggle keeps the state.
+        app.pending_pin_path = Some(r"C:\Notes\Todo.txt".into());
+        app.pin_toggled(None);
+        assert!(app.active_pinned());
+
+        // A query that started before a toggle is stale: dropped.
+        app.pin_sync_running = true;
+        let stale = app.pin_gen.wrapping_sub(1);
+        app.pins_listed(stale, Some(std::collections::HashSet::new()));
+        assert!(app.active_pinned() && !app.pin_sync_running);
+
+        // A current query replaces the set (unpinned on the taskbar).
+        app.pin_sync_running = true;
+        app.pins_listed(app.pin_gen, Some(std::collections::HashSet::new()));
+        assert!(!app.active_pinned() && !app.pin_sync_running);
+
+        // A failed query keeps the set.
+        app.pinned_paths.insert(super::jumplist::pin_key("c:/notes/TODO.txt"));
+        app.pins_listed(app.pin_gen, None);
+        assert!(app.active_pinned());
+
+        // A toggle that unpins: the key goes out.
+        app.pending_pin_path = Some(r"C:\Notes\Todo.txt".into());
+        app.pin_toggled(Some(PinToggle::Unpinned));
+        assert!(!app.active_pinned() && app.pinned_paths.is_empty());
     }
 
     #[test]
