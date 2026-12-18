@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-18 — 0.22.2:
+  - **Packaging & verification since v0.22.1**:
+    - Switched the Windows installer from solid LZMA2 to standard zip compression and removed the unnecessary `runhidden` flag from `/ImportNotepadPins` to reduce antivirus heuristic false positives (#101, #104, #105; thanks to @sadsunshine925 for reporting).
+    - Added GitHub build provenance attestations (`gh attestation verify`) for release installers and portable zips (#104).
+    - Removed SignPath code-signing references from README and release notes while keeping the Privacy section (#103).
 - 2026-12-18 — 0.22.1:
   - **Fixes since v0.22.0** (#102):
     - Fixed blank panes when using Folder Pane right-click `Display in split view`: pane tab lists are deduplicated, a lone Untitled tab stays as the partner, tab-strip switches swap panes, and a failed open restores the split.
