@@ -562,6 +562,44 @@ pub fn trim_trailing_whitespace(t: &[u16], sel: (usize, usize)) -> Option<Edit> 
     whole_doc_edit(t, out, sel)
 }
 
+/// The fixes that Save makes, as one narrow edit (None: nothing changes).
+/// `trim`: remove the spaces and tabs at each line end, but in Markdown
+/// (`markdown`) keep a line with text that ends in two or more spaces: that is
+/// a hard line break. `final_eol`: a text that has characters and does not end
+/// in a line break gets this one. The selection keeps its lines and columns,
+/// clamped to the new line ends.
+pub fn save_fixups(t: &[u16], sel: (usize, usize), trim: bool, markdown: bool, final_eol: Option<&[u16]>) -> Option<Edit> {
+    let mut out = Vec::with_capacity(t.len() + 2);
+    for (content, brk) in split_lines_with_eol(t) {
+        let mut end = content.len();
+        if trim {
+            while end > 0 && (content[end - 1] == SPACE || content[end - 1] == TAB) {
+                end -= 1;
+            }
+            if markdown && end > 0 && content.ends_with(&[SPACE, SPACE]) {
+                end = content.len(); // a hard line break
+            }
+        }
+        out.extend_from_slice(&content[..end]);
+        out.extend_from_slice(brk);
+    }
+    if let Some(eol) = final_eol {
+        if out.last().is_some_and(|&c| !is_break(c)) {
+            out.extend_from_slice(eol);
+        }
+    }
+    if out == t {
+        return None;
+    }
+    let mapped = (map_pos(t, &out, sel.0), map_pos(t, &out, sel.1));
+    let sel = if mapped.0 <= mapped.1 { mapped } else { (mapped.1, mapped.0) };
+    // Only the changed middle goes into the editor and the undo step.
+    let pre = t.iter().zip(&out).take_while(|(a, b)| a == b).count();
+    let max_suf = t.len().min(out.len()) - pre;
+    let suf = t.iter().rev().zip(out.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    Some(Edit { start: pre, end: t.len() - suf, with: out[pre..out.len() - suf].to_vec(), sel })
+}
+
 /// True if UTF-16 code unit `c` is a word character (alphanumeric or underscore).
 pub fn is_word_u16(c: u16) -> bool {
     if c < 128 {
@@ -1019,5 +1057,51 @@ mod tests {
         let mut hits = Vec::new();
         find_word_occurrences_in_range(&doc, &w("foo"), 0, doc.len(), (0, 3), 64, &mut hits);
         assert_eq!(hits, vec![(16, 19), (24, 27)]);
+    }
+
+    fn apply_edit(t: &[u16], e: &Edit) -> Vec<u16> {
+        let mut v = t[..e.start].to_vec();
+        v.extend_from_slice(&e.with);
+        v.extend_from_slice(&t[e.end..]);
+        v
+    }
+
+    #[test]
+    fn save_fixups_trim_keeps_the_caret_line_and_column() {
+        let t = w("a  \r\nbb\t \r\nc");
+        // Caret after "bb\t " (line 1, col 4): the column clamps to the new end.
+        let e = save_fixups(&t, (9, 9), true, false, None).unwrap();
+        assert_eq!(apply_edit(&t, &e), w("a\r\nbb\r\nc"));
+        assert_eq!(e.sel, (5, 5));
+        // Caret after "c" on the last line keeps its column.
+        let e = save_fixups(&t, (12, 12), true, false, None).unwrap();
+        assert_eq!(e.sel, (8, 8));
+        // A selection across lines keeps both ends.
+        let e = save_fixups(&t, (1, 12), true, false, None).unwrap();
+        assert_eq!(e.sel, (1, 8));
+        assert_eq!(save_fixups(&w("clean\nlines"), (0, 0), true, false, None), None);
+        assert_eq!(save_fixups(&[], (0, 0), true, true, Some(&[10])), None);
+    }
+
+    #[test]
+    fn save_fixups_keep_a_markdown_hard_break() {
+        let t = w("line one  \nline two \n   \nx\t  \n  \n");
+        let md = save_fixups(&t, (0, 0), true, true, None).unwrap();
+        assert_eq!(apply_edit(&t, &md), w("line one  \nline two\n\nx\t  \n\n"), "two spaces after text stay; a blank line is trimmed");
+        let txt = save_fixups(&t, (0, 0), true, false, None).unwrap();
+        assert_eq!(apply_edit(&t, &txt), w("line one\nline two\n\nx\n\n"));
+    }
+
+    #[test]
+    fn save_fixups_final_newline_and_a_narrow_edit() {
+        let e = save_fixups(&w("a"), (1, 1), false, false, Some(&[10])).unwrap();
+        assert_eq!((e.start, e.end, e.with.clone(), e.sel), (1, 1, w("\n"), (1, 1)));
+        assert_eq!(save_fixups(&w("a\r\n"), (0, 0), false, false, Some(&[13, 10])), None);
+        let t = w("a  ");
+        let e = save_fixups(&t, (3, 3), true, false, Some(&[13, 10])).unwrap();
+        assert_eq!(apply_edit(&t, &e), w("a\r\n"));
+        let t = w("keep\nx  \nkeep");
+        let e = save_fixups(&t, (0, 0), true, false, None).unwrap();
+        assert_eq!((e.start, e.end, e.with.len()), (6, 8, 0), "only the trimmed spaces are replaced");
     }
 }

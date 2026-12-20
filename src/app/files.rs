@@ -272,7 +272,12 @@ impl App {
                 return false;
             }
         };
-        let enc = forced.unwrap_or_else(|| encoding::detect(&bytes));
+        let ec = editorconfig::resolve(path);
+        // A new (empty) file saves in .editorconfig's charset.
+        let enc = forced.unwrap_or_else(|| match ec.charset {
+            Some(c) if bytes.is_empty() => c,
+            _ => encoding::detect(&bytes),
+        });
         let mut content = encoding::decode(&bytes, enc);
         nul_to_space(&mut content);
         // A minified .json opens formatted, not marked as changed: a save
@@ -300,6 +305,14 @@ impl App {
             set_edit_text(e, &content);
             SUPPRESS.with(|f| f.set(false));
             SendMessageW(e, EM_SETENDOFLINE, EC_ENDOFLINE_DETECTFROMCONTENT, 0);
+            // A text with no line break yet (a new or one-line file) takes
+            // .editorconfig's end_of_line: for the lines typed and the status bar.
+            // A file that has line breaks keeps its own.
+            if let Some(eol) = ec.end_of_line {
+                if !content.iter().any(|&c| c == 10 || c == 13) {
+                    SendMessageW(e, EM_SETENDOFLINE, eol_mode(eol), 0);
+                }
+            }
             SendMessageW(e, EM_EMPTYUNDOBUFFER, 0, 0);
             SendMessageW(e, EM_SETMODIFY, 0, 0);
             SendMessageW(e, EM_SETSEL, 0, 0);
@@ -322,6 +335,7 @@ impl App {
         let end = content.len();
         d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
+        d.ec = ec;
         d.detect_indent(def);
         if log {
             unsafe {
@@ -394,6 +408,7 @@ impl App {
         d.brackets = None;
         d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
+        d.ec = editorconfig::resolve(path);
         d.detect_indent(def);
         self.update_status();
         self.fit_scrollbars();
@@ -484,6 +499,7 @@ impl App {
         if own_path && !self.guard_external_change(path) {
             return false;
         }
+        self.apply_save_fixups(path);
         let content = get_edit_text(self.edit());
         let bytes = match encoding::encode(&content, enc, false) {
             Ok(b) => b,
@@ -499,11 +515,18 @@ impl App {
             self.error(&format!("{path}\n{e}"));
             return false;
         }
+        let def = self.default_indent();
         let d = self.doc_mut();
         let moved = d.path.as_deref().map(|p| std::path::Path::new(p).parent()) != Some(std::path::Path::new(path).parent());
+        let renamed = !d.path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path));
         d.path = Some(path.to_string());
         d.encoding = enc;
         d.disk_stamp = file_stamp(path);
+        if renamed {
+            // Another file: its own .editorconfig.
+            d.ec = editorconfig::resolve(path);
+            d.detect_indent(def);
+        }
         settings::add_recent(path);
         if moved {
             // Pictures and relative links resolve against the new folder.
@@ -599,8 +622,46 @@ impl App {
             };
         }
         match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
-            Some(picked) => self.write(&picked.path, picked.encoding.unwrap_or(self.doc().encoding), false),
+            Some(picked) => {
+                let mut enc = picked.encoding.unwrap_or(self.doc().encoding);
+                // An untitled tab saved to a new file, with the encoding left as
+                // it was: .editorconfig's charset decides.
+                if self.doc().path.is_none() && enc == self.doc().encoding && !std::path::Path::new(&picked.path).exists() {
+                    if let Some(c) = editorconfig::resolve(&picked.path).charset {
+                        enc = c;
+                    }
+                }
+                self.write(&picked.path, enc, false)
+            }
             None => false,
+        }
+    }
+
+    /// Before Save writes `path`: trim the spaces and tabs at line ends (Settings ›
+    /// Trim trailing whitespace on save, or the file's .editorconfig
+    /// trim_trailing_whitespace, which wins), never a Markdown hard line
+    /// break; and end the text with a line break when .editorconfig says
+    /// insert_final_newline = true. One undo step; the caret keeps its line
+    /// and column where it can.
+    fn apply_save_fixups(&mut self, path: &str) {
+        let d = self.doc();
+        if d.large_mode || d.binary_readonly || d.image_hex_readonly || self.edit().is_null() {
+            return;
+        }
+        let same = d.path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path));
+        let ec = if same { d.ec.clone() } else { editorconfig::resolve(path) };
+        let trim = ec.trim_trailing_whitespace.unwrap_or(self.settings.trim_on_save);
+        let eol: &[u16] = match unsafe { SendMessageW(self.edit(), EM_GETENDOFLINE, 0, 0) } as usize {
+            EC_ENDOFLINE_LF => &[10],
+            EC_ENDOFLINE_CR => &[13],
+            _ => &[13, 10],
+        };
+        let final_eol = (ec.insert_final_newline == Some(true)).then_some(eol);
+        if !trim && final_eol.is_none() {
+            return;
+        }
+        if let Some(ed) = lines::save_fixups(&self.doc().shadow, self.sel(), trim, markdown::is_markdown(path), final_eol) {
+            self.apply_edit_preserving_scroll(ed);
         }
     }
 

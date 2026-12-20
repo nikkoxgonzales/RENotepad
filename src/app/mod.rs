@@ -19,7 +19,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, bookmarks, docx_view, dragdrop, filedlg, pane_overlay, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
+use crate::{assoc, bookmarks, docx_view, dragdrop, editorconfig, filedlg, pane_overlay, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -166,6 +166,9 @@ const IDM_INDENT_SPACES: u16 = 161;
 const IDM_INDENT_TABS: u16 = 162;
 const IDM_CONVERT_TO_SPACES: u16 = 163;
 const IDM_CONVERT_TO_TABS: u16 = 164;
+/// View › Show whitespace and Settings › Trim trailing whitespace on save.
+const IDM_SHOW_WHITESPACE: u16 = 165;
+const IDM_TRIM_ON_SAVE: u16 = 166;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -362,32 +365,48 @@ struct Doc {
     indent_source: IndentSource,
     /// `rev` when the detector last read this tab's text.
     indent_rev: u64,
+    /// The .editorconfig properties of this tab's file: read at open, at
+    /// reload and when Save As gives the tab another file.
+    ec: editorconfig::Props,
 }
 
-/// Who set a tab's indent style. The user's choice (status bar indent menu)
-/// wins over the detector; the detector wins over the saved default.
+/// Who set a tab's indent style. The precedence: the user's choice (status
+/// bar indent menu) > .editorconfig > the detector > the saved default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum IndentSource {
     /// No indented line yet: the saved default (Settings `indent_spaces`).
     Default,
     /// From the text, when the file opened.
     Detected,
+    /// From the .editorconfig files of the file's folder and above.
+    EditorConfig,
     User,
+}
+
+/// The indent of a tab, by the precedence of `IndentSource`. `user`: the
+/// user's choice for this tab, if any.
+fn pick_indent(user: Option<lines::IndentStyle>, ec: &editorconfig::Props, detected: Option<lines::IndentStyle>, default: lines::IndentStyle) -> (lines::IndentStyle, IndentSource) {
+    if let Some(st) = user {
+        return (st, IndentSource::User);
+    }
+    if let Some(st) = ec.indent(detected.unwrap_or(default)) {
+        return (st, IndentSource::EditorConfig);
+    }
+    match detected {
+        Some(st) => (st, IndentSource::Detected),
+        None => (default, IndentSource::Default),
+    }
 }
 
 impl Doc {
     /// The detector reads the text when it opens: tabs, or spaces with the
     /// step the file shows. A text with no indented line keeps `default`.
-    /// A choice of the user for this tab is kept.
+    /// .editorconfig wins over both; a choice of the user for this tab wins
+    /// over all.
     fn detect_indent(&mut self, default: lines::IndentStyle) {
         self.indent_rev = self.rev;
-        if self.indent_source == IndentSource::User {
-            return;
-        }
-        (self.indent, self.indent_source) = match lines::detect_indent(&self.shadow) {
-            Some(st) => (st, IndentSource::Detected),
-            None => (default, IndentSource::Default),
-        };
+        let user = (self.indent_source == IndentSource::User).then_some(self.indent);
+        (self.indent, self.indent_source) = pick_indent(user, &self.ec, lines::detect_indent(&self.shadow), default);
     }
 }
 
@@ -1069,6 +1088,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_STATUS_BAR, tr.view_status_bar);
         add(view, IDM_WRAP, tr.view_word_wrap);
         add(view, IDM_SYNTAX, tr.view_syntax);
+        add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
@@ -1121,6 +1141,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
         add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
+        add(settings, IDM_TRIM_ON_SAVE, tr.settings_trim_on_save);
         let tab_menu = CreatePopupMenu();
         for (id, n) in [(IDM_TAB_WIDTH_2, 2), (IDM_TAB_WIDTH_4, 4), (IDM_TAB_WIDTH_8, 8)] {
             add(tab_menu, id, &format!("&{n}"));
@@ -2677,7 +2698,7 @@ impl App {
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
-        if self.colors_on() != self.colored_painted {
+        if self.overpaint_on() != self.colored_painted {
             unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
         }
     }
@@ -2755,7 +2776,13 @@ impl App {
         }
         let tr = i18n::tr();
         let n = d.indent.width(self.settings.tab_width);
-        (if d.indent.spaces { tr.status_indent_spaces } else { tr.status_indent_tab }).replace("{n}", &n.to_string())
+        let label = (if d.indent.spaces { tr.status_indent_spaces } else { tr.status_indent_tab }).replace("{n}", &n.to_string());
+        if d.indent_source == IndentSource::EditorConfig {
+            // A small mark; the indent menu says what it means.
+            tr.status_indent_ec_mark.replace("{label}", &label)
+        } else {
+            label
+        }
     }
 
     /// Settings › Tab width: every editor and the split clone at once. Col,
@@ -2829,6 +2856,10 @@ impl App {
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             };
+            if self.doc().indent_source == IndentSource::EditorConfig {
+                item(0, tr.indent_from_editorconfig, false, false);
+                AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            }
             item(IDM_INDENT_SPACES, tr.indent_use_spaces, st.spaces, true);
             item(IDM_INDENT_TABS, tr.indent_use_tabs, !st.spaces, true);
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
@@ -3655,7 +3686,7 @@ impl App {
         hist.reset();
         let session_id = self.alloc_session_id();
         let indent = self.default_indent();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0 });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default() });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -4844,6 +4875,8 @@ impl App {
             SetMenuItemInfoW(menu, IDM_PIN as u32, 0, &mii);
             ck(IDM_WRAP, self.settings.wrap);
             ck(IDM_SYNTAX, self.settings.syntax);
+            ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
+            ck(IDM_TRIM_ON_SAVE, self.settings.trim_on_save);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
             ck(IDM_LINE_NUMBERS, self.settings.line_numbers);
@@ -5129,6 +5162,11 @@ impl App {
                     self.settings.syntax = !self.settings.syntax;
                     InvalidateRect(self.edit(), std::ptr::null(), 0);
                 }
+                IDM_SHOW_WHITESPACE => {
+                    self.settings.show_whitespace = !self.settings.show_whitespace;
+                    self.invalidate_editors();
+                }
+                IDM_TRIM_ON_SAVE => self.settings.trim_on_save = !self.settings.trim_on_save,
                 IDM_FOLLOW_TAIL => self.toggle_follow_tail(),
                 IDM_FONT => self.choose_font(),
                 IDM_ZOOM_IN => {
@@ -5660,6 +5698,15 @@ fn set_tab_stops(edit: HWND, width: usize) {
     }
     let dlu = (width.clamp(1, 64) * 4) as u32;
     unsafe { SendMessageW(edit, EM_SETTABSTOPS, 1, &dlu as *const u32 as isize) };
+}
+
+/// The edit control's line break mode for an .editorconfig end_of_line.
+fn eol_mode(eol: editorconfig::Eol) -> usize {
+    match eol {
+        editorconfig::Eol::Lf => EC_ENDOFLINE_LF,
+        editorconfig::Eol::Crlf => EC_ENDOFLINE_CRLF,
+        editorconfig::Eol::Cr => EC_ENDOFLINE_CR,
+    }
 }
 
 /// Run `f` on the editor's own text buffer, without a copy (EM_GETHANDLE).
@@ -6897,12 +6944,12 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             // The colored paint fills its own background in the memory bitmap.
             // An erase on the screen would show the bare background until the
             // BitBlt, 1 to 7 ms later: a flash at a high refresh rate.
-            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.colors_on() {
+            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.overpaint_on() {
                 return 1;
             }
             // Only these messages ask whether the tab gets colors: the paint and
             // the typing path send many queries to the control.
-            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.colors_on() {
+            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.overpaint_on() {
                 if msg == WM_PAINT {
                     return a.paint_colored(hwnd);
                 }
@@ -6911,13 +6958,41 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                     let mut rc: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut rc);
-                    a.paint_colors(hwnd, wparam as HDC, &rc);
+                    if a.colors_on() {
+                        a.paint_colors(hwnd, wparam as HDC, &rc);
+                    }
+                    if a.whitespace_for(hwnd) {
+                        a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                    }
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
                 }
                 if QUIET.with(|q| q.get()) == 0 && draws_at_once(hwnd, msg, wparam) && IsWindowVisible(hwnd) != 0 {
                     return quiet(hwnd, msg, wparam, lparam);
                 }
+            }
+        } else if a.whitespace_for(hwnd) {
+            // Another tab's editor in a split pane, or the split clone: the
+            // whitespace marks, double-buffered. A message that makes the
+            // control draw at once (typing in the clone) repaints it after.
+            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd {
+                return 1;
+            }
+            if msg == WM_PAINT {
+                return a.paint_colored(hwnd);
+            }
+            if msg == WM_PRINTCLIENT && wparam != 0 {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                return r;
+            }
+            if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
+                let r = edit_messages(hwnd, msg, wparam, lparam);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+                UpdateWindow(hwnd);
+                return r;
             }
         }
     }
@@ -7119,6 +7194,29 @@ unsafe extern "system" fn font_hook(dlg: HWND, msg: u32, wparam: WPARAM, _: LPAR
 mod tests {
     use super::{bookmark_key_command, nav_key_target, save_guard, SaveGuard, MenuNav, MENU_COUNT, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_TOGGLE};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F3, VK_LEFT, VK_RIGHT};
+
+    /// The indent precedence: the user's choice > .editorconfig > the
+    /// detector > the saved default.
+    #[test]
+    fn indent_precedence_user_editorconfig_detector_default() {
+        use super::{pick_indent, IndentSource};
+        use crate::editorconfig::{parse, resolve_in};
+        use crate::lines::IndentStyle;
+        let ec = |t: &str| resolve_in(std::path::Path::new("/r/a.txt"), &[(std::path::PathBuf::from("/r"), parse(t))]);
+        let spaces2 = ec("[*]\nindent_style = space\nindent_size = 2\n");
+        let none = ec("");
+        let spaces4 = IndentStyle { spaces: true, step: Some(4) };
+        let det = Some(spaces4);
+        let user = Some(IndentStyle::TABS);
+        assert_eq!(pick_indent(user, &spaces2, det, IndentStyle::TABS), (IndentStyle::TABS, IndentSource::User));
+        assert_eq!(pick_indent(None, &spaces2, Some(IndentStyle::TABS), IndentStyle::TABS), (IndentStyle { spaces: true, step: Some(2) }, IndentSource::EditorConfig));
+        assert_eq!(pick_indent(None, &none, det, IndentStyle::TABS), (spaces4, IndentSource::Detected));
+        assert_eq!(pick_indent(None, &none, None, IndentStyle::SPACES), (IndentStyle::SPACES, IndentSource::Default));
+        // A size alone sharpens a detected space indent, and leaves tabs alone.
+        let size3 = ec("[*]\nindent_size = 3\n");
+        assert_eq!(pick_indent(None, &size3, det, IndentStyle::TABS), (IndentStyle { spaces: true, step: Some(3) }, IndentSource::EditorConfig));
+        assert_eq!(pick_indent(None, &size3, Some(IndentStyle::TABS), IndentStyle::TABS), (IndentStyle::TABS, IndentSource::Detected));
+    }
 
     /// Issue #126: the preview's text keeps the same padding under it as above
     /// it, so scrolled to the end the last block does not touch the status bar.
@@ -7350,7 +7448,7 @@ mod tests {
         assert!(!e.is_null());
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0 };
+        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default() };
         super::set_edit_text(e, &"unsaved draft".encode_utf16().collect::<Vec<u16>>());
         unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
@@ -7380,7 +7478,7 @@ mod tests {
     fn pin_toggle_and_focus_sync_update_the_pinned_set() {
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0 };
+        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default() };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
         use super::jumplist::PinToggle;
         assert!(!app.active_pinned());

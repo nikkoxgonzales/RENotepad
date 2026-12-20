@@ -173,6 +173,11 @@ pub struct Settings {
     /// A new empty tab indents with spaces (the last choice in the status bar
     /// indent menu). Off: tabs, like Notepad.
     pub indent_spaces: bool,
+    /// View › Show whitespace: faint marks for tabs and spaces in the editors.
+    pub show_whitespace: bool,
+    /// Settings › Trim trailing whitespace on save. A file's .editorconfig
+    /// trim_trailing_whitespace wins over it.
+    pub trim_on_save: bool,
 }
 
 impl Default for Settings {
@@ -215,6 +220,8 @@ impl Default for Settings {
             language: crate::i18n::LangPref::Auto,
             tab_width: TAB_WIDTH_DEFAULT,
             indent_spaces: false,
+            show_whitespace: false,
+            trim_on_save: false,
         }
     }
 }
@@ -366,6 +373,8 @@ impl Settings {
         s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
         s.tab_width = k.dword("iTabWidth").and_then(tab_width_from).unwrap_or(s.tab_width);
         s.indent_spaces = flag("fIndentSpaces", s.indent_spaces);
+        s.show_whitespace = flag("fShowWhitespace", s.show_whitespace);
+        s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
         s
     }
 
@@ -420,6 +429,8 @@ impl Settings {
         k.set_dword("iLanguage", self.language.to_dword());
         k.set_dword("iTabWidth", self.tab_width as i32);
         k.set_dword("fIndentSpaces", self.indent_spaces as i32);
+        k.set_dword("fShowWhitespace", self.show_whitespace as i32);
+        k.set_dword("fTrimOnSave", self.trim_on_save as i32);
     }
 }
 
