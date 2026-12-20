@@ -262,7 +262,8 @@ struct TableModel {
     rows: Vec<Row>,
 }
 
-/// A table cell being written: the output that it interrupted, its shown length.
+/// A table cell being written: the output that it interrupted, its shown width in
+/// display columns (a CJK or other wide character counts 2, as it draws about 1em wide).
 struct CellCapture {
     saved: String,
     chars: usize,
@@ -510,7 +511,7 @@ impl<'a> Writer<'a> {
     fn plain(&mut self, t: &str) {
         let t = emoji(t);
         if let Some(c) = &mut self.cell {
-            c.chars += t.chars().count();
+            c.chars += str_display_width(&t);
         }
         escape(&mut self.out, &t);
     }
@@ -525,7 +526,7 @@ impl<'a> Writer<'a> {
         let size = self.heading.map_or(CODE, |h| h.0);
         self.out.push_str(&format!("{{\\f1\\fs{size}\\highlight{CODE_BG} "));
         if let Some(c) = &mut self.cell {
-            c.chars += t.chars().count();
+            c.chars += str_display_width(t);
         }
         escape(&mut self.out, t);
         self.out.push('}');
@@ -596,7 +597,7 @@ impl<'a> Writer<'a> {
                 escape(&mut self.out, &shown);
                 self.out.push('}');
                 if let Some(c) = &mut self.cell {
-                    c.chars += shown.chars().count();
+                    c.chars += str_display_width(&shown);
                 }
             }
         }
@@ -1453,7 +1454,7 @@ fn fm_table(v: &Value, top: bool) -> TableModel {
                 }
                 escape(&mut rtf, line);
             }
-            let chars = s.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+            let chars = s.lines().map(str_display_width).max().unwrap_or(0);
             Cell { body: Body::Inline { rtf, chars }, header: false, align: Alignment::None }
         }
         other => Cell { body: Body::Table(fm_table(other, false)), header: false, align: Alignment::None },
@@ -1461,7 +1462,7 @@ fn fm_table(v: &Value, top: bool) -> TableModel {
     let key = |k: &str| {
         let mut rtf = String::new();
         escape(&mut rtf, k);
-        Cell { body: Body::Inline { rtf, chars: k.chars().count() }, header: true, align: Alignment::None }
+        Cell { body: Body::Inline { rtf, chars: str_display_width(k) }, header: true, align: Alignment::None }
     };
     let rows = match v {
         Value::Map(entries) if top => entries.iter().map(|(k, v)| Row { head: false, cells: vec![key(k), cell(v)] }).collect(),
@@ -1943,7 +1944,7 @@ fn char_display_width(c: char) -> usize {
     1
 }
 
-#[cfg(test)]
+/// Display columns of a string: a table cell's width in `CHAR_W` units.
 fn str_display_width(s: &str) -> usize {
     s.chars().map(char_display_width).sum()
 }
@@ -2403,6 +2404,39 @@ winget install --id Typst.Typst
         assert!(body_lines[2].ends_with("\\tab\\u160?"), "line 2 should terminate with right-tab: {}", body_lines[2]);
         assert_eq!(body_lines[1].matches("\\u").count(), 8, "expected 7 CJK escapes + NBSP on line 1: {}", body_lines[1]);
         assert_eq!(body_lines[2].matches("\\u").count(), 4, "expected 3 CJK escapes + NBSP on line 2: {}", body_lines[2]);
+    }
+
+    /// The \\cellx right edges of the first row of the table that starts at the `n`th \\trowd.
+    fn cell_edges(rtf: &str, n: usize) -> Vec<i32> {
+        let row = rtf.split("\\trowd").nth(n + 1).expect("table row");
+        let row = &row[..row.find('\n').unwrap_or(row.len())];
+        row.split("\\cellx").skip(1).map(|s| s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()).collect()
+    }
+
+    /// Issue #126: a CJK glyph draws about 1em (16px = 240 twips) wide, twice a
+    /// Latin letter. Each column must hold its widest cell on one line, as the
+    /// English table does, when the preview is wide enough.
+    #[test]
+    fn cjk_table_columns_are_wide_enough_for_their_text() {
+        let md = "| Term | Definition |\n| --- | --- |\n| Independence | The ability to live and function without relying on others. |\n\n| 独立 | 自主 |\n| --- | --- |\n| 是你能不能不依靠别人生活 | 是你能不能按照自己的意愿生活 |\n";
+        let none = |_: &str| None;
+        let r = to_rtf(md, &C, &Options { width: 13000, toggled_details: &[], picture: &none, code_char: 110.0 });
+        // The English table has 2 rows, so the Chinese table's first row is the 3rd.
+        let edges = cell_edges(&r, 2);
+        assert_eq!(edges.len(), 2, "{r}");
+        assert!(r.contains("\\trleft0\\cl"), "a top-level table starts at x 0");
+        let left = 0;
+        let col1 = edges[0] - left - 2 * CELL_X;
+        let col2 = edges[1] - edges[0] - 2 * CELL_X;
+        let em = 16 * PX;
+        assert!(col1 >= 12 * em, "12 CJK chars need {} twips, got {col1}", 12 * em);
+        assert!(col2 >= 14 * em, "14 CJK chars need {} twips, got {col2}", 14 * em);
+        // A 2-character bold header fits on one line.
+        let hdr = Cell { body: Body::Inline { rtf: String::new(), chars: str_display_width("独立") }, header: true, align: Alignment::None };
+        assert!(cell_natural(&hdr) - 2 * CELL_X >= 2 * em, "{}", cell_natural(&hdr));
+        // Latin text keeps its width: one column per letter.
+        let latin = Cell { body: Body::Inline { rtf: String::new(), chars: str_display_width("Autonomy") }, header: false, align: Alignment::None };
+        assert_eq!(cell_natural(&latin), 8 * CHAR_W + 2 * CELL_X);
     }
 
     #[test]

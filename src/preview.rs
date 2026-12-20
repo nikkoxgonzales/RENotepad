@@ -83,6 +83,72 @@ pub fn create(parent: HWND, id: usize) -> HWND {
     }
 }
 
+/// The window property that holds the preview's background color + 1 (0: none yet).
+const BG_PROP: &str = "RENotepad.PreviewBg";
+
+/// Set the control's background, and keep it for `paint_padding`.
+fn set_background(h: HWND, bg: u32) {
+    unsafe {
+        SendMessageW(h, EM_SETBKGNDCOLOR, 0, bg as isize);
+        let name = wide(BG_PROP);
+        SetPropW(h, name.as_ptr(), (bg as usize + 1) as _);
+    }
+}
+
+/// The preview pads its text with a format rect inset (`App::pad_edit`). RichEdit
+/// scrolls and repaints only that rect, but it draws a line that crosses the
+/// rect's top or bottom edge whole: table borders and tall CJK glyphs reach some
+/// pixels into the padding. Nothing repainted the padding after that, so the
+/// pixels stayed there after the line scrolled away (issue #126). Called after
+/// each WM_PAINT, this fills the padding above and below the rect again.
+pub fn paint_padding(h: HWND) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC};
+    unsafe {
+        let name = wide(BG_PROP);
+        let bg = GetPropW(h, name.as_ptr()) as usize;
+        if bg == 0 {
+            return;
+        }
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut client);
+        let mut text: RECT = std::mem::zeroed();
+        SendMessageW(h, EM_GETRECT, 0, &mut text as *mut RECT as isize);
+        let bands = padding_bands(client, text);
+        if bands.is_empty() {
+            return;
+        }
+        let dc = GetDC(h);
+        let brush = CreateSolidBrush((bg - 1) as u32);
+        for r in &bands {
+            FillRect(dc, r, brush);
+        }
+        DeleteObject(brush);
+        ReleaseDC(h, dc);
+    }
+}
+
+/// The padding of the client rect above and below the text rect.
+fn padding_bands(client: RECT, text: RECT) -> Vec<RECT> {
+    let mut v = Vec::new();
+    let top = text.top.clamp(client.top, client.bottom);
+    if top > client.top {
+        v.push(RECT { left: client.left, top: client.top, right: client.right, bottom: top });
+    }
+    let bottom = text.bottom.clamp(client.top, client.bottom);
+    if bottom < client.bottom && bottom >= top {
+        v.push(RECT { left: client.left, top: bottom, right: client.right, bottom: client.bottom });
+    }
+    v
+}
+
+/// Drop the window property: called on WM_NCDESTROY.
+pub fn forget(h: HWND) {
+    unsafe {
+        let name = wide(BG_PROP);
+        RemovePropW(h, name.as_ptr());
+    }
+}
+
 /// GitHub's Markdown colors (github-markdown-css), for the app's theme:
 /// (background, colors). Translucent GitHub colors are blended over the background.
 fn colors() -> (u32, Colors) {
@@ -211,8 +277,8 @@ pub fn render(h: HWND, md: &str, dir: Option<&Path>, toggled: &[u32]) {
         SetWindowLongPtrW(h, GWLP_USERDATA, width as isize);
         // Redraw off before the color, as load_rtf turns it on only after the new text.
         SendMessageW(h, WM_SETREDRAW, 0, 0);
-        SendMessageW(h, EM_SETBKGNDCOLOR, 0, bg as isize);
     }
+    set_background(h, bg);
     load_rtf(h, rtf);
 }
 
@@ -258,7 +324,7 @@ pub fn render_rtf_stream(h: HWND, rtf_bytes: &[u8]) {
     };
     unsafe {
         SendMessageW(h, WM_SETREDRAW, 0, 0);
-        SendMessageW(h, EM_SETBKGNDCOLOR, 0, effective_bg as isize);
+        set_background(h, effective_bg);
         SendMessageW(h, EM_SETREADONLY, 0, 0);
         SendMessageW(h, EM_STREAMIN, SF_RTF, &mut es as *mut EditStream as isize);
         if theme::is_dark() && !has_explicit_colortbl {
@@ -308,8 +374,8 @@ pub fn render_docx(h: HWND, doc: &crate::docx_view::Document) {
     unsafe {
         SetWindowLongPtrW(h, GWLP_USERDATA, width as isize);
         SendMessageW(h, WM_SETREDRAW, 0, 0);
-        SendMessageW(h, EM_SETBKGNDCOLOR, 0, bg as isize);
     }
+    set_background(h, bg);
     load_rtf(h, rtf);
 }
 
@@ -505,6 +571,37 @@ mod tests {
             DestroyWindow(parent);
             assert_eq!(got, vec!["docs/other.md".to_string()]);
         }
+    }
+
+    /// Issue #126: the padding above and under the text rect is filled again after
+    /// each paint. The left and right padding is not RichEdit's to draw in.
+    #[test]
+    fn padding_bands_are_the_rows_above_and_under_the_text() {
+        let r = |l, t, rt, b| RECT { left: l, top: t, right: rt, bottom: b };
+        let key = |v: Vec<RECT>| v.iter().map(|b| (b.left, b.top, b.right, b.bottom)).collect::<Vec<_>>();
+        assert_eq!(key(padding_bands(r(0, 0, 674, 492), r(32, 32, 642, 460))), vec![(0, 0, 674, 32), (0, 460, 674, 492)]);
+        assert_eq!(key(padding_bands(r(0, 0, 674, 492), r(32, 0, 642, 492))), vec![]);
+        // A text rect taller than the client (a tiny window) gives no inverted band.
+        assert_eq!(key(padding_bands(r(0, 0, 100, 20), r(32, 32, 60, 33))), vec![(0, 0, 100, 20)]);
+    }
+
+    /// Each render keeps the background for paint_padding, and WM_NCDESTROY's forget drops it.
+    #[test]
+    fn render_keeps_the_background_for_the_padding() {
+        let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let class = wide("STATIC");
+        let null = std::ptr::null_mut();
+        let parent = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400, null, null, null, std::ptr::null()) };
+        let h = create(parent, 1);
+        let name = wide(BG_PROP);
+        assert_eq!(unsafe { GetPropW(h, name.as_ptr()) } as usize, 0);
+        render_md(h, "# Title");
+        let (bg, _) = colors();
+        assert_eq!(unsafe { GetPropW(h, name.as_ptr()) } as usize, bg as usize + 1);
+        paint_padding(h); // a hidden control: must not fail
+        forget(h);
+        assert_eq!(unsafe { GetPropW(h, name.as_ptr()) } as usize, 0);
+        unsafe { DestroyWindow(parent) };
     }
 
     #[test]
