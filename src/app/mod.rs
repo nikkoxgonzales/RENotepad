@@ -221,15 +221,22 @@ const WM_OPEN_LINK: u32 = WM_APP + 3;
 const WM_FOLDER_ACTION: u32 = WM_APP + 6;
 /// Deferred external-file-change check posted from WM_ACTIVATEAPP.
 const WM_CHECK_EXTERNAL: u32 = WM_APP + 7;
-/// UI-test hook (tests/ui/tooltips.ps1): wparam = an index into `TIP_BUTTONS`. The app
+/// UI-test hook (tests/ui/toolbar.ps1): wparam = an index into `TIP_BUTTONS`. The app
 /// hovers that chrome button as a mouse move would (`set_hover`), and answers 0 when
-/// the button does not show, else a global atom with its tooltip text in bits 0..16
-/// and the client x and y of its middle in bits 16..32 and 32..48. The caller deletes the atom.
+/// the button does not show or has no tooltip now, else a global atom with its tooltip
+/// text ("title\ntext") in bits 0..16 and the client x and y of its middle in bits
+/// 16..32 and 32..48. The caller deletes the atom. lparam 1 also shows the real
+/// tooltip under the button at once (a tracking tool, for screenshots): no real
+/// cursor is over the window, so the hover delay never ends. The next hover change hides it.
 const WM_CHROME_TIP: u32 = WM_APP + 62;
 /// The id of the one tool of the chrome tooltip.
 const CHROME_TIP_ID: usize = 1;
+/// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
+const CHROME_TIP_TRACK_ID: usize = 2;
 /// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
-const TIP_BUTTONS: [Hit; 10] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane];
+const TIP_BUTTONS: [Hit; 13] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2)];
+/// The width at which line 2 of a chrome tooltip wraps, at 96 DPI.
+const CHROME_TIP_WIDTH: i32 = 320;
 
 /// The tooltip of the chrome buttons, with one tool on the owner. Its rect follows
 /// the hovered button (`move_chrome_tip`) and its text comes from TTN_GETDISPINFOW.
@@ -554,6 +561,10 @@ pub struct App {
     chrome_tip: HWND,
     /// The text that the tooltip shows now, kept alive for TTN_GETDISPINFOW.
     chrome_tip_text: Vec<u16>,
+    /// The title (line 1) that the chrome tooltip has now, so TTM_SETTITLEW goes only on a change.
+    chrome_tip_title: String,
+    /// WM_CHROME_TIP with lparam 1 shows the tooltip as a tracking tool until the next hover change.
+    chrome_tip_tracking: bool,
     vim: vim::VimState,
     /// Files pinned to the taskbar jump list, as jumplist::pin_key keys. Read again
     /// from the jump list when the window becomes active (refresh_pins).
@@ -649,6 +660,8 @@ impl App {
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
             chrome_tip: std::ptr::null_mut(),
             chrome_tip_text: Vec::new(),
+            chrome_tip_title: String::new(),
+            chrome_tip_tracking: false,
             session_dir: std::path::PathBuf::new(),
             vim: vim::VimState::default(),
             pinned_paths: std::collections::HashSet::new(),
@@ -767,6 +780,8 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
             chrome_tip: std::ptr::null_mut(),
             chrome_tip_text: Vec::new(),
+            chrome_tip_title: String::new(),
+            chrome_tip_tracking: false,
             session_dir: match session::default_session_dir() {
                 Some(root) => session::own_session_dir(&root),
                 None => {
@@ -821,6 +836,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         }
         a.gutter = Gutter::create(hwnd);
         a.chrome_tip = create_chrome_tip(hwnd);
+        a.style_chrome_tip();
         if a.settings.folder_pane {
             // The pane comes back with a root that still exists. If the saved
             // root is gone, the pane stays on and the first file opened roots it.
@@ -875,6 +891,13 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
 }
 
 fn accelerators(global: bool) -> HACCEL {
+    let table: Vec<ACCEL> = accel_list(global).iter().map(|&(f, k, cmd)| ACCEL { fVirt: f, key: k, cmd }).collect();
+    unsafe { CreateAcceleratorTableW(table.as_ptr(), table.len() as i32) }
+}
+
+/// The accelerator table: (FVIRTKEY flags, key, command). The chrome tooltips
+/// name some of these keys (`chrome::tip_shortcut`); a test checks them here.
+fn accel_list(global: bool) -> Vec<(u8, u16, u16)> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     let c = FVIRTKEY | FCONTROL;
     let cs = c | FSHIFT;
@@ -929,8 +952,7 @@ fn accelerators(global: bool) -> HACCEL {
             (c, VK_NUMPAD0, IDM_ZOOM_RESET),
         ]);
     }
-    let table: Vec<ACCEL> = list.iter().map(|&(f, k, cmd)| ACCEL { fVirt: f, key: k, cmd }).collect();
-    unsafe { CreateAcceleratorTableW(table.as_ptr(), table.len() as i32) }
+    list
 }
 
 /// Milliseconds since Windows started.
@@ -2474,20 +2496,70 @@ impl App {
         let r = self.chrome.tooltip(i18n::tr(), hit).and_then(|_| self.chrome.button_rect(&l, hit)).unwrap_or(RECT { left: 0, top: 0, right: 0, bottom: 0 });
         unsafe {
             SendMessageW(self.chrome_tip, TTM_POP, 0, 0);
-            let mut ti: TTTOOLINFOW = std::mem::zeroed();
-            ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
-            ti.hwnd = self.hwnd;
-            ti.uId = CHROME_TIP_ID;
+            if self.chrome_tip_tracking {
+                // End the test hook's tracking tool.
+                self.chrome_tip_tracking = false;
+                let mut tt = self.chrome_tool();
+                tt.uId = CHROME_TIP_TRACK_ID;
+                SendMessageW(self.chrome_tip, TTM_TRACKACTIVATE, 0, &tt as *const TTTOOLINFOW as isize);
+                SendMessageW(self.chrome_tip, TTM_DELTOOLW, 0, &tt as *const TTTOOLINFOW as isize);
+            }
+            let mut ti = self.chrome_tool();
             ti.rect = r;
             SendMessageW(self.chrome_tip, TTM_NEWTOOLRECTW, 0, &ti as *const TTTOOLINFOW as isize);
         }
     }
 
+    /// The one tool of the chrome tooltip, with its text from TTN_GETDISPINFOW.
+    fn chrome_tool(&self) -> TTTOOLINFOW {
+        let mut ti: TTTOOLINFOW = unsafe { std::mem::zeroed() };
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.hwnd = self.hwnd;
+        ti.uId = CHROME_TIP_ID;
+        ti.lpszText = -1isize as *mut u16; // LPSTR_TEXTCALLBACKW
+        ti
+    }
+
+    /// The look of the chrome tooltip: line 2 wraps at CHROME_TIP_WIDTH (scaled
+    /// for the DPI), and the colors follow the app's theme. At the start, on a
+    /// theme change and on a DPI change.
+    fn style_chrome_tip(&self) {
+        if self.chrome_tip.is_null() {
+            return;
+        }
+        theme::apply_control(self.chrome_tip, "DarkMode_Explorer");
+        let w = self.s(CHROME_TIP_WIDTH);
+        unsafe { SendMessageW(self.chrome_tip, TTM_SETMAXTIPWIDTH, 0, w as isize) };
+    }
+
+    /// Hide the chrome tooltip at once and keep it off while a menu is open.
+    fn suspend_chrome_tip(&mut self, off: bool) {
+        if self.chrome_tip.is_null() {
+            return;
+        }
+        unsafe {
+            if off {
+                self.move_chrome_tip();
+                // TTM_POP fades the tip out for about 0.5 s, over the open menu.
+                ShowWindow(self.chrome_tip, SW_HIDE);
+            }
+            SendMessageW(self.chrome_tip, TTM_ACTIVATE, (!off) as usize, 0);
+        }
+    }
+
     /// The text of the chrome tooltip now (TTN_GETDISPINFOW): the state and the
     /// language of the moment, so a pin or a language change shows at once.
+    /// Line 1 goes in the tooltip's title, which Windows draws bold above line 2.
+    /// The tooltip asks for the text before it measures the title and itself.
     fn chrome_tip_text(&mut self) -> *mut u16 {
-        let text = self.chrome.tooltip(i18n::tr(), self.chrome.hover).unwrap_or_default();
-        self.chrome_tip_text = wide(&text);
+        let tip = self.chrome.tooltip(i18n::tr(), self.chrome.hover);
+        let (title, text) = tip.map_or((String::new(), ""), |t| (t.title, t.text));
+        if title != self.chrome_tip_title && !self.chrome_tip.is_null() {
+            let w = wide(&title);
+            unsafe { SendMessageW(self.chrome_tip, TTM_SETTITLEW, TTI_NONE as usize, w.as_ptr() as isize) };
+            self.chrome_tip_title = title;
+        }
+        self.chrome_tip_text = wide(text);
         self.chrome_tip_text.as_mut_ptr()
     }
 
@@ -2506,7 +2578,8 @@ impl App {
     }
 
     /// WM_CHROME_TIP: hover button `k` of `TIP_BUTTONS` and give its tooltip back.
-    fn test_chrome_tip(&mut self, k: usize) -> isize {
+    /// `show` also shows the real tooltip under the button, as a tracking tool.
+    fn test_chrome_tip(&mut self, k: usize, show: bool) -> isize {
         let Some(&hit) = TIP_BUTTONS.get(k) else { return 0 };
         let hit = if let Hit::TabClose(_) = hit { Hit::TabClose(self.cur) } else { hit };
         let l = self.chrome_layout();
@@ -2516,7 +2589,21 @@ impl App {
             return 0;
         }
         self.set_hover(hit);
-        let w = wide(&text);
+        if show && !self.chrome_tip.is_null() {
+            unsafe {
+                let mut ti = self.chrome_tool();
+                ti.uId = CHROME_TIP_TRACK_ID;
+                ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+                ti.rect = r;
+                SendMessageW(self.chrome_tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as isize);
+                let mut pt = POINT { x: r.left, y: r.bottom + self.s(4) };
+                ClientToScreen(self.hwnd, &mut pt);
+                SendMessageW(self.chrome_tip, TTM_TRACKPOSITION, 0, ((pt.x & 0xFFFF) | ((pt.y & 0xFFFF) << 16)) as isize);
+                SendMessageW(self.chrome_tip, TTM_TRACKACTIVATE, 1, &ti as *const TTTOOLINFOW as isize);
+            }
+            self.chrome_tip_tracking = true;
+        }
+        let w = wide(&text.joined());
         let atom = unsafe { windows_sys::Win32::System::DataExchange::GlobalAddAtomW(w.as_ptr()) };
         if atom == 0 {
             return 0;
@@ -4378,6 +4465,7 @@ impl App {
             self.apply_backdrop();
         }
         self.explorer.apply_theme();
+        self.style_chrome_tip();
         for (i, d) in self.docs.iter().enumerate() {
             theme::apply_control(d.edit, "DarkMode_Explorer");
             if !d.preview.is_null() {
@@ -4439,6 +4527,8 @@ impl App {
             self.chrome.open_menu = Some(i);
             self.chrome.show_accel = keyboard;
             self.chrome.hover = Hit::Nothing;
+            // A click or the Alt key opened a menu: its tooltip goes at once.
+            self.suspend_chrome_tip(true);
             self.invalidate_chrome();
             unsafe { UpdateWindow(self.hwnd) };
             let l = self.chrome_layout();
@@ -4466,6 +4556,7 @@ impl App {
         }
         self.chrome.open_menu = None;
         self.chrome.show_accel = false;
+        self.suspend_chrome_tip(false);
         self.invalidate_chrome();
         if picked != 0 {
             self.command(picked as u16);
@@ -6233,7 +6324,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.filter_key(wparam as u16);
             0
         }
-        WM_CHROME_TIP => a.test_chrome_tip(wparam),
+        WM_CHROME_TIP => a.test_chrome_tip(wparam, lparam == 1),
         WM_OPEN_LINK => {
             let url = *Box::from_raw(lparam as *mut String);
             a.open_link(&url);
@@ -6369,6 +6460,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let r = &*(lparam as *const RECT);
             SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             a.chrome.set_dpi(a.dpi);
+            a.style_chrome_tip();
             a.status.set_dpi(a.dpi);
             a.explorer.set_dpi(a.dpi);
             for d in &a.docs {
@@ -7336,4 +7428,60 @@ mod viewer_routing_tests {
     }
 
 
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+
+    /// "Ctrl+Shift+M" as an accelerator entry's (flags, key).
+    fn parse_key(s: &str) -> (u8, u16) {
+        let mut flags = FVIRTKEY;
+        let mut key = 0;
+        for part in s.split('+') {
+            match part {
+                "Ctrl" => flags |= FCONTROL,
+                "Shift" => flags |= FSHIFT,
+                "Alt" => flags |= FALT,
+                k if k.len() == 1 => key = k.as_bytes()[0].to_ascii_uppercase() as u16,
+                k => panic!("unknown key {k:?} in {s:?}"),
+            }
+        }
+        (flags, key)
+    }
+
+    /// Each shortcut that a chrome tooltip shows is a real key: an entry of the
+    /// accelerator table for the command that the button runs, or for Alt+F/E/V
+    /// the mnemonic of that menu in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
+    #[test]
+    fn tooltip_shortcuts_match_the_accelerator_table() {
+        let table = accel_list(false);
+        let mut checked = 0;
+        for hit in TIP_BUTTONS {
+            let Some(key) = chrome::tip_shortcut(hit) else { continue };
+            checked += 1;
+            if let Hit::Menu(i) = hit {
+                let letter = key.strip_prefix("Alt+").unwrap_or_else(|| panic!("{hit:?}: a menu shows Alt+letter, not {key:?}"));
+                for lang in [i18n::Lang::En, i18n::Lang::ZhCn] {
+                    let s = i18n::strings_for(lang);
+                    let label = [s.menu_file, s.menu_edit, s.menu_view][i];
+                    assert!(label.contains(&format!("&{letter}")), "{lang:?}: menu {i} ({label:?}) has the mnemonic {letter}");
+                }
+                continue;
+            }
+            let cmd = match hit {
+                Hit::Pane => IDM_FOLDER_PANE,
+                Hit::NewTab => IDM_NEW,
+                Hit::TabClose(_) => IDM_CLOSE_TAB,
+                Hit::Preview => IDM_PREVIEW,
+                h => panic!("{h:?} shows {key:?}: add its command to this test"),
+            };
+            let (flags, vk) = parse_key(key);
+            assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
+        }
+        assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
+        for hit in [Hit::TabList, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
+            assert_eq!(chrome::tip_shortcut(hit), None, "{hit:?} has no shortcut of its own");
+        }
+    }
 }

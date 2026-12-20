@@ -171,10 +171,28 @@ pub struct Strings {
     pub btn_view_table: &'static str,
     pub btn_view_raw: &'static str,
     pub btn_set_default: &'static str,
-    /// Chrome tooltips that no menu item already holds (issue #124).
+    /// Toolbar tooltips (two lines): "name\nsentence". `chrome::tip_shortcut` puts
+    /// the shortcut after the name, so it can not differ from the accelerators.
+    pub tip_pane: &'static str,
+    pub tip_new_tab: &'static str,
     pub tip_tab_list: &'static str,
-    pub tip_settings: &'static str,
+    pub tip_close_tab: &'static str,
+    pub tip_menu_file: &'static str,
+    pub tip_menu_edit: &'static str,
+    pub tip_menu_view: &'static str,
     pub tip_set_default: &'static str,
+    pub tip_pin: &'static str,
+    pub tip_unpin: &'static str,
+    pub tip_line_numbers: &'static str,
+    pub tip_split_view: &'static str,
+    pub tip_settings: &'static str,
+    pub tip_mode_preview: &'static str,
+    pub tip_mode_edit: &'static str,
+    pub tip_mode_code: &'static str,
+    pub tip_mode_hex: &'static str,
+    pub tip_mode_image: &'static str,
+    pub tip_mode_table: &'static str,
+    pub tip_mode_raw: &'static str,
     /// Settings › Toolbar buttons: show or hide 3 menu-bar buttons (issue #125).
     pub settings_toolbar_buttons: &'static str,
     pub toolbar_btn_pin: &'static str,
@@ -685,9 +703,26 @@ pub const EN: Strings = Strings {
     btn_view_table: "View table",
     btn_view_raw: "View raw",
     btn_set_default: "Set as default",
-    tip_tab_list: "Show all tabs",
-    tip_settings: "Settings",
-    tip_set_default: "Make RE:Notepad the default app for text files",
+    tip_pane: "Folder pane\nShow or hide the list of files in this folder.",
+    tip_new_tab: "New tab\nOpen an empty tab for a new document.",
+    tip_tab_list: "Tab list\nSee every open tab and jump to one.",
+    tip_close_tab: "Close tab\nClose this tab. If it has unsaved changes, you are asked to save first.",
+    tip_menu_file: "File\nNew, open, save, print and recent files.",
+    tip_menu_edit: "Edit\nUndo, cut, copy, paste, find and replace, and go to a line.",
+    tip_menu_view: "View\nZoom, word wrap, line numbers, folder pane and preview.",
+    tip_set_default: "Set as default\nMake RE:Notepad open text files when you double-click them.",
+    tip_pin: "Pin to jump list\nKeep this file in the taskbar jump list, so you can open it fast.",
+    tip_unpin: "Unpin from jump list\nRemove this file from the taskbar jump list.",
+    tip_line_numbers: "Line numbers\nShow or hide the numbers at the left of each line.",
+    tip_split_view: "Split view\nShow panes side by side, to compare or edit two places at once.",
+    tip_settings: "Settings\nTheme, language, font, toolbar buttons and more.",
+    tip_mode_preview: "Preview\nShow this Markdown file as a formatted page.",
+    tip_mode_edit: "Edit\nGo back to editing the text of this file.",
+    tip_mode_code: "View code\nShow the source text of this file.",
+    tip_mode_hex: "View hex\nShow the raw bytes of this file in hexadecimal.",
+    tip_mode_image: "View image\nShow this file as a picture.",
+    tip_mode_table: "View table\nShow this file as a table with columns.",
+    tip_mode_raw: "View raw\nShow the plain text behind this view.",
     settings_toolbar_buttons: "Toolbar butto&ns",
     toolbar_btn_pin: "&Pin to jump list",
     toolbar_btn_line_numbers: "&Line numbers",
@@ -1178,9 +1213,26 @@ pub const ZH_CN: Strings = Strings {
     btn_view_table: "查看表格",
     btn_view_raw: "查看原文",
     btn_set_default: "设为默认应用",
-    tip_tab_list: "显示所有标签页",
-    tip_settings: "设置",
-    tip_set_default: "将 RE:Notepad 设为文本文件的默认应用",
+    tip_pane: "文件夹面板\n显示或隐藏此文件夹中的文件列表。",
+    tip_new_tab: "新建标签页\n打开一个空白标签页，用于新文档。",
+    tip_tab_list: "标签页列表\n查看所有打开的标签页，并跳转到其中一个。",
+    tip_close_tab: "关闭标签页\n关闭此标签页。如有未保存的更改，会先询问是否保存。",
+    tip_menu_file: "文件\n新建、打开、保存、打印和最近使用的文件。",
+    tip_menu_edit: "编辑\n撤销、剪切、复制、粘贴、查找和替换，以及转到行。",
+    tip_menu_view: "查看\n缩放、自动换行、行号、文件夹面板和预览。",
+    tip_set_default: "设为默认应用\n双击文本文件时使用 RE:Notepad 打开。",
+    tip_pin: "固定到跳转列表\n将此文件保留在任务栏跳转列表中，方便快速打开。",
+    tip_unpin: "从跳转列表取消固定\n将此文件从任务栏跳转列表中移除。",
+    tip_line_numbers: "行号\n显示或隐藏每行左侧的编号。",
+    tip_split_view: "分屏视图\n并排显示多个窗格，可同时对比或编辑两处内容。",
+    tip_settings: "设置\n主题、语言、字体、工具栏按钮等。",
+    tip_mode_preview: "预览\n将此 Markdown 文件显示为排版后的页面。",
+    tip_mode_edit: "编辑\n返回编辑此文件的文本。",
+    tip_mode_code: "查看代码\n显示此文件的源文本。",
+    tip_mode_hex: "查看十六进制\n以十六进制显示此文件的原始字节。",
+    tip_mode_image: "查看图片\n将此文件显示为图片。",
+    tip_mode_table: "查看表格\n将此文件显示为带列的表格。",
+    tip_mode_raw: "查看原文\n显示此视图背后的纯文本。",
     settings_toolbar_buttons: "工具栏按钮(&N)",
     toolbar_btn_pin: "固定到跳转列表(&P)",
     toolbar_btn_line_numbers: "行号(&L)",
@@ -1667,9 +1719,26 @@ mod tests {
             ("view_split_markdown", s.view_split_markdown),
             ("view_split_tabs", s.view_split_tabs),
             ("btn_preview", s.btn_preview),
+            ("tip_pane", s.tip_pane),
+            ("tip_new_tab", s.tip_new_tab),
             ("tip_tab_list", s.tip_tab_list),
-            ("tip_settings", s.tip_settings),
+            ("tip_close_tab", s.tip_close_tab),
+            ("tip_menu_file", s.tip_menu_file),
+            ("tip_menu_edit", s.tip_menu_edit),
+            ("tip_menu_view", s.tip_menu_view),
             ("tip_set_default", s.tip_set_default),
+            ("tip_pin", s.tip_pin),
+            ("tip_unpin", s.tip_unpin),
+            ("tip_line_numbers", s.tip_line_numbers),
+            ("tip_split_view", s.tip_split_view),
+            ("tip_settings", s.tip_settings),
+            ("tip_mode_preview", s.tip_mode_preview),
+            ("tip_mode_edit", s.tip_mode_edit),
+            ("tip_mode_code", s.tip_mode_code),
+            ("tip_mode_hex", s.tip_mode_hex),
+            ("tip_mode_image", s.tip_mode_image),
+            ("tip_mode_table", s.tip_mode_table),
+            ("tip_mode_raw", s.tip_mode_raw),
             ("settings_toolbar_buttons", s.settings_toolbar_buttons),
             ("toolbar_btn_pin", s.toolbar_btn_pin),
             ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers),
@@ -2127,9 +2196,26 @@ mod tests {
         for (name, val) in [
             ("btn_set_default", ZH_CN.btn_set_default),
             ("btn_preview", ZH_CN.btn_preview),
+            ("tip_pane", ZH_CN.tip_pane),
+            ("tip_new_tab", ZH_CN.tip_new_tab),
             ("tip_tab_list", ZH_CN.tip_tab_list),
-            ("tip_settings", ZH_CN.tip_settings),
+            ("tip_close_tab", ZH_CN.tip_close_tab),
+            ("tip_menu_file", ZH_CN.tip_menu_file),
+            ("tip_menu_edit", ZH_CN.tip_menu_edit),
+            ("tip_menu_view", ZH_CN.tip_menu_view),
             ("tip_set_default", ZH_CN.tip_set_default),
+            ("tip_pin", ZH_CN.tip_pin),
+            ("tip_unpin", ZH_CN.tip_unpin),
+            ("tip_line_numbers", ZH_CN.tip_line_numbers),
+            ("tip_split_view", ZH_CN.tip_split_view),
+            ("tip_settings", ZH_CN.tip_settings),
+            ("tip_mode_preview", ZH_CN.tip_mode_preview),
+            ("tip_mode_edit", ZH_CN.tip_mode_edit),
+            ("tip_mode_code", ZH_CN.tip_mode_code),
+            ("tip_mode_hex", ZH_CN.tip_mode_hex),
+            ("tip_mode_image", ZH_CN.tip_mode_image),
+            ("tip_mode_table", ZH_CN.tip_mode_table),
+            ("tip_mode_raw", ZH_CN.tip_mode_raw),
             ("settings_toolbar_buttons", ZH_CN.settings_toolbar_buttons),
             ("settings_tab_width", ZH_CN.settings_tab_width),
             ("status_indent_spaces", ZH_CN.status_indent_spaces),
@@ -2365,6 +2451,32 @@ mod tests {
         // EN docx too-large assembly stays byte-identical.
         let en_big = format!("{}{}{}{}{}{}{}", EN.docx_entry_prefix, "word/document.xml", EN.docx_too_large_mid_size, 999, EN.docx_too_large_mid_after_size, 4096, EN.docx_too_large_suffix);
         assert_eq!(en_big, "Entry word/document.xml is too large (999) to open safely (limit 4096 bytes of XML).");
+    }
+
+    /// Each toolbar tooltip has two lines in each language: a name, then one
+    /// sentence that ends with a full stop. No mnemonic, tab or shortcut.
+    #[test]
+    fn every_toolbar_tooltip_has_a_name_and_a_sentence() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        for (lang, s) in [(Lang::En, &EN), (Lang::ZhCn, &ZH_CN)] {
+            let tips: Vec<_> = all_entries(s).into_iter().filter(|(k, _)| k.starts_with("tip_") && !k.ends_with("_jumplist")).collect();
+            assert_eq!(tips.len(), 20, "{lang:?}: the toolbar has 20 tooltip texts");
+            for (k, v) in tips {
+                let lines: Vec<&str> = v.split('\n').collect();
+                assert_eq!(lines.len(), 2, "{lang:?} {k}: two lines: {v:?}");
+                let (name, sentence) = (lines[0], lines[1]);
+                assert!(!name.trim().is_empty() && name.trim() == name, "{lang:?} {k}: name {name:?}");
+                assert!(!name.contains(['&', '\t', '(', ')', '（', '）']), "{lang:?} {k}: the name has no mnemonic or shortcut: {name:?}");
+                assert!(!sentence.contains(['&', '\t']), "{lang:?} {k}: {sentence:?}");
+                let stop = if lang == Lang::En { '.' } else { '。' };
+                assert!(sentence.ends_with(stop), "{lang:?} {k}: the sentence ends with {stop:?}: {sentence:?}");
+                if lang == Lang::ZhCn {
+                    assert!(has_cjk(name) && has_cjk(sentence), "{k}: the zh-CN tooltip is in Chinese: {v:?}");
+                }
+            }
+        }
+        assert_ne!(EN.tip_pin, EN.tip_unpin);
+        assert_ne!(ZH_CN.tip_pin, ZH_CN.tip_unpin);
     }
 
     #[test]

@@ -274,31 +274,36 @@ pub struct Chrome {
     first_tab: usize,
 }
 
-/// A menu item's text as a tooltip: no mnemonic, no "...", and the shortcut in
-/// parentheses. "&Close tab\tCtrl+W" and "关闭标签页(&C)\tCtrl+W" become
-/// "Close tab (Ctrl+W)" and "关闭标签页 (Ctrl+W)".
-pub fn menu_tip(item: &str) -> String {
-    let (label, key) = item.split_once('\t').unwrap_or((item, ""));
-    let chars: Vec<char> = label.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            // A CJK label's "(&X)" mnemonic goes as a whole.
-            '(' if chars.get(i + 1) == Some(&'&') && chars.get(i + 3) == Some(&')') => i += 4,
-            '&' if chars.get(i + 1) == Some(&'&') => {
-                out.push('&');
-                i += 2;
-            }
-            '&' => i += 1,
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
+/// The shortcut of a chrome button, as its tooltip shows it after the name.
+/// Alt+F/E/V are the menu mnemonics. `app`'s tests check each one against the
+/// accelerator table and the menu labels.
+pub fn tip_shortcut(hit: Hit) -> Option<&'static str> {
+    match hit {
+        Hit::Pane => Some("Ctrl+B"),
+        Hit::NewTab => Some("Ctrl+N"),
+        Hit::TabClose(_) => Some("Ctrl+W"),
+        Hit::Menu(0) => Some("Alt+F"),
+        Hit::Menu(1) => Some("Alt+E"),
+        Hit::Menu(2) => Some("Alt+V"),
+        // IDM_PREVIEW toggles each mode: Markdown, image and table.
+        Hit::Preview => Some("Ctrl+Shift+M"),
+        _ => None,
     }
-    let out = out.trim().trim_end_matches("...").trim_end();
-    if key.is_empty() { out.to_string() } else { format!("{out} ({})", key.trim()) }
+}
+
+/// A chrome button's tooltip: the title (line 1, the name and the shortcut) and
+/// the text (line 2, one sentence).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub title: String,
+    pub text: &'static str,
+}
+
+impl Tip {
+    /// Both lines, as the UI-test hook gives them back.
+    pub fn joined(&self) -> String {
+        format!("{}\n{}", self.title, self.text)
+    }
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -573,26 +578,41 @@ impl Chrome {
         }
     }
 
-    /// The tooltip of a chrome button in the language of `s` (issue #124). The
-    /// File, Edit and View menus show their names, and the caption buttons get
-    /// Windows' own tooltips, so they have none here.
-    pub fn tooltip(&self, s: &crate::i18n::Strings, hit: Hit) -> Option<String> {
-        Some(match hit {
-            Hit::NewTab => menu_tip(s.file_new_tab),
-            Hit::TabList => s.tip_tab_list.to_string(),
-            Hit::TabClose(_) => menu_tip(s.file_close_tab),
-            Hit::Menu(SETTINGS_MENU) => s.tip_settings.to_string(),
+    /// The tooltip of a chrome button in the language of `s` (issue #124): the
+    /// Pin and mode buttons by their state. The menus have none while a menu is
+    /// open. The caption buttons get Windows' own tooltips, so they have none here.
+    pub fn tooltip(&self, s: &crate::i18n::Strings, hit: Hit) -> Option<Tip> {
+        let both = match hit {
+            Hit::Pane => s.tip_pane,
+            Hit::NewTab => s.tip_new_tab,
+            Hit::TabList => s.tip_tab_list,
+            Hit::TabClose(_) => s.tip_close_tab,
+            Hit::Menu(_) if self.open_menu.is_some() => return None,
+            Hit::Menu(0) => s.tip_menu_file,
+            Hit::Menu(1) => s.tip_menu_edit,
+            Hit::Menu(2) => s.tip_menu_view,
+            Hit::Menu(SETTINGS_MENU) => s.tip_settings,
             Hit::Preview => match self.preview? {
-                ModeButton::MarkdownPreview | ModeButton::MarkdownEdit => menu_tip(s.view_markdown_preview),
-                m => preview_labels_in(s)[m as usize].to_string(),
+                ModeButton::MarkdownPreview => s.tip_mode_preview,
+                ModeButton::MarkdownEdit => s.tip_mode_edit,
+                ModeButton::ViewCode => s.tip_mode_code,
+                ModeButton::ViewHex => s.tip_mode_hex,
+                ModeButton::ViewImage => s.tip_mode_image,
+                ModeButton::ViewTable => s.tip_mode_table,
+                ModeButton::ViewRaw => s.tip_mode_raw,
             },
-            Hit::LineNumbers => menu_tip(s.view_line_numbers),
-            Hit::SplitView => s.btn_split_view.to_string(),
-            Hit::Pin => (if self.pin == Some(true) { s.tip_unpin_jumplist } else { s.tip_pin_jumplist }).to_string(),
-            Hit::DefaultApp => s.tip_set_default.to_string(),
-            Hit::Pane => menu_tip(s.view_folder_pane),
+            Hit::LineNumbers => s.tip_line_numbers,
+            Hit::SplitView => s.tip_split_view,
+            Hit::Pin => if self.pin == Some(true) { s.tip_unpin } else { s.tip_pin },
+            Hit::DefaultApp => s.tip_set_default,
             _ => return None,
-        })
+        };
+        let (name, text) = both.split_once('\n')?;
+        let title = match tip_shortcut(hit) {
+            Some(key) => format!("{name} ({key})"),
+            None => name.to_string(),
+        };
+        Some(Tip { title, text })
     }
 
     pub fn hit(&self, l: &Layout, x: i32, y: i32) -> Hit {
@@ -1530,8 +1550,9 @@ mod tests {
         assert!(l2.preview.is_some(), "preview must not be crowded out by pin");
     }
 
-    /// Issue #124: every button of the tab strip and the menu bar has a
-    /// tooltip in English and in Chinese, and the hit at its center finds it.
+    /// Issue #124: every button of the tab strip and the menu bar, File, Edit
+    /// and View included, has a two-line tooltip in English and in Chinese, and
+    /// the hit at its center finds it.
     #[test]
     fn every_chrome_button_has_a_localized_tooltip() {
         use crate::i18n::{strings_for, Lang};
@@ -1548,6 +1569,9 @@ mod tests {
             Hit::NewTab,
             Hit::TabList,
             Hit::TabClose(tab0),
+            Hit::Menu(0),
+            Hit::Menu(1),
+            Hit::Menu(2),
             Hit::Menu(SETTINGS_MENU),
             Hit::Preview,
             Hit::LineNumbers,
@@ -1564,37 +1588,105 @@ mod tests {
                 let (x, y) = center(r);
                 assert_eq!(chrome.hit(&l, x, y), hit, "the center of {hit:?} hits it");
                 let tip = chrome.tooltip(s, hit).unwrap_or_else(|| panic!("{lang:?}: {hit:?} has no tooltip"));
-                assert!(!tip.trim().is_empty() && !tip.contains('&') && !tip.contains('\t'), "{lang:?} {hit:?}: {tip:?}");
-                if lang == Lang::ZhCn {
-                    assert!(has_cjk(&tip), "{hit:?}: the zh-CN tooltip is in Chinese: {tip:?}");
+                for line in [tip.title.as_str(), tip.text] {
+                    assert!(!line.trim().is_empty() && !line.contains(['&', '\t', '\n']), "{lang:?} {hit:?}: {tip:?}");
                 }
-            }
-            for m in 0..SETTINGS_MENU {
-                assert_eq!(chrome.tooltip(s, Hit::Menu(m)), None, "a text menu shows its name");
+                assert_eq!(tip.joined().lines().count(), 2, "{lang:?} {hit:?}: two lines");
+                if lang == Lang::ZhCn {
+                    assert!(has_cjk(&tip.title) && has_cjk(tip.text), "{hit:?}: the zh-CN tooltip is in Chinese: {tip:?}");
+                }
             }
             assert_eq!(chrome.tooltip(s, Hit::Tab(tab0)), None);
             assert_eq!(chrome.tooltip(s, Hit::Caption), None);
+            assert_eq!(chrome.tooltip(s, Hit::Close), None);
         }
         let (cx, cy) = center(chrome.button_rect(&l, Hit::TabClose(tab0)).unwrap());
         assert!(contains(&tab0_rect, cx, cy), "the close button is inside its tab");
-        let en = strings_for(Lang::En);
-        assert_eq!(chrome.tooltip(en, Hit::NewTab).as_deref(), Some("New tab (Ctrl+N)"));
-        assert_eq!(chrome.tooltip(en, Hit::Pane).as_deref(), Some("Folder pane (Ctrl+B)"));
-        chrome.pin = Some(true);
-        assert_eq!(chrome.tooltip(en, Hit::Pin).as_deref(), Some(en.tip_unpin_jumplist));
-        chrome.preview = Some(ModeButton::ViewHex);
-        assert_eq!(chrome.tooltip(en, Hit::Preview).as_deref(), Some(en.btn_view_hex));
         chrome.preview = None;
-        assert_eq!(chrome.tooltip(en, Hit::Preview), None);
+        assert_eq!(chrome.tooltip(strings_for(Lang::En), Hit::Preview), None);
     }
 
+    /// The menus show no tooltip while a menu is open (a click or the Alt key
+    /// opened it), and show it again when it closes.
     #[test]
-    fn menu_tip_drops_mnemonics_and_keeps_the_shortcut() {
-        assert_eq!(menu_tip("&Close tab\tCtrl+W"), "Close tab (Ctrl+W)");
-        assert_eq!(menu_tip("关闭标签页(&C)\tCtrl+W"), "关闭标签页 (Ctrl+W)");
-        assert_eq!(menu_tip("&Line numbers"), "Line numbers");
-        assert_eq!(menu_tip("F&ont..."), "Font");
-        assert_eq!(menu_tip("Save && quit"), "Save & quit");
+    fn menu_tooltips_hide_while_a_menu_is_open() {
+        let s = crate::i18n::strings_for(crate::i18n::Lang::En);
+        let mut chrome = Chrome::new(96);
+        for open in [0, 2, SETTINGS_MENU] {
+            chrome.open_menu = Some(open);
+            for m in 0..=SETTINGS_MENU {
+                assert_eq!(chrome.tooltip(s, Hit::Menu(m)), None, "menu {m} while menu {open} is open");
+            }
+            assert!(chrome.tooltip(s, Hit::NewTab).is_some(), "the other buttons keep theirs");
+        }
+        chrome.open_menu = None;
+        assert_eq!(chrome.tooltip(s, Hit::Menu(0)).map(|t| t.title).as_deref(), Some("File (Alt+F)"));
+    }
+
+    /// The exact text that the owner approved on 2026-12-20, by button and state.
+    /// The 5 non-Markdown mode buttons also show Ctrl+Shift+M: IDM_PREVIEW
+    /// toggles the image and table views too, and the approved text had no key.
+    #[test]
+    fn chrome_tooltips_show_the_approved_text() {
+        use crate::i18n::{strings_for, Lang};
+        let approved: &[(&str, &str, &str, &str, &str)] = &[
+            ("Pane", "Folder pane (Ctrl+B)", "Show or hide the list of files in this folder.", "文件夹面板 (Ctrl+B)", "显示或隐藏此文件夹中的文件列表。"),
+            ("NewTab", "New tab (Ctrl+N)", "Open an empty tab for a new document.", "新建标签页 (Ctrl+N)", "打开一个空白标签页，用于新文档。"),
+            ("TabList", "Tab list", "See every open tab and jump to one.", "标签页列表", "查看所有打开的标签页，并跳转到其中一个。"),
+            ("TabClose", "Close tab (Ctrl+W)", "Close this tab. If it has unsaved changes, you are asked to save first.", "关闭标签页 (Ctrl+W)", "关闭此标签页。如有未保存的更改，会先询问是否保存。"),
+            ("File", "File (Alt+F)", "New, open, save, print and recent files.", "文件 (Alt+F)", "新建、打开、保存、打印和最近使用的文件。"),
+            ("Edit", "Edit (Alt+E)", "Undo, cut, copy, paste, find and replace, and go to a line.", "编辑 (Alt+E)", "撤销、剪切、复制、粘贴、查找和替换，以及转到行。"),
+            ("View", "View (Alt+V)", "Zoom, word wrap, line numbers, folder pane and preview.", "查看 (Alt+V)", "缩放、自动换行、行号、文件夹面板和预览。"),
+            ("DefaultApp", "Set as default", "Make RE:Notepad open text files when you double-click them.", "设为默认应用", "双击文本文件时使用 RE:Notepad 打开。"),
+            ("Pin", "Pin to jump list", "Keep this file in the taskbar jump list, so you can open it fast.", "固定到跳转列表", "将此文件保留在任务栏跳转列表中，方便快速打开。"),
+            ("Unpin", "Unpin from jump list", "Remove this file from the taskbar jump list.", "从跳转列表取消固定", "将此文件从任务栏跳转列表中移除。"),
+            ("LineNumbers", "Line numbers", "Show or hide the numbers at the left of each line.", "行号", "显示或隐藏每行左侧的编号。"),
+            ("SplitView", "Split view", "Show panes side by side, to compare or edit two places at once.", "分屏视图", "并排显示多个窗格，可同时对比或编辑两处内容。"),
+            ("Settings", "Settings", "Theme, language, font, toolbar buttons and more.", "设置", "主题、语言、字体、工具栏按钮等。"),
+            ("MarkdownPreview", "Preview (Ctrl+Shift+M)", "Show this Markdown file as a formatted page.", "预览 (Ctrl+Shift+M)", "将此 Markdown 文件显示为排版后的页面。"),
+            ("MarkdownEdit", "Edit (Ctrl+Shift+M)", "Go back to editing the text of this file.", "编辑 (Ctrl+Shift+M)", "返回编辑此文件的文本。"),
+            ("ViewCode", "View code (Ctrl+Shift+M)", "Show the source text of this file.", "查看代码 (Ctrl+Shift+M)", "显示此文件的源文本。"),
+            ("ViewHex", "View hex (Ctrl+Shift+M)", "Show the raw bytes of this file in hexadecimal.", "查看十六进制 (Ctrl+Shift+M)", "以十六进制显示此文件的原始字节。"),
+            ("ViewImage", "View image (Ctrl+Shift+M)", "Show this file as a picture.", "查看图片 (Ctrl+Shift+M)", "将此文件显示为图片。"),
+            ("ViewTable", "View table (Ctrl+Shift+M)", "Show this file as a table with columns.", "查看表格 (Ctrl+Shift+M)", "将此文件显示为带列的表格。"),
+            ("ViewRaw", "View raw (Ctrl+Shift+M)", "Show the plain text behind this view.", "查看原文 (Ctrl+Shift+M)", "显示此视图背后的纯文本。"),
+        ];
+        let mut chrome = Chrome::new(96);
+        for &(name, en_title, en_text, zh_title, zh_text) in approved {
+            chrome.pin = Some(name == "Unpin");
+            let mode = [
+                ("MarkdownPreview", ModeButton::MarkdownPreview),
+                ("MarkdownEdit", ModeButton::MarkdownEdit),
+                ("ViewCode", ModeButton::ViewCode),
+                ("ViewHex", ModeButton::ViewHex),
+                ("ViewImage", ModeButton::ViewImage),
+                ("ViewTable", ModeButton::ViewTable),
+                ("ViewRaw", ModeButton::ViewRaw),
+            ]
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, m)| m);
+            chrome.preview = mode;
+            let hit = match name {
+                "Pane" => Hit::Pane,
+                "NewTab" => Hit::NewTab,
+                "TabList" => Hit::TabList,
+                "TabClose" => Hit::TabClose(0),
+                "File" => Hit::Menu(0),
+                "Edit" => Hit::Menu(1),
+                "View" => Hit::Menu(2),
+                "DefaultApp" => Hit::DefaultApp,
+                "Pin" | "Unpin" => Hit::Pin,
+                "LineNumbers" => Hit::LineNumbers,
+                "SplitView" => Hit::SplitView,
+                "Settings" => Hit::Menu(SETTINGS_MENU),
+                _ => Hit::Preview,
+            };
+            for (lang, title, text) in [(Lang::En, en_title, en_text), (Lang::ZhCn, zh_title, zh_text)] {
+                let tip = chrome.tooltip(strings_for(lang), hit).unwrap_or_else(|| panic!("{lang:?} {name}: no tooltip"));
+                assert_eq!((tip.title.as_str(), tip.text), (title, text), "{lang:?} {name}");
+            }
+        }
     }
 
     /// Issue #125: a hidden Pin, Line numbers or Split view button leaves the
