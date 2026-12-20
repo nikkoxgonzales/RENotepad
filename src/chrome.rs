@@ -101,7 +101,9 @@ pub enum ModeButton {
     ViewRaw = 6,
 }
 fn preview_labels() -> [&'static str; 7] {
-    let s = crate::i18n::tr();
+    preview_labels_in(crate::i18n::tr())
+}
+fn preview_labels_in(s: &crate::i18n::Strings) -> [&'static str; 7] {
     [
         s.btn_preview,
         s.btn_edit,
@@ -245,6 +247,8 @@ pub struct Chrome {
     pub line_numbers: Option<bool>,
     /// True when any split view layout is active.
     pub split_active: bool,
+    /// The split view button shows (Settings › Toolbar buttons).
+    pub split_btn: bool,
     /// Some(pinned) shows the Pin to Jump List button; None hides it (unsaved tab).
     pub pin: Option<bool>,
     /// Some(on) shows the folder pane button; on draws its "close" glyph.
@@ -268,6 +272,33 @@ pub struct Chrome {
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
+}
+
+/// A menu item's text as a tooltip: no mnemonic, no "...", and the shortcut in
+/// parentheses. "&Close tab\tCtrl+W" and "关闭标签页(&C)\tCtrl+W" become
+/// "Close tab (Ctrl+W)" and "关闭标签页 (Ctrl+W)".
+pub fn menu_tip(item: &str) -> String {
+    let (label, key) = item.split_once('\t').unwrap_or((item, ""));
+    let chars: Vec<char> = label.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            // A CJK label's "(&X)" mnemonic goes as a whole.
+            '(' if chars.get(i + 1) == Some(&'&') && chars.get(i + 3) == Some(&')') => i += 4,
+            '&' if chars.get(i + 1) == Some(&'&') => {
+                out.push('&');
+                i += 2;
+            }
+            '&' => i += 1,
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    let out = out.trim().trim_end_matches("...").trim_end();
+    if key.is_empty() { out.to_string() } else { format!("{out} ({})", key.trim()) }
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -342,6 +373,7 @@ impl Chrome {
             show_default_btn: false,
             line_numbers: None,
             split_active: false,
+            split_btn: true,
             pin: None,
             pane: None,
             hover: Hit::Nothing,
@@ -484,11 +516,11 @@ impl Chrome {
             x += w + s(MENU_GAP);
         }
         menus[SETTINGS_MENU] = rect(width - s(44), y0, width - s(8), y1);
-        let split_view = {
+        let split_view = self.split_btn.then(|| {
             let right = menus[SETTINGS_MENU].left - s(MENU_GAP);
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
-        };
+        }).flatten();
         let line_numbers = self.line_numbers.and_then(|_| {
             let anchor = split_view.map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
@@ -522,6 +554,45 @@ impl Chrome {
         let cy = (tab.top + tab.bottom) / 2;
         let h = self.s(12);
         rect(cx - h, cy - h, cx + h, cy + h)
+    }
+
+    /// The rectangle of a chrome button in `l`, for its tooltip. None when it does not show.
+    pub fn button_rect(&self, l: &Layout, hit: Hit) -> Option<RECT> {
+        match hit {
+            Hit::NewTab => Some(l.new_tab),
+            Hit::TabList => Some(l.tab_list),
+            Hit::TabClose(i) => l.tabs.iter().find(|(k, _)| *k == i).map(|(_, r)| self.tab_close_rect(r)),
+            Hit::Menu(i) => l.menus.get(i).copied(),
+            Hit::Preview => l.preview,
+            Hit::LineNumbers => l.line_numbers,
+            Hit::SplitView => l.split_view,
+            Hit::Pin => l.pin,
+            Hit::DefaultApp => l.default_btn,
+            Hit::Pane => l.pane,
+            _ => None,
+        }
+    }
+
+    /// The tooltip of a chrome button in the language of `s` (issue #124). The
+    /// File, Edit and View menus show their names, and the caption buttons get
+    /// Windows' own tooltips, so they have none here.
+    pub fn tooltip(&self, s: &crate::i18n::Strings, hit: Hit) -> Option<String> {
+        Some(match hit {
+            Hit::NewTab => menu_tip(s.file_new_tab),
+            Hit::TabList => s.tip_tab_list.to_string(),
+            Hit::TabClose(_) => menu_tip(s.file_close_tab),
+            Hit::Menu(SETTINGS_MENU) => s.tip_settings.to_string(),
+            Hit::Preview => match self.preview? {
+                ModeButton::MarkdownPreview | ModeButton::MarkdownEdit => menu_tip(s.view_markdown_preview),
+                m => preview_labels_in(s)[m as usize].to_string(),
+            },
+            Hit::LineNumbers => menu_tip(s.view_line_numbers),
+            Hit::SplitView => s.btn_split_view.to_string(),
+            Hit::Pin => (if self.pin == Some(true) { s.tip_unpin_jumplist } else { s.tip_pin_jumplist }).to_string(),
+            Hit::DefaultApp => s.tip_set_default.to_string(),
+            Hit::Pane => menu_tip(s.view_folder_pane),
+            _ => return None,
+        })
     }
 
     pub fn hit(&self, l: &Layout, x: i32, y: i32) -> Hit {
@@ -1457,6 +1528,111 @@ mod tests {
         let narrow_w = view_right + pr_w + 36 + 36 + 44 + 8 * 5 + 4;
         let l2 = chrome.layout(narrow_w, 2, 0);
         assert!(l2.preview.is_some(), "preview must not be crowded out by pin");
+    }
+
+    /// Issue #124: every button of the tab strip and the menu bar has a
+    /// tooltip in English and in Chinese, and the hit at its center finds it.
+    #[test]
+    fn every_chrome_button_has_a_localized_tooltip() {
+        use crate::i18n::{strings_for, Lang};
+        let mut chrome = Chrome::new(96);
+        chrome.pane = Some(false);
+        chrome.line_numbers = Some(true);
+        chrome.preview = Some(ModeButton::MarkdownPreview);
+        chrome.pin = Some(false);
+        chrome.show_default_btn = true;
+        let l = chrome.layout(1400, 2, 0);
+        let center = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let (tab0, tab0_rect) = l.tabs[0];
+        let buttons = [
+            Hit::NewTab,
+            Hit::TabList,
+            Hit::TabClose(tab0),
+            Hit::Menu(SETTINGS_MENU),
+            Hit::Preview,
+            Hit::LineNumbers,
+            Hit::SplitView,
+            Hit::Pin,
+            Hit::DefaultApp,
+            Hit::Pane,
+        ];
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        for lang in [Lang::En, Lang::ZhCn] {
+            let s = strings_for(lang);
+            for hit in buttons {
+                let r = chrome.button_rect(&l, hit).unwrap_or_else(|| panic!("{hit:?} must show at 1400 px"));
+                let (x, y) = center(r);
+                assert_eq!(chrome.hit(&l, x, y), hit, "the center of {hit:?} hits it");
+                let tip = chrome.tooltip(s, hit).unwrap_or_else(|| panic!("{lang:?}: {hit:?} has no tooltip"));
+                assert!(!tip.trim().is_empty() && !tip.contains('&') && !tip.contains('\t'), "{lang:?} {hit:?}: {tip:?}");
+                if lang == Lang::ZhCn {
+                    assert!(has_cjk(&tip), "{hit:?}: the zh-CN tooltip is in Chinese: {tip:?}");
+                }
+            }
+            for m in 0..SETTINGS_MENU {
+                assert_eq!(chrome.tooltip(s, Hit::Menu(m)), None, "a text menu shows its name");
+            }
+            assert_eq!(chrome.tooltip(s, Hit::Tab(tab0)), None);
+            assert_eq!(chrome.tooltip(s, Hit::Caption), None);
+        }
+        let (cx, cy) = center(chrome.button_rect(&l, Hit::TabClose(tab0)).unwrap());
+        assert!(contains(&tab0_rect, cx, cy), "the close button is inside its tab");
+        let en = strings_for(Lang::En);
+        assert_eq!(chrome.tooltip(en, Hit::NewTab).as_deref(), Some("New tab (Ctrl+N)"));
+        assert_eq!(chrome.tooltip(en, Hit::Pane).as_deref(), Some("Folder pane (Ctrl+B)"));
+        chrome.pin = Some(true);
+        assert_eq!(chrome.tooltip(en, Hit::Pin).as_deref(), Some(en.tip_unpin_jumplist));
+        chrome.preview = Some(ModeButton::ViewHex);
+        assert_eq!(chrome.tooltip(en, Hit::Preview).as_deref(), Some(en.btn_view_hex));
+        chrome.preview = None;
+        assert_eq!(chrome.tooltip(en, Hit::Preview), None);
+    }
+
+    #[test]
+    fn menu_tip_drops_mnemonics_and_keeps_the_shortcut() {
+        assert_eq!(menu_tip("&Close tab\tCtrl+W"), "Close tab (Ctrl+W)");
+        assert_eq!(menu_tip("关闭标签页(&C)\tCtrl+W"), "关闭标签页 (Ctrl+W)");
+        assert_eq!(menu_tip("&Line numbers"), "Line numbers");
+        assert_eq!(menu_tip("F&ont..."), "Font");
+        assert_eq!(menu_tip("Save && quit"), "Save & quit");
+    }
+
+    /// Issue #125: a hidden Pin, Line numbers or Split view button leaves the
+    /// layout and the hit test, and the other buttons move right into its place.
+    #[test]
+    fn hidden_toolbar_buttons_leave_the_layout_and_the_hit_test() {
+        let mut chrome = Chrome::new(96);
+        chrome.pane = Some(false);
+        chrome.preview = Some(ModeButton::MarkdownPreview);
+        chrome.line_numbers = Some(true);
+        chrome.pin = Some(false);
+        let all = chrome.layout(1200, 1, 0);
+        let (pin, ln, sp, pr) = (all.pin.unwrap(), all.line_numbers.unwrap(), all.split_view.unwrap(), all.preview.unwrap());
+
+        chrome.split_btn = false;
+        let l = chrome.layout(1200, 1, 0);
+        assert!(l.split_view.is_none());
+        assert_eq!(chrome.hit(&l, (sp.left + sp.right) / 2, (sp.top + sp.bottom) / 2), Hit::LineNumbers, "line numbers moves into the split view place");
+        chrome.split_btn = true;
+
+        chrome.line_numbers = None; // the app does this when the setting hides it
+        let l = chrome.layout(1200, 1, 0);
+        assert!(l.line_numbers.is_none());
+        assert_eq!(chrome.hit(&l, (ln.left + ln.right) / 2, (ln.top + ln.bottom) / 2), Hit::Preview);
+        chrome.line_numbers = Some(true);
+
+        chrome.pin = None;
+        let l = chrome.layout(1200, 1, 0);
+        assert!(l.pin.is_none());
+        assert_eq!(chrome.hit(&l, (pin.left + pin.right) / 2, (pin.top + pin.bottom) / 2), Hit::Nothing);
+        let p = l.preview.unwrap();
+        assert_eq!((p.left, p.right), (pr.left, pr.right), "preview stays where it was");
+
+        chrome.split_btn = false;
+        chrome.line_numbers = None;
+        let l = chrome.layout(1200, 1, 0);
+        assert!(l.pin.is_none() && l.line_numbers.is_none() && l.split_view.is_none());
+        assert!(l.preview.unwrap().right < l.menus[SETTINGS_MENU].left, "preview sits left of the gear");
     }
 
     #[test]

@@ -122,6 +122,10 @@ const IDM_MODAL_OFF: u16 = 93;
 const IDM_MODAL_VIM: u16 = 94;
 const IDM_MODAL_HELIX: u16 = 95;
 const IDM_OUTLINE: u16 = 96;
+/// Settings › Toolbar buttons: show or hide the Pin, Line numbers and Split view buttons.
+const IDM_TOOLBAR_PIN: u16 = 97;
+const IDM_TOOLBAR_LINE_NUMBERS: u16 = 98;
+const IDM_TOOLBAR_SPLIT: u16 = 99;
 const IDM_EOL_CRLF: u16 = 120;
 const IDM_EOL_LF: u16 = 121;
 const IDM_EOL_CR: u16 = 122;
@@ -165,7 +169,7 @@ const PANE_MIN: i32 = 160;
 const PANE_HIDE_BELOW: i32 = 520;
 /// Editor text inset at 96 DPI (Windows 11 Notepad: 16 px left and top).
 const EDIT_PAD: i32 = 16;
-/// The padding around GitHub's rendered Markdown.
+/// The padding around GitHub's rendered Markdown: above, under and (at most) at the sides.
 const PREVIEW_PAD: i32 = 32;
 /// Renders the preview again after its width stops changing.
 const PREVIEW_TIMER: usize = 7;
@@ -207,6 +211,31 @@ const WM_OPEN_LINK: u32 = WM_APP + 3;
 const WM_FOLDER_ACTION: u32 = WM_APP + 6;
 /// Deferred external-file-change check posted from WM_ACTIVATEAPP.
 const WM_CHECK_EXTERNAL: u32 = WM_APP + 7;
+/// UI-test hook (tests/ui/tooltips.ps1): wparam = an index into `TIP_BUTTONS`. The app
+/// hovers that chrome button as a mouse move would (`set_hover`), and answers 0 when
+/// the button does not show, else a global atom with its tooltip text in bits 0..16
+/// and the client x and y of its middle in bits 16..32 and 32..48. The caller deletes the atom.
+const WM_CHROME_TIP: u32 = WM_APP + 62;
+/// The id of the one tool of the chrome tooltip.
+const CHROME_TIP_ID: usize = 1;
+/// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
+const TIP_BUTTONS: [Hit; 10] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane];
+
+/// The tooltip of the chrome buttons, with one tool on the owner. Its rect follows
+/// the hovered button (`move_chrome_tip`) and its text comes from TTN_GETDISPINFOW.
+unsafe fn create_chrome_tip(owner: HWND) -> HWND {
+    let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, std::ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, owner, std::ptr::null_mut(), dialogs::hinstance(), std::ptr::null());
+    if tip.is_null() {
+        return tip;
+    }
+    let mut ti: TTTOOLINFOW = std::mem::zeroed();
+    ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+    ti.hwnd = owner;
+    ti.uId = CHROME_TIP_ID;
+    ti.lpszText = -1isize as *mut u16; // LPSTR_TEXTCALLBACKW
+    SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as isize);
+    tip
+}
 
 // Find / Replace dialog control ids.
 const IDC_FIND_TEXT: u16 = 1152;
@@ -479,6 +508,10 @@ pub struct App {
     pending_startup_root: Option<std::path::PathBuf>,
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
+    /// The tooltip of the chrome buttons (issue #124): one tool that follows the hovered button.
+    chrome_tip: HWND,
+    /// The text that the tooltip shows now, kept alive for TTN_GETDISPINFOW.
+    chrome_tip_text: Vec<u16>,
     vim: vim::VimState,
     /// Files pinned to the taskbar jump list, as jumplist::pin_key keys. Read again
     /// from the jump list when the window becomes active (refresh_pins).
@@ -572,6 +605,8 @@ impl App {
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            chrome_tip: std::ptr::null_mut(),
+            chrome_tip_text: Vec::new(),
             session_dir: std::path::PathBuf::new(),
             vim: vim::VimState::default(),
             pinned_paths: std::collections::HashSet::new(),
@@ -688,6 +723,8 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            chrome_tip: std::ptr::null_mut(),
+            chrome_tip_text: Vec::new(),
             session_dir: match session::default_session_dir() {
                 Some(root) => session::own_session_dir(&root),
                 None => {
@@ -741,6 +778,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             a.apply_backdrop();
         }
         a.gutter = Gutter::create(hwnd);
+        a.chrome_tip = create_chrome_tip(hwnd);
         if a.settings.folder_pane {
             // The pane comes back with a root that still exists. If the saved
             // root is gone, the pane stays on and the first file opened roots it.
@@ -992,6 +1030,12 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(lang_menu, IDM_LANG_ZH_CN, tr.settings_lang_zh_cn);
         let lw = wide(tr.settings_language);
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
+        let toolbar_menu = CreatePopupMenu();
+        add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
+        add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
+        add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
+        let tw = wide(tr.settings_toolbar_buttons);
+        AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
         add(settings, IDM_CHECK_UPDATES, tr.settings_check_updates);
         add(settings, IDM_AUTO_UPDATES, tr.settings_auto_updates);
@@ -2287,12 +2331,7 @@ impl App {
             let is_preview = self.docs.iter().any(|d| d.preview == edit);
             let pad = self.s(if is_preview { PREVIEW_PAD } else { EDIT_PAD });
             if is_preview {
-                let max_w = self.s(920);
-                let avail = rc.right - rc.left;
-                let h_pad = if avail > max_w + pad * 2 { (avail - max_w) / 2 } else { pad };
-                rc.left += h_pad;
-                rc.top += pad;
-                rc.right = (rc.right - h_pad).max(rc.left + 1);
+                rc = preview_text_rect(rc, pad, self.s(920));
             } else {
                 rc.left += pad;
                 rc.top += pad;
@@ -2341,9 +2380,11 @@ impl App {
         } else {
             None
         };
-        self.chrome.line_numbers = (!self.overlay_active()).then_some(self.settings.line_numbers);
+        // Settings › Toolbar buttons hides a button; its menu command still works.
+        self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.split_active = self.view_split.is_open();
-        self.chrome.pin = self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned()));
+        self.chrome.split_btn = self.settings.show_split_btn;
+        self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
         self.chrome.pane = Some(self.pane_on());
@@ -2367,7 +2408,70 @@ impl App {
                 self.set_message("");
             }
             self.invalidate_chrome();
+            self.move_chrome_tip();
         }
+    }
+
+    /// Put the chrome tooltip's tool on the hovered button, or make it empty
+    /// when the hovered thing has no tooltip. The shown tip hides first, so the
+    /// next button waits for the hover delay again, as in a toolbar.
+    fn move_chrome_tip(&mut self) {
+        if self.chrome_tip.is_null() {
+            return;
+        }
+        let l = self.chrome_layout();
+        let hit = self.chrome.hover;
+        let r = self.chrome.tooltip(i18n::tr(), hit).and_then(|_| self.chrome.button_rect(&l, hit)).unwrap_or(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+        unsafe {
+            SendMessageW(self.chrome_tip, TTM_POP, 0, 0);
+            let mut ti: TTTOOLINFOW = std::mem::zeroed();
+            ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+            ti.hwnd = self.hwnd;
+            ti.uId = CHROME_TIP_ID;
+            ti.rect = r;
+            SendMessageW(self.chrome_tip, TTM_NEWTOOLRECTW, 0, &ti as *const TTTOOLINFOW as isize);
+        }
+    }
+
+    /// The text of the chrome tooltip now (TTN_GETDISPINFOW): the state and the
+    /// language of the moment, so a pin or a language change shows at once.
+    fn chrome_tip_text(&mut self) -> *mut u16 {
+        let text = self.chrome.tooltip(i18n::tr(), self.chrome.hover).unwrap_or_default();
+        self.chrome_tip_text = wide(&text);
+        self.chrome_tip_text.as_mut_ptr()
+    }
+
+    /// The tooltip sees the mouse messages of the main window, as TTM_RELAYEVENT asks.
+    fn relay_chrome_tip(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+        if self.chrome_tip.is_null() {
+            return;
+        }
+        unsafe {
+            let (x, y) = point(lparam);
+            let mut pt = POINT { x, y };
+            ClientToScreen(self.hwnd, &mut pt);
+            let m = MSG { hwnd: self.hwnd, message: msg, wParam: wparam, lParam: lparam, time: GetMessageTime() as u32, pt };
+            SendMessageW(self.chrome_tip, TTM_RELAYEVENT, 0, &m as *const MSG as isize);
+        }
+    }
+
+    /// WM_CHROME_TIP: hover button `k` of `TIP_BUTTONS` and give its tooltip back.
+    fn test_chrome_tip(&mut self, k: usize) -> isize {
+        let Some(&hit) = TIP_BUTTONS.get(k) else { return 0 };
+        let hit = if let Hit::TabClose(_) = hit { Hit::TabClose(self.cur) } else { hit };
+        let l = self.chrome_layout();
+        let (Some(r), Some(text)) = (self.chrome.button_rect(&l, hit), self.chrome.tooltip(i18n::tr(), hit)) else { return 0 };
+        let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        if self.chrome.hit(&l, x, y) != hit {
+            return 0;
+        }
+        self.set_hover(hit);
+        let w = wide(&text);
+        let atom = unsafe { windows_sys::Win32::System::DataExchange::GlobalAddAtomW(w.as_ptr()) };
+        if atom == 0 {
+            return 0;
+        }
+        (atom as isize) | ((x as isize & 0xFFFF) << 16) | ((y as isize & 0xFFFF) << 32)
     }
 
     fn paint_chrome(&mut self, hdc: HDC) {
@@ -4464,6 +4568,9 @@ impl App {
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
+            ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
+            ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
+            ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
             ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
             ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
@@ -4834,6 +4941,19 @@ impl App {
                         KillTimer(self.hwnd, AUTOSAVE_TIMER);
                         self.clear_own_session();
                     }
+                }
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                    let s = &mut self.settings;
+                    let flag = match id {
+                        IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
+                        IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
+                        _ => &mut s.show_split_btn,
+                    };
+                    *flag = !*flag;
+                    if self.chrome.hover != Hit::Nothing {
+                        self.set_hover(Hit::Nothing);
+                    }
+                    self.invalidate_chrome();
                 }
                 IDM_SMOOTH_SCROLL => {
                     self.settings.smooth_scroll = !self.settings.smooth_scroll;
@@ -5285,6 +5405,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let Some(a) = try_app().filter(|a| a.hwnd == hwnd) else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
+    if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP) {
+        a.relay_chrome_tip(msg, wparam, lparam);
+    }
     match msg {
         WM_NCHITTEST => {
             let r = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -5853,6 +5976,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_NOTIFY => {
             let hdr = &*(lparam as *const NMHDR);
+            if hdr.code == TTN_GETDISPINFOW && !a.chrome_tip.is_null() && hdr.hwndFrom == a.chrome_tip {
+                let info = &mut *(lparam as *mut NMTTDISPINFOW);
+                info.lpszText = a.chrome_tip_text();
+                return 0;
+            }
             if a.explorer.is_tree(hdr.hwndFrom) {
                 let (r, act) = a.explorer.notify(lparam);
                 if let Some(act) = act {
@@ -5892,6 +6020,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.filter_key(wparam as u16);
             0
         }
+        WM_CHROME_TIP => a.test_chrome_tip(wparam),
         WM_OPEN_LINK => {
             let url = *Box::from_raw(lparam as *mut String);
             a.open_link(&url);
@@ -6604,13 +6733,33 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     r
 }
 
+/// The text rect of a preview in its client rect `rc`: `pad` above and under the
+/// text, and at most `max_w` wide, centered. The padding under it keeps the last
+/// block clear of the status bar when the preview scrolls to its end (issue #126).
+fn preview_text_rect(mut rc: RECT, pad: i32, max_w: i32) -> RECT {
+    let avail = rc.right - rc.left;
+    let h_pad = if avail > max_w + pad * 2 { (avail - max_w) / 2 } else { pad };
+    rc.left += h_pad;
+    rc.top += pad;
+    rc.right = (rc.right - h_pad).max(rc.left + 1);
+    rc.bottom = (rc.bottom - pad).max(rc.top + 1);
+    rc
+}
+
 /// The preview: Esc goes back to the editor, and Ctrl+wheel zooms the tab.
 unsafe extern "system" fn preview_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
         PostMessageW(GetParent(hwnd), WM_COMMAND, IDM_PREVIEW as usize, 0);
         return 0;
     }
-    edit_subclass(hwnd, msg, wparam, lparam, 0, 0)
+    if msg == WM_NCDESTROY {
+        preview::forget(hwnd);
+    }
+    let r = edit_subclass(hwnd, msg, wparam, lparam, 0, 0);
+    if msg == WM_PAINT {
+        preview::paint_padding(hwnd);
+    }
+    r
 }
 
 unsafe extern "system" fn font_hook(dlg: HWND, msg: u32, wparam: WPARAM, _: LPARAM) -> usize {
@@ -6625,6 +6774,21 @@ unsafe extern "system" fn font_hook(dlg: HWND, msg: u32, wparam: WPARAM, _: LPAR
 mod tests {
     use super::{bookmark_key_command, nav_key_target, save_guard, SaveGuard, MenuNav, MENU_COUNT, IDM_BOOKMARK_NEXT, IDM_BOOKMARK_PREV, IDM_BOOKMARK_TOGGLE};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F3, VK_LEFT, VK_RIGHT};
+
+    /// Issue #126: the preview's text keeps the same padding under it as above
+    /// it, so scrolled to the end the last block does not touch the status bar.
+    #[test]
+    fn preview_text_has_padding_above_and_under_it() {
+        use windows_sys::Win32::Foundation::RECT;
+        let narrow = super::preview_text_rect(RECT { left: 0, top: 0, right: 700, bottom: 500 }, 32, 920);
+        assert_eq!((narrow.left, narrow.top, narrow.right, narrow.bottom), (32, 32, 668, 468));
+        // A wide preview centers a 920 px column; the padding above and under stays 32 px.
+        let wide = super::preview_text_rect(RECT { left: 0, top: 0, right: 1400, bottom: 800 }, 32, 920);
+        assert_eq!((wide.left, wide.top, wide.right, wide.bottom), (240, 32, 1160, 768));
+        // A preview lower than its padding keeps a text rect of 1 px, never an inverted one.
+        let tiny = super::preview_text_rect(RECT { left: 0, top: 0, right: 50, bottom: 40 }, 32, 920);
+        assert!(tiny.bottom > tiny.top && tiny.right > tiny.left);
+    }
 
     #[test]
     fn f2_maps_to_bookmark_commands_in_the_editor() {

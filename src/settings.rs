@@ -143,6 +143,12 @@ pub struct Settings {
     pub autosave: bool,
     /// Interpolate mouse-wheel scrolling smoothly on editor and preview panes.
     pub smooth_scroll: bool,
+    /// The menu bar shows the Pin to jump list button (Settings › Toolbar buttons).
+    pub show_pin_btn: bool,
+    /// The menu bar shows the Line numbers button (Settings › Toolbar buttons).
+    pub show_line_numbers_btn: bool,
+    /// The menu bar shows the Split view button (Settings › Toolbar buttons).
+    pub show_split_btn: bool,
     /// Opt-in modal editing preset (Off / Vim / Helix).
     pub modal_mode: ModalMode,
     /// Optional Windows 11 backdrop (None / Mica / Acrylic).
@@ -184,6 +190,9 @@ impl Default for Settings {
             open_in_existing_window: true,
             autosave: false,
             smooth_scroll: false,
+            show_pin_btn: true,
+            show_line_numbers_btn: true,
+            show_split_btn: true,
             modal_mode: ModalMode::Off,
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
@@ -324,6 +333,9 @@ impl Settings {
         s.open_in_existing_window = flag("fOpenInExistingWindow", s.open_in_existing_window);
         s.autosave = flag("fAutosave", s.autosave);
         s.smooth_scroll = flag("fSmoothScroll", s.smooth_scroll);
+        s.show_pin_btn = flag("fPinButton", s.show_pin_btn);
+        s.show_line_numbers_btn = flag("fLineNumbersButton", s.show_line_numbers_btn);
+        s.show_split_btn = flag("fSplitViewButton", s.show_split_btn);
         s.modal_mode = if let Some(v) = k.dword("iModalMode") {
             ModalMode::from_dword(v)
         } else if flag("fVimMode", false) {
@@ -378,6 +390,9 @@ impl Settings {
         k.set_dword("fOpenInExistingWindow", self.open_in_existing_window as i32);
         k.set_dword("fAutosave", self.autosave as i32);
         k.set_dword("fSmoothScroll", self.smooth_scroll as i32);
+        k.set_dword("fPinButton", self.show_pin_btn as i32);
+        k.set_dword("fLineNumbersButton", self.show_line_numbers_btn as i32);
+        k.set_dword("fSplitViewButton", self.show_split_btn as i32);
         k.set_dword("iModalMode", self.modal_mode.to_dword());
         k.set_dword("fVimMode", (self.modal_mode == ModalMode::Vim) as i32);
         k.set_dword("iBackdrop", self.backdrop.to_dword());
@@ -561,6 +576,31 @@ mod tests {
         assert!(loaded.smooth_scroll);
 
         let w = wide(&subkey);
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    /// Issue #125: the 3 toolbar buttons show by default, and each hide is kept on its own.
+    #[test]
+    fn toolbar_button_settings_default_on_and_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.ToolbarButtons.{}", std::process::id());
+        let w = wide(&subkey);
+        let d = Settings::default();
+        assert!(d.show_pin_btn && d.show_line_numbers_btn && d.show_split_btn);
+        // A key with no values (an older version saved it) keeps them on.
+        let none = Settings::load_from(&subkey);
+        assert!(none.show_pin_btn && none.show_line_numbers_btn && none.show_split_btn);
+        for k in 0..3 {
+            let mut s = Settings::default();
+            match k {
+                0 => s.show_pin_btn = false,
+                1 => s.show_line_numbers_btn = false,
+                _ => s.show_split_btn = false,
+            }
+            s.save_to(&subkey);
+            let l = Settings::load_from(&subkey);
+            assert_eq!([l.show_pin_btn, l.show_line_numbers_btn, l.show_split_btn], [k != 0, k != 1, k != 2]);
+            assert!(l.line_numbers, "hiding the button does not turn line numbers off");
+        }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
     }
 

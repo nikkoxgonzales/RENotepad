@@ -171,6 +171,15 @@ pub struct Strings {
     pub btn_view_table: &'static str,
     pub btn_view_raw: &'static str,
     pub btn_set_default: &'static str,
+    /// Chrome tooltips that no menu item already holds (issue #124).
+    pub tip_tab_list: &'static str,
+    pub tip_settings: &'static str,
+    pub tip_set_default: &'static str,
+    /// Settings › Toolbar buttons: show or hide 3 menu-bar buttons (issue #125).
+    pub settings_toolbar_buttons: &'static str,
+    pub toolbar_btn_pin: &'static str,
+    pub toolbar_btn_line_numbers: &'static str,
+    pub toolbar_btn_split_view: &'static str,
 
     // Folder pane context menu
     pub tree_open: &'static str,
@@ -664,6 +673,13 @@ pub const EN: Strings = Strings {
     btn_view_table: "View table",
     btn_view_raw: "View raw",
     btn_set_default: "Set as default",
+    tip_tab_list: "Show all tabs",
+    tip_settings: "Settings",
+    tip_set_default: "Make RE:Notepad the default app for text files",
+    settings_toolbar_buttons: "Toolbar butto&ns",
+    toolbar_btn_pin: "&Pin to jump list",
+    toolbar_btn_line_numbers: "&Line numbers",
+    toolbar_btn_split_view: "&Split view",
 
     tree_open: "&Open\tEnter",
     tree_open_new_window: "Open in new &window",
@@ -1142,6 +1158,13 @@ pub const ZH_CN: Strings = Strings {
     btn_view_table: "查看表格",
     btn_view_raw: "查看原文",
     btn_set_default: "设为默认应用",
+    tip_tab_list: "显示所有标签页",
+    tip_settings: "设置",
+    tip_set_default: "将 RE:Notepad 设为文本文件的默认应用",
+    settings_toolbar_buttons: "工具栏按钮(&N)",
+    toolbar_btn_pin: "固定到跳转列表(&P)",
+    toolbar_btn_line_numbers: "行号(&L)",
+    toolbar_btn_split_view: "分屏视图(&S)",
 
     tree_open: "打开(&O)\tEnter",
     tree_open_new_window: "在新窗口中打开(&W)",
@@ -1616,6 +1639,13 @@ mod tests {
             ("view_split_markdown", s.view_split_markdown),
             ("view_split_tabs", s.view_split_tabs),
             ("btn_preview", s.btn_preview),
+            ("tip_tab_list", s.tip_tab_list),
+            ("tip_settings", s.tip_settings),
+            ("tip_set_default", s.tip_set_default),
+            ("settings_toolbar_buttons", s.settings_toolbar_buttons),
+            ("toolbar_btn_pin", s.toolbar_btn_pin),
+            ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers),
+            ("toolbar_btn_split_view", s.toolbar_btn_split_view),
             ("btn_edit", s.btn_edit),
             ("btn_view_code", s.btn_view_code),
             ("btn_view_hex", s.btn_view_hex),
@@ -2061,6 +2091,13 @@ mod tests {
         for (name, val) in [
             ("btn_set_default", ZH_CN.btn_set_default),
             ("btn_preview", ZH_CN.btn_preview),
+            ("tip_tab_list", ZH_CN.tip_tab_list),
+            ("tip_settings", ZH_CN.tip_settings),
+            ("tip_set_default", ZH_CN.tip_set_default),
+            ("settings_toolbar_buttons", ZH_CN.settings_toolbar_buttons),
+            ("toolbar_btn_pin", ZH_CN.toolbar_btn_pin),
+            ("toolbar_btn_line_numbers", ZH_CN.toolbar_btn_line_numbers),
+            ("toolbar_btn_split_view", ZH_CN.toolbar_btn_split_view),
             ("btn_edit", ZH_CN.btn_edit),
             ("btn_view_code", ZH_CN.btn_view_code),
             ("btn_view_hex", ZH_CN.btn_view_hex),
@@ -2177,9 +2214,10 @@ mod tests {
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
             check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
-            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
+            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
             check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
+            check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
             check(lang, "modal", &[("settings_modal_off", s.settings_modal_off), ("settings_modal_vim", s.settings_modal_vim), ("settings_modal_helix", s.settings_modal_helix)]);
             check(lang, "tree-file", &[("tree_open", s.tree_open), ("tree_display_in_split", s.tree_display_in_split), ("tree_open_new_window", s.tree_open_new_window), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
             check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
