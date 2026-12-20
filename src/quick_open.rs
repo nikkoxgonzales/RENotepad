@@ -632,7 +632,7 @@ mod tests {
             commands::MenuNode { label: "&Word wrap".into(), id: 32, enabled: true, children: Vec::new() },
             commands::MenuNode { label: "&Outline...\tCtrl+Shift+O".into(), id: 96, enabled: false, children: Vec::new() },
         ])];
-        let cmds = commands::build(&tops, &[]);
+        let cmds = commands::build(&tops, &commands::Tweaks::default());
         let rows = rows_for(&files, &cmds, ">wrap");
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].label.as_str(), rows[0].path.as_str(), rows[0].enabled), ("Word wrap", "View", true));

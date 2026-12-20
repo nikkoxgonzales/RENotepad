@@ -97,7 +97,10 @@ try {
   Check 'and no tab opened' (T 3) 1
 
   Query '>split'
+  Check '>split: split view first' (Row 0) "Split view (side by side)`tView`tCtrl+Alt+S"
+  Check '>split: the toolbar toggle has its own name' (@($rows | Where-Object { $_ -eq "Show Split view button`tSettings $sep Toolbar buttons`t" }).Count) 1
   Composite-Snap (Join-Path $ShotDir 'cmd-dark-en.png')
+  Composite-Snap (Join-Path $ShotDir 'cmd-split-dark-en.png')
 
   Query '>select all'
   Check 'Select all row' (Row 0) "Select all`tEdit`tCtrl+A"
@@ -157,7 +160,7 @@ try {
   Composite-Snap (Join-Path $ShotDir 'cmd-dark-zh.png')
   Key $VK_ESCAPE; Wait-Closed | Out-Null
   Cmd $main $IDM_LANG_EN
-  foreach ($s in 'cmd-dark-en', 'cmd-light-en', 'cmd-dark-zh', 'cmd-light-zh', 'qo-hint-en', 'qo-hint-zh') {
+  foreach ($s in 'cmd-dark-en', 'cmd-split-dark-en', 'cmd-light-en', 'cmd-dark-zh', 'cmd-light-zh', 'qo-hint-en', 'qo-hint-zh') {
     $f = Join-Path $ShotDir "$s.png"
     Check "screenshot $s written" ((Test-Path $f) -and ((Get-Item $f).Length -gt 5000)) $true
   }

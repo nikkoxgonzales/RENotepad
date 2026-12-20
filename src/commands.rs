@@ -34,6 +34,20 @@ pub struct Command {
     /// What the search matches: the path parts and the name, joined by '/',
     /// so that a match in the name ranks above a match in the path only.
     key: String,
+    /// From the gear menu: below the File, Edit and View rows on equal scores.
+    secondary: bool,
+}
+
+/// What `build` changes in the list. The menus stay as they are.
+#[derive(Default)]
+pub struct Tweaks<'a> {
+    /// Ids that do not show.
+    pub skip: &'a [u16],
+    /// Ids whose row has another name: a toolbar toggle reads "Split view" in
+    /// its submenu, which says nothing out of the menu.
+    pub rename: &'a [(u16, &'a str)],
+    /// Top menus from this index on (the gear) are secondary.
+    pub secondary_from: usize,
 }
 
 /// The menu text without the mnemonic: "&Open..." and "打开(&O)..." are
@@ -76,9 +90,9 @@ pub fn split_label(label: &str) -> (String, String) {
 }
 
 /// The commands under each top menu, in menu order: (top menu text, its
-/// items). A greyed submenu greys all its items. `skip` ids do not show.
-pub fn build(tops: &[(String, Vec<MenuNode>)], skip: &[u16]) -> Vec<Command> {
-    fn walk(nodes: &[MenuNode], path: &mut Vec<String>, enabled: bool, skip: &[u16], out: &mut Vec<Command>) {
+/// items). A greyed submenu greys all its items.
+pub fn build(tops: &[(String, Vec<MenuNode>)], tw: &Tweaks) -> Vec<Command> {
+    fn walk(nodes: &[MenuNode], path: &mut Vec<String>, enabled: bool, secondary: bool, tw: &Tweaks, out: &mut Vec<Command>) {
         for n in nodes {
             let (name, shortcut) = split_label(&n.label);
             if name.is_empty() {
@@ -86,24 +100,26 @@ pub fn build(tops: &[(String, Vec<MenuNode>)], skip: &[u16]) -> Vec<Command> {
             }
             if !n.children.is_empty() {
                 path.push(name);
-                walk(&n.children, path, enabled && n.enabled, skip, out);
+                walk(&n.children, path, enabled && n.enabled, secondary, tw, out);
                 path.pop();
-            } else if n.id != 0 && !skip.contains(&n.id) {
+            } else if n.id != 0 && !tw.skip.contains(&n.id) {
+                let name = tw.rename.iter().find(|(id, _)| *id == n.id).map_or(name, |(_, s)| s.to_string());
                 let key = path.iter().chain(std::iter::once(&name)).map(|p| p.replace('/', " ")).collect::<Vec<_>>().join("/");
-                out.push(Command { path: path.join(PATH_SEP), name, shortcut, id: n.id, enabled: enabled && n.enabled, key });
+                out.push(Command { path: path.join(PATH_SEP), name, shortcut, id: n.id, enabled: enabled && n.enabled, key, secondary });
             }
         }
     }
     let mut out = Vec::new();
-    for (top, items) in tops {
+    for (k, (top, items)) in tops.iter().enumerate() {
         let mut path = vec![strip_mnemonic(top)];
-        walk(items, &mut path, true, skip, &mut out);
+        walk(items, &mut path, true, k >= tw.secondary_from, tw, &mut out);
     }
     out
 }
 
 /// The commands that match `query` (fuzzy, as the file search), best
-/// first; menu order for an empty query and between equal scores.
+/// first; on equal scores File, Edit and View before the gear, then menu
+/// order. Menu order for an empty query.
 pub fn filter(cmds: &[Command], query: &str, limit: usize) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -111,7 +127,7 @@ pub fn filter(cmds: &[Command], query: &str, limit: usize) -> Vec<usize> {
     }
     let keys: Vec<String> = cmds.iter().map(|c| c.key.to_lowercase()).collect();
     let mut scored: Vec<(i32, usize)> = keys.iter().enumerate().filter_map(|(i, k)| quick_open::fuzzy_score_lower(q.as_bytes(), k).map(|s| (s, i))).collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(cmds[a.1].secondary.cmp(&cmds[b.1].secondary)).then(a.1.cmp(&b.1)));
     scored.truncate(limit);
     scored.into_iter().map(|(_, i)| i).collect()
 }
@@ -179,7 +195,7 @@ mod tests {
                 item("&Command search...", 168, true),
             ]),
         ];
-        let c = build(&tops, &[168]);
+        let c = build(&tops, &Tweaks { skip: &[168], ..Default::default() });
         let rows: Vec<(&str, &str, &str, u16, bool)> = c.iter().map(|c| (c.name.as_str(), c.path.as_str(), c.shortcut.as_str(), c.id, c.enabled)).collect();
         assert_eq!(rows, vec![
             ("New tab", "File", "Ctrl+N", 1, true),
@@ -194,7 +210,7 @@ mod tests {
         let tops = vec![
             ("&View".to_string(), vec![item("&Word wrap", 32, true), item("&Status bar", 43, true), sub("&Zoom", true, vec![item("Zoom &in", 40, true), item("Zoom &out", 41, true)])]),
         ];
-        let c = build(&tops, &[]);
+        let c = build(&tops, &Tweaks::default());
         let names = |q: &str| filter(&c, q, 10).into_iter().map(|i| c[i].name.clone()).collect::<Vec<_>>();
         assert_eq!(names("word wrap"), vec!["Word wrap"]);
         assert_eq!(names("WRAP"), vec!["Word wrap"], "case does not count");
@@ -213,9 +229,9 @@ mod tests {
                 (s.menu_view.to_string(), vec![item(s.view_word_wrap, 32, true), sub(s.btn_split_view, true, vec![item(s.split_columns, 83, true)])]),
             ]
         };
-        let en = build(&menu(&EN), &[]);
+        let en = build(&menu(&EN), &Tweaks::default());
         assert_eq!((en[0].name.as_str(), en[0].path.as_str(), en[0].shortcut.as_str()), ("Open", "File", "Ctrl+O"));
-        let zh = build(&menu(&ZH_CN), &[]);
+        let zh = build(&menu(&ZH_CN), &Tweaks::default());
         assert_eq!((zh[0].name.as_str(), zh[0].path.as_str(), zh[0].shortcut.as_str()), ("打开", "文件", "Ctrl+O"));
         assert_eq!((zh[1].name.as_str(), zh[1].shortcut.as_str()), ("关闭标签页", "Ctrl+W"));
         assert_eq!(zh[2].name, "自动换行");
@@ -223,5 +239,58 @@ mod tests {
         assert!(zh.iter().all(|c| !c.name.contains('&') && !c.name.contains("(&")));
         let hits = filter(&zh, "换行", 5);
         assert_eq!(zh[hits[0]].name, "自动换行", "CJK text matches as a substring");
+    }
+
+    /// The menus of a split search: View's split items and the gear's
+    /// Toolbar buttons toggles, with the command-list names of the toggles.
+    fn split_menus(s: &crate::i18n::Strings) -> Vec<Command> {
+        let tops = vec![
+            (s.menu_file.to_string(), vec![item(s.file_new_tab, 1, true)]),
+            (s.menu_view.to_string(), vec![
+                item(s.view_split_markdown, 80, true),
+                item(s.view_split_tabs, 81, true),
+                sub(s.btn_split_view, true, vec![item(s.split_columns, 83, true), item(s.split_add_pane, 88, true)]),
+            ]),
+            ("Settings".to_string(), vec![sub(s.settings_toolbar_buttons, true, vec![
+                item(s.toolbar_btn_pin, 97, true),
+                item(s.toolbar_btn_line_numbers, 98, true),
+                item(s.toolbar_btn_split_view, 99, true),
+            ])]),
+        ];
+        let rename = [(97, s.cmd_show_pin_btn), (98, s.cmd_show_line_numbers_btn), (99, s.cmd_show_split_btn)];
+        build(&tops, &Tweaks { rename: &rename, secondary_from: 2, ..Default::default() })
+    }
+
+    #[test]
+    fn split_puts_split_view_side_by_side_first() {
+        let c = split_menus(&EN);
+        let names: Vec<&str> = filter(&c, "split", 10).into_iter().map(|i| c[i].name.as_str()).collect();
+        assert_eq!(names[0], "Split view (side by side)");
+        assert!(names.contains(&"Show Split view button"), "{names:?}");
+        let toggles: Vec<(&str, &str)> = c.iter().filter(|c| c.id >= 97).map(|c| (c.name.as_str(), c.path.as_str())).collect();
+        assert_eq!(toggles, vec![
+            ("Show Pin button", "Settings \u{203A} Toolbar buttons"),
+            ("Show Line numbers button", "Settings \u{203A} Toolbar buttons"),
+            ("Show Split view button", "Settings \u{203A} Toolbar buttons"),
+        ]);
+        let zh = split_menus(&ZH_CN);
+        assert!(zh.iter().any(|c| c.name == "显示分屏视图按钮"));
+        // zh-CN names the menu item "拆分视图（左右并排）" (the submenu and the button: "分屏视图").
+        let first = filter(&zh, "拆分视图", 10)[0];
+        assert_eq!(zh[first].id, 81, "zh-CN: the split view item first");
+    }
+
+    #[test]
+    fn on_equal_scores_the_gear_rows_come_last() {
+        let tops = vec![
+            ("&View".to_string(), vec![item("Alpha", 1, true), item("Zeta", 2, true)]),
+            ("Settings".to_string(), vec![item("Zeta", 3, true)]),
+        ];
+        // The gear is secondary: its "Zeta" after View's "Zeta", whatever the order.
+        let c = build(&tops, &Tweaks { secondary_from: 1, ..Default::default() });
+        assert_eq!(filter(&c, "zeta", 5), vec![1, 2]);
+        // The rank holds also when the secondary rows come first in the list.
+        let c2: Vec<Command> = vec![c[2].clone(), c[1].clone()];
+        assert_eq!(c2[filter(&c2, "zeta", 5)[0]].id, 2);
     }
 }
