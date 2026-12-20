@@ -2,6 +2,11 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-20 — 0.24.3:
+  - **Fixes since v0.24.2**:
+    - **Markdown preview padding and CJK tables** (#126, #127 — thanks @dareps): no more leftover pixels above the first heading after scrolling down and back up (the padding is painted again after each repaint), the same 32 px padding now sits under the text so the last block keeps clear of the status bar, and table columns measure CJK and other wide characters at their real width, so Chinese tables expand like English ones.
+    - **Toolbar tooltips** (#124, #127 — thanks @sonichy): every tab-strip and menu-bar button (New tab, Tab list, Close tab, Folder pane, Preview, Line numbers, Split view, Pin, Set as default, Settings) shows a tooltip in English and zh-CN.
+    - **Settings › Toolbar buttons** (#125, #127 — suggested by @sonichy): show or hide the Pin, Line numbers and Split view buttons one by one, all on by default; their menu commands keep working.
 - 2026-12-19 — 0.24.2:
   - **Fixes since v0.24.1**:
     - **PDF viewer crash fix** (#118): fixed a `0xc0000005` access violation in `d2d1.dll` / `nvwgf2umx.dll` when opening multi-image PDFs by switching `D2dPdfEngine` to `D2D1_FACTORY_TYPE_MULTI_THREADED`, enabling `ID3D11Multithread::SetMultithreadProtected(true)`, preferring `D3D_DRIVER_TYPE_WARP` for CPU-readback rendering, and adding automatic device-lost recovery.
