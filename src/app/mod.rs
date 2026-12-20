@@ -7,6 +7,9 @@ mod find;
 use find::*;
 mod folder;
 mod paint;
+mod panes;
+pub use panes::{drop_apply, drop_over, drop_over_end};
+use panes::{WM_DROP_APPLY, WM_DROP_PROBE, WM_PANE_HEADER};
 
 use crate::{outline, quick_open};
 use crate::chrome::{self, Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
@@ -16,7 +19,7 @@ use crate::explorer::{self, Explorer};
 use crate::settings::{self, Settings};
 use crate::status::{self, Status};
 use crate::gutter::{self, Gutter};
-use crate::{assoc, bookmarks, docx_view, filedlg, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
+use crate::{assoc, bookmarks, docx_view, dragdrop, filedlg, pane_overlay, gate, i18n, image_view, ipc, json, jumplist, lines, markdown, muldiv, org, pdf_view, preview, print, session, smooth_scroll, split, syntax, table_view, text, theme, undo, update, vim, wide};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
@@ -508,8 +511,12 @@ pub struct App {
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
-    /// Split pane currently targeted during internal folder-pane drag-and-drop.
-    drag_target_pane: Option<usize>,
+    /// The hover, press and held close preview of the split pane headers.
+    split_hdr: split::HeaderState,
+    /// The picture over a pane: "Open here" during a drag, "Closes this pane" before a close.
+    overlay: pane_overlay::Overlay,
+    /// The pane (or the whole editor) that a drag points at now.
+    drop_hl: Option<split::DropTarget>,
     /// The tab path the pane last showed in bold (None = show it again).
     revealed: Option<Option<String>>,
     /// The focus was in the folder pane when the window was deactivated.
@@ -633,7 +640,9 @@ impl App {
             pane_hdr_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
-            drag_target_pane: None,
+            split_hdr: split::HeaderState::default(),
+            overlay: pane_overlay::Overlay::empty(),
+            drop_hl: None,
             revealed: None,
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
@@ -753,7 +762,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pane_hdr_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
-            drag_target_pane: None,
+            split_hdr: split::HeaderState::default(),
+            overlay: pane_overlay::Overlay::empty(),
+            drop_hl: None,
             revealed: None,
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
@@ -830,6 +841,8 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         // Re-run WM_NCCALCSIZE now that the title bar is ours.
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         DragAcceptFiles(hwnd, 1);
+        // OLE drops keep File Explorer's drag picture over the window; WM_DROPFILES stays the way in if OLE refuses.
+        dragdrop::register(hwnd);
         a.status = Status::create(hwnd, a.dpi);
         if a.settings.backdrop != settings::Backdrop::None {
             a.apply_backdrop();
@@ -1435,7 +1448,7 @@ impl App {
             let left = self.editor_left();
             let dragging = self.split_drag.is_some() || self.view_split_drag.is_some();
             let multi_geo = self.multi_split_geo();
-            let split_geo = self.view_split.compute_layout(left, (rc.right - left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
+            let chromes = self.pane_chromes();
             let tree = self.explorer.hwnd;
             let edit = self.edit();
             let p = self.preview();
@@ -1483,12 +1496,10 @@ impl App {
 
             let gut_vis = !self.gutter.hwnd.is_null() && (GetWindowLongW(self.gutter.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if gw > 0 {
-                let (gx, gy, gh) = if let (true, Some(ref mg)) = (self.view_split.is_multi(), &multi_geo) {
-                    let ap = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
-                    let pr = mg.panes[ap];
-                    (pr.left, pr.top, pr.height())
-                } else {
-                    (left, top, height)
+                let gp = if self.view_split.is_multi() { self.view_split.active_pane().min(chromes.len().saturating_sub(1)) } else { 0 };
+                let (gx, gy, gh) = match chromes.get(gp) {
+                    Some(c) => (c.content.left, c.content.top, c.content.height()),
+                    None => (left, top, height),
                 };
                 defer(self.gutter.hwnd, gx, gy, gw, gh, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
             } else if gut_vis {
@@ -1501,7 +1512,7 @@ impl App {
                 let active_pane = self.view_split.active_pane().min(mg.panes.len().saturating_sub(1));
                 for (pane_idx, &tab_idx) in panes.iter().enumerate() {
                     if pane_idx < mg.panes.len() && tab_idx < self.docs.len() {
-                        let pr = mg.panes[pane_idx];
+                        let pr = chromes.get(pane_idx).map_or(mg.panes[pane_idx], |c| c.content);
                         let h = self.docs[tab_idx].edit;
                         // A viewer (table, image, PDF, gate, preview) fills
                         // its own pane, not the whole editor area.
@@ -1528,13 +1539,13 @@ impl App {
             if !p.is_null() && !multi_on {
                 // RichEdit re-wraps on a resize but repaints only the new strip;
                 // without NOCOPYBITS the old wrap stays on screen while the user drags.
-                let (px, pw) = match (self.view_split.is_markdown_live(), split_geo) {
-                    (true, Some(g)) => g.right,
-                    _ => (left, (rc.right - left).max(0)),
+                let (px, py, pw, ph) = match (self.view_split.is_markdown_live(), chromes.get(1)) {
+                    (true, Some(c)) => (c.content.left, c.content.top, c.content.width(), c.content.height()),
+                    _ => (left, top, (rc.right - left).max(0), height),
                 };
-                defer(p, px, top, pw, height, flags | SWP_NOCOPYBITS);
+                defer(p, px, py, pw, ph, flags | SWP_NOCOPYBITS);
             }
-            if !self.split_clone_edit.is_null() { if let (true, Some(g)) = (self.view_split.is_same_doc(), split_geo) { defer(self.split_clone_edit, g.right.0, top, g.right.1, height, flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
+            if !self.split_clone_edit.is_null() { if let (true, Some(c)) = (self.view_split.is_same_doc(), chromes.get(1)) { defer(self.split_clone_edit, c.content.left, c.content.top, c.content.width(), c.content.height(), flags | SWP_NOCOPYBITS | SWP_SHOWWINDOW); } else { ShowWindow(self.split_clone_edit, SW_HIDE); } }
             // In a multi-pane split the pane loop above placed the viewers.
             for v in [iv, tv, pdf, g] {
                 if !v.is_null() && !multi_on {
@@ -1567,6 +1578,9 @@ impl App {
                     InvalidateRect(self.hwnd, &hr, 0);
                 }
             }
+            for c in &chromes {
+                InvalidateRect(self.hwnd, &pane_rect_to_win(c.pane), 0);
+            }
             if gw > 0 {
                 self.gutter.invalidate();
             }
@@ -1587,6 +1601,8 @@ impl App {
                 }
             }
         }
+        // A pane moved: the overlay follows it (or goes).
+        self.refresh_pane_overlay();
     }
 
     /// Where the active editor goes: (x, y, width, height) in the client area.
@@ -1604,7 +1620,7 @@ impl App {
                 } else {
                     0
                 };
-                let pr = mg.panes[ap];
+                let pr = self.pane_chromes().get(ap).map_or(mg.panes[ap], |c| c.content);
                 let left = pr.left + self.gutter.width;
                 let (_, h) = self.bars;
                 let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
@@ -1730,14 +1746,6 @@ impl App {
         mg.handles.iter().position(|h| h.rect.contains(x, y))
     }
 
-    pub(super) fn hit_split_pane(&self, x: i32, y: i32) -> Option<usize> {
-        if !self.view_split.is_multi() {
-            return None;
-        }
-        let mg = self.multi_split_geo()?;
-        mg.panes.iter().position(|r| r.contains(x, y))
-    }
-
     fn view_splitter_rect(&self) -> RECT {
         let Some(mg) = self.multi_split_geo() else {
             return RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -1786,6 +1794,8 @@ impl App {
     }
 
     fn apply_split_visibility(&mut self) {
+        // A pane went: its header hover, press and preview go too.
+        self.split_hdr.clamp(if self.view_split.is_open() { self.view_split.pane_count() } else { 0 });
         let md_live = self.view_split.is_markdown_live();
         let multi_panes: Vec<usize> = self.view_split.panes().to_vec();
         unsafe {
@@ -2493,7 +2503,7 @@ impl App {
         }
         let l = self.chrome_layout();
         let hit = self.chrome.hover;
-        let r = self.chrome.tooltip(i18n::tr(), hit).and_then(|_| self.chrome.button_rect(&l, hit)).unwrap_or(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+        let r = self.pane_close_tip_rect().or_else(|| self.chrome.tooltip(i18n::tr(), hit).and_then(|_| self.chrome.button_rect(&l, hit))).unwrap_or(RECT { left: 0, top: 0, right: 0, bottom: 0 });
         unsafe {
             SendMessageW(self.chrome_tip, TTM_POP, 0, 0);
             if self.chrome_tip_tracking {
@@ -2552,8 +2562,13 @@ impl App {
     /// Line 1 goes in the tooltip's title, which Windows draws bold above line 2.
     /// The tooltip asks for the text before it measures the title and itself.
     fn chrome_tip_text(&mut self) -> *mut u16 {
-        let tip = self.chrome.tooltip(i18n::tr(), self.chrome.hover);
-        let (title, text) = tip.map_or((String::new(), ""), |t| (t.title, t.text));
+        let (title, text) = if self.pane_close_tip_rect().is_some() {
+            let both = i18n::tr().tip_close_pane;
+            let (a, b) = both.split_once('\n').unwrap_or((both, ""));
+            (a.to_string(), b)
+        } else {
+            self.chrome.tooltip(i18n::tr(), self.chrome.hover).map_or((String::new(), ""), |t| (t.title, t.text))
+        };
         if title != self.chrome_tip_title && !self.chrome_tip.is_null() {
             let w = wide(&title);
             unsafe { SendMessageW(self.chrome_tip, TTM_SETTITLEW, TTI_NONE as usize, w.as_ptr() as isize) };
@@ -2658,6 +2673,7 @@ impl App {
             dialogs::set_text(self.hwnd, &t);
             self.shown_title = t;
             self.invalidate_chrome();
+            self.invalidate_split_panes();
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
@@ -5802,15 +5818,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             if a.drag_file.is_some() {
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
-                let sh = if a.settings.status_bar { a.status.height() } else { 0 };
-                let over_editor = y < rc.bottom - sh && (y < a.chrome.top_height() || x >= a.editor_left());
-                let target = if over_editor { a.hit_split_pane(x, y) } else { None };
-                if target != a.drag_target_pane {
-                    a.drag_target_pane = target;
-                }
-                SetCursor(LoadCursorW(std::ptr::null_mut(), if over_editor { IDC_HAND } else { IDC_NO }));
+                let t = a.drop_target_at(x, y, false);
+                a.set_drop_highlight(t);
+                SetCursor(LoadCursorW(std::ptr::null_mut(), if t.is_some() { IDC_HAND } else { IDC_NO }));
                 return 0;
             }
             if let Some(h_idx) = a.view_split_drag {
@@ -5869,6 +5879,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.pane_hdr_hover = ph;
                 InvalidateRect(hwnd, &hdr, 0);
             }
+            a.split_header_move(x, y);
             let h = a.hit(x, y);
             a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
@@ -5891,6 +5902,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.pane_hdr_hover = None;
                 InvalidateRect(hwnd, &a.pane_header_rect(), 0);
             }
+            a.split_header_leave();
             0
         }
         WM_LBUTTONDBLCLK => {
@@ -5946,8 +5958,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCapture(hwnd);
                 return 0;
             }
+            if a.split_header_down(x, y) {
+                return 0;
+            }
             match a.hit(x, y) {
-                Hit::Tab(i) => a.switch_to(i),
+                Hit::Tab(i) => {
+                    a.switch_to(i);
+                    a.maybe_drag_tab(i, x, y);
+                }
                 h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
@@ -5970,6 +5988,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.settings.folder_width = muldiv(cur_w, 96, a.dpi as i32);
                     InvalidateRect(hwnd, &a.splitter_rect(), 0);
                 }
+                return 0;
+            }
+            if a.split_header_up(x, y) {
                 return 0;
             }
             if a.drag_file.is_some() {
@@ -6042,6 +6063,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MBUTTONUP => {
             let (x, y) = point(lparam);
+            if a.split_header_middle(x, y) {
+                return 0;
+            }
             if let Hit::Tab(i) | Hit::TabClose(i) = a.hit(x, y) {
                 a.close_tab(i);
             }
@@ -6073,6 +6097,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 n.on_popup_item = flags & MF_POPUP != 0;
                 n.in_submenu = lparam as HMENU != top;
             });
+            // View > Split > Close active split pane, selected by key or pointer: preview it.
+            let id = (wparam & 0xFFFF) as u16;
+            let held = (flags != 0xFFFF && flags & MF_POPUP == 0 && id == IDM_SPLIT_CLOSE_PANE && a.view_split.is_open()).then(|| a.shown_active_pane());
+            a.set_held_close_preview(held);
+            0
+        }
+        WM_EXITMENULOOP => {
+            a.set_held_close_preview(None);
             0
         }
         WM_CAPTURECHANGED if lparam as HWND != hwnd => {
@@ -6088,7 +6120,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if a.view_split_drag.take().is_some() {
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
             }
-            a.drag_target_pane = None;
+            a.set_drop_highlight(None);
+            a.split_header_cancel();
             a.drag_file = None;
             0
         }
@@ -6126,6 +6159,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let hdc = BeginPaint(hwnd, &mut ps);
             a.paint_splitter(hdc);
             a.paint_view_splitter(hdc);
+            a.paint_split_panes(hdc);
             a.paint_pane_header(hdc);
             a.paint_pane_filter(hdc);
             if ps.rcPaint.top < a.chrome.top_height() {
@@ -6217,7 +6251,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
-            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } return 0; }
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { a.invalidate_split_panes(); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if code == EN_SETFOCUS && a.view_split.is_multi() {
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
@@ -6227,6 +6261,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             }
                         }
                     }
+                }
+                if code == EN_SETFOCUS && a.view_split.is_same_doc() {
+                    a.invalidate_split_panes();
                 }
                 if lparam as HWND == a.edit() {
                     if code == EN_CHANGE {
@@ -6325,6 +6362,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CHROME_TIP => a.test_chrome_tip(wparam, lparam == 1),
+        WM_DROP_PROBE => a.test_drop_probe(wparam, lparam),
+        WM_PANE_HEADER => a.test_pane_header(wparam, lparam),
+        WM_DROP_APPLY => {
+            let (t, p) = *Box::from_raw(lparam as *mut (split::DropTarget, dragdrop::Payload));
+            a.apply_drop(t, p);
+            0
+        }
         WM_OPEN_LINK => {
             let url = *Box::from_raw(lparam as *mut String);
             a.open_link(&url);
@@ -6443,15 +6487,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             DragFinish(drop);
-            let target_pane = if has_pt { a.hit_split_pane(drop_pt.x, drop_pt.y) } else { None };
-            for p in paths {
-                if std::path::Path::new(&p).is_dir() {
-                    a.set_folder(Some(p.into()));
-                } else if let Some(pane) = target_pane {
-                    a.open_path_in_split_pane(&p, Some(pane));
-                } else {
-                    a.open_path(&p, None);
-                }
+            // The fallback when OLE refused RegisterDragDrop: the same targets as an OLE drop.
+            let target = if has_pt { a.drop_target_at(drop_pt.x, drop_pt.y, false) } else { Some(split::DropTarget::Editor) };
+            if let (Some(t), false) = (target, paths.is_empty()) {
+                a.apply_drop(t, dragdrop::Payload::Files(paths));
             }
             0
         }
@@ -6509,6 +6548,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            dragdrop::revoke(hwnd);
             a.explorer.shutdown();
             a.cancel_smooth_scroll();
             for id in [AUTOSAVE_TIMER, PREVIEW_TIMER, LIVE_PREVIEW_TIMER, STARTUP_DEFER_TIMER] {

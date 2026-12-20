@@ -306,6 +306,75 @@ impl Tip {
     }
 }
 
+/// How a split pane's frame and header look now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SplitPaneLook {
+    /// The active pane: an accent frame and the title in full color.
+    pub active: bool,
+    /// The pointer is on the x.
+    pub close_hover: bool,
+    /// The left button went down on the x.
+    pub close_pressed: bool,
+    /// The red "Closes this pane" preview: a red frame and a red-tinted header.
+    pub red: bool,
+}
+
+impl Chrome {
+    /// A split pane's frame (the pane minus `header` and `content`) and its
+    /// header: the file name at the left, the x at the right. The content is
+    /// the editor's or viewer's: this paints around it, never over it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_split_pane(&self, hdc: HDC, pane: &RECT, header: &RECT, close: &RECT, content: &RECT, title: &str, look: SplitPaneLook) {
+        let p = theme::palette();
+        let frame = if look.red {
+            p.close_hover
+        } else if look.active {
+            p.accent
+        } else {
+            p.line
+        };
+        // The frame: four strips around the header and the content.
+        let inner_top = header.top.min(content.top);
+        for r in [
+            rect(pane.left, pane.top, pane.right, inner_top),
+            rect(pane.left, content.bottom, pane.right, pane.bottom),
+            rect(pane.left, inner_top, content.left.min(header.left), content.bottom),
+            rect(content.right.max(header.right), inner_top, pane.right, content.bottom),
+        ] {
+            if r.right > r.left && r.bottom > r.top {
+                theme::fill_opaque(hdc, &r, frame);
+            }
+        }
+        if header.right <= header.left || header.bottom <= header.top {
+            return;
+        }
+        let bg = if look.red { theme::mix(p.surface, p.close_hover, 0.22) } else { p.surface };
+        let fg = if look.red || look.active { p.text } else { p.text_secondary };
+        theme::paint_opaque(hdc, header, |mem, local| {
+            theme::fill(mem, &local, bg);
+            theme::fill(mem, &rect(0, local.bottom - 1, local.right, local.bottom), p.line);
+            let ox = header.left;
+            let oy = header.top;
+            let x = rect(close.left - ox, close.top - oy, close.right - ox, close.bottom - oy);
+            let title_r = rect(self.s(10), 0, (x.left - self.s(6)).max(self.s(10)), local.bottom - 1);
+            text(mem, self.tab_font, title, &title_r, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if x.right > x.left && x.bottom > x.top {
+                let (fill, glyph_c) = if look.close_pressed {
+                    (Some(p.close_pressed), p.close_text)
+                } else if look.close_hover {
+                    (Some(p.close_hover), p.close_text)
+                } else {
+                    (None, p.text_secondary)
+                };
+                if let Some(c) = fill {
+                    theme::round_rect(mem, x, self.s(4), false, c, bg);
+                }
+                glyph(mem, self.glyph_10, GLYPH_CLOSE, &x, glyph_c);
+            }
+        });
+    }
+}
+
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
 }

@@ -278,7 +278,9 @@ impl App {
             },
             Action::Drag(p) => unsafe {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
-                if GetKeyState(VK_LBUTTON as i32) < 0 {
+                // The OLE drag shows the file's picture and can leave the window
+                // (a copy on File Explorer). The capture drag is the fallback.
+                if GetKeyState(VK_LBUTTON as i32) < 0 && !crate::dragdrop::drag_file(self.hwnd, &p, self.dpi) {
                     self.drag_file = Some(p);
                     SetCapture(self.hwnd);
                 }
@@ -309,24 +311,16 @@ impl App {
         self.invalidate_chrome();
     }
 
-    /// Drop of a file dragged out of the pane: on the editor, or on the title bar
-    /// and the menu bar, opens it. The status bar and the pane do not.
+    /// Drop of a file dragged out of the pane by the fallback capture drag: on
+    /// the editor, or on the title bar and the menu bar, opens it
+    /// (`split::drop_target`). The status bar and the pane do not.
     pub(super) fn end_file_drag(&mut self, x: i32, y: i32) {
         let Some(path) = self.drag_file.take() else { return };
-        if self.drag_target_pane.take().is_some() {
-            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-        }
         unsafe { ReleaseCapture() };
-        let mut rc: RECT = unsafe { std::mem::zeroed() };
-        unsafe { GetClientRect(self.hwnd, &mut rc) };
-        let sh = if self.settings.status_bar { self.status.height() } else { 0 };
-        let on_target = x >= 0 && x < rc.right && y >= 0 && y < rc.bottom - sh && (y < self.chrome.top_height() || x >= self.editor_left());
-        if on_target {
-            if let Some(pane) = self.hit_split_pane(x, y) {
-                self.open_path_in_split_pane(&path.to_string_lossy(), Some(pane));
-            } else {
-                self.open_path(&path.to_string_lossy(), None);
-            }
+        let t = self.drop_target_at(x, y, false);
+        self.set_drop_highlight(None);
+        if let Some(t) = t {
+            self.apply_drop(t, crate::dragdrop::Payload::Files(vec![path.to_string_lossy().into_owned()]));
         }
     }
 

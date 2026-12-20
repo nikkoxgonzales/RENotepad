@@ -39,7 +39,8 @@ impl Gutter {
                 0,
                 class.as_ptr(),
                 std::ptr::null(),
-                WS_CHILD,
+                // CLIPSIBLINGS: the pane overlay (pane_overlay.rs) lies over the gutter.
+                WS_CHILD | WS_CLIPSIBLINGS,
                 0,
                 0,
                 0,
