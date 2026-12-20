@@ -9,6 +9,7 @@ mod app;
 mod assoc;
 mod bookmarks;
 mod chrome;
+mod closed_tabs;
 mod content_dialog;
 mod dialogs;
 mod docx_view;

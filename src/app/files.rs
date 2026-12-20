@@ -57,7 +57,7 @@ impl App {
             self.new_tab();
         }
         if !self.load(path, forced) && !reuse {
-            self.close_tab(self.cur);
+            self.close_tab_with(self.cur, false);
         }
     }
 

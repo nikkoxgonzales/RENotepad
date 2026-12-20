@@ -593,6 +593,7 @@ pub struct Strings {
     pub edit_clear_canvas: &'static str,
     pub view_fit_window: &'static str,
     pub view_layers_panel: &'static str,
+    pub file_reopen_tab: &'static str,
     pub status_cursor_px: &'static str,
     pub status_sel_px: &'static str,
     pub status_size_px: &'static str,
@@ -1110,6 +1111,7 @@ pub const EN: Strings = Strings {
     edit_clear_canvas: "Clear canvas",
     view_fit_window: "Fit to w&indow",
     view_layers_panel: "Layers &panel",
+    file_reopen_tab: "Reopen closed &tab\tCtrl+Shift+T",
     status_cursor_px: "{x}, {y} px",
     status_sel_px: "Sel: {w} x {h} px",
     status_size_px: "{w} x {h} px",
@@ -1629,6 +1631,7 @@ pub const ZH_CN: Strings = Strings {
     edit_clear_canvas: "清除画布(&M)",
     view_fit_window: "适应窗口(&I)",
     view_layers_panel: "图层面板(&P)",
+    file_reopen_tab: "重新打开关闭的标签页(&T)\tCtrl+Shift+T",
     status_cursor_px: "{x}, {y} 像素",
     status_sel_px: "选区: {w} x {h} 像素",
     status_size_px: "{w} x {h} 像素",
@@ -2138,6 +2141,7 @@ mod tests {
             ("edit_clear_canvas", s.edit_clear_canvas),
             ("view_fit_window", s.view_fit_window),
             ("view_layers_panel", s.view_layers_panel),
+            ("file_reopen_tab", s.file_reopen_tab),
             ("status_cursor_px", s.status_cursor_px),
             ("status_sel_px", s.status_sel_px),
             ("status_size_px", s.status_size_px),
@@ -2377,7 +2381,7 @@ mod tests {
             assert_eq!(mnemonic(s.file_unpin), mnemonic(s.file_pin), "{lang:?}: file_unpin must keep file_pin's mnemonic");
             assert_ne!(s.tip_pin_jumplist, s.tip_unpin_jumplist, "{lang:?}: pin and unpin tooltips must differ");
             check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about_prefix)]);
-            check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit), ("file_new_image", s.file_new_image), ("file_new_image_clipboard", s.file_new_image_clipboard), ("file_reveal_explorer", s.file_reveal_explorer), ("file_properties", s.file_properties)]);
+            check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_reopen_tab", s.file_reopen_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit), ("file_new_image", s.file_new_image), ("file_new_image_clipboard", s.file_new_image_clipboard), ("file_reveal_explorer", s.file_reveal_explorer), ("file_properties", s.file_properties)]);
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
             check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
