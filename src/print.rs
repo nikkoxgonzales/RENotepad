@@ -119,6 +119,15 @@ pub struct Job<'a> {
     pub weight: i32,
     pub italic: bool,
     pub margins: [i32; 4],
+    /// Settings › Tab width: columns (average character widths) between tab stops.
+    pub tab_width: usize,
+}
+
+/// The DrawTextEx flags and tab length of the body text. DT_TABSTOP makes
+/// DrawTextEx use `iTabLength` (without it the tab is always 8); it keeps
+/// DT_NOPREFIX, so a `&` still prints (test `body_tabs_follow_the_tab_width`).
+fn body_format(tab_width: usize) -> (u32, i32) {
+    (DT_WORDBREAK | DT_EXPANDTABS | DT_TABSTOP | DT_NOPREFIX | DT_EDITCONTROL, tab_width.clamp(1, 64) as i32)
 }
 
 /// `ask` = show the Print dialog; otherwise the default printer (/P).
@@ -220,10 +229,11 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
             let foot: Vec<u16> = format!("Page {n}").encode_utf16().collect();
             let mut f = footer;
             DrawTextW(hdc, foot.as_ptr(), foot.len() as i32, &mut f, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
-            let mut params = DRAWTEXTPARAMS { cbSize: std::mem::size_of::<DRAWTEXTPARAMS>() as u32, iTabLength: 8, ..std::mem::zeroed() };
+            let (flags, tab_len) = body_format(job.tab_width);
+            let mut params = DRAWTEXTPARAMS { cbSize: std::mem::size_of::<DRAWTEXTPARAMS>() as u32, iTabLength: tab_len, ..std::mem::zeroed() };
             let mut body = page;
             if !rest.is_empty() {
-                DrawTextExW(hdc, rest.as_ptr() as *mut u16, rest.len() as i32, &mut body, DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX | DT_EDITCONTROL, &mut params as *mut DRAWTEXTPARAMS); // the API writes uiLengthDrawn
+                DrawTextExW(hdc, rest.as_ptr() as *mut u16, rest.len() as i32, &mut body, flags, &mut params as *mut DRAWTEXTPARAMS); // the API writes uiLengthDrawn
             }
             if EndPage(hdc) <= 0 {
                 result = Err("Printing failed.".into());
@@ -446,6 +456,37 @@ where
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// Issue #123: the printed tab is Tab width average characters wide, and
+    /// DT_TABSTOP does not lose DT_NOPREFIX.
+    #[test]
+    fn body_tabs_follow_the_tab_width() {
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let face = wide("Consolas");
+            let font = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, 0, 0, face.as_ptr());
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            let width = |s: &str, tab: usize| -> i32 {
+                let t: Vec<u16> = s.encode_utf16().collect();
+                let (flags, tab_len) = body_format(tab);
+                let params = DRAWTEXTPARAMS { cbSize: std::mem::size_of::<DRAWTEXTPARAMS>() as u32, iTabLength: tab_len, ..std::mem::zeroed() };
+                let mut r = RECT { left: 0, top: 0, right: 4000, bottom: 400 };
+                DrawTextExW(dc, t.as_ptr() as *mut u16, t.len() as i32, &mut r, (flags & !DT_WORDBREAK) | DT_SINGLELINE | DT_CALCRECT, &params);
+                r.right
+            };
+            let ch = width("X", 8);
+            assert!(ch > 0);
+            for tab in [2usize, 4, 8] {
+                assert_eq!(width("\tX", tab), tab as i32 * tm.tmAveCharWidth + ch, "tab width {tab}");
+            }
+            assert_eq!(width("&&X", 4), 3 * ch, "DT_NOPREFIX kept: && is two characters");
+            SelectObject(dc, old);
+            DeleteObject(font);
+            DeleteDC(dc);
+        }
+    }
 
     fn fake_handle(n: usize) -> HGLOBAL {
         n as HGLOBAL

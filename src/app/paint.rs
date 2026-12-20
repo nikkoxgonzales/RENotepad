@@ -196,6 +196,8 @@ pub(super) struct WordHlKey {
     font: usize,
     dpi: u32,
     wrap: bool,
+    /// Settings › Tab width: a tab before the word moves its box.
+    tab: usize,
     view: (i32, i32, i32, i32),
 }
 
@@ -329,6 +331,7 @@ impl App {
                 font: self.font as usize,
                 dpi: self.dpi,
                 wrap: self.settings.wrap,
+                tab: self.settings.tab_width,
                 view: (view.left, view.top, view.right, view.bottom),
             }
         }
@@ -881,7 +884,7 @@ mod tests {
 
     #[test]
     fn word_hl_key_hits_identical_and_invalidates_on_each_input() {
-        let base = WordHlKey { edit: 0x1000, rev: 7, sel: (10, 15), scroll: (3, 42), zoom: 125, font: 0x2000, dpi: 120, wrap: false, view: (4, 2, 800, 600) };
+        let base = WordHlKey { edit: 0x1000, rev: 7, sel: (10, 15), scroll: (3, 42), zoom: 125, font: 0x2000, dpi: 120, wrap: false, tab: 8, view: (4, 2, 800, 600) };
         assert_eq!(base, base, "identical key must hit");
         let mut m = base; m.edit = 0x1008; assert_ne!(base, m, "tab/edit switch");
         let mut m = base; m.rev += 1; assert_ne!(base, m, "doc edit revision");
@@ -892,6 +895,7 @@ mod tests {
         let mut m = base; m.font = 0x2008; assert_ne!(base, m, "font change");
         let mut m = base; m.dpi = 96; assert_ne!(base, m, "DPI change");
         let mut m = base; m.wrap = true; assert_ne!(base, m, "wrap toggle");
+        let mut m = base; m.tab = 4; assert_ne!(base, m, "tab width change");
         for i in 0..4 {
             let mut m = base;
             match i { 0 => m.view.0 += 1, 1 => m.view.1 += 1, 2 => m.view.2 += 1, _ => m.view.3 += 1 }

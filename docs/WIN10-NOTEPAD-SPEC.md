@@ -142,6 +142,9 @@ never touches the real Notepad's settings. It adds `fDarkMode` and
   file name, the footer is `Page N`.
 - Text is drawn with `DrawTextEx(DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX |
   DT_EDITCONTROL)`, 8-character tabs, and paged with `uiLengthDrawn`.
+  *RENotepad:* tabs are *Settings › Tab width* (2, 4 or 8, default 8) average
+  characters wide, here and in the editor (`DT_TABSTOP` with `iTabLength`;
+  `EM_SETTABSTOPS`). The status bar Col counts a tab to the next stop.
 - Win10's header/footer codes (`&f`, `&p`, …) can be edited in its Page Setup;
   here they're fixed.
 

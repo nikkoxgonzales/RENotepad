@@ -154,6 +154,15 @@ const IDM_PASTE_LAYER: u16 = 154;
 const IDM_CLEAR_CANVAS: u16 = 155;
 const IDM_FIT_WINDOW: u16 = 156;
 const IDM_LAYERS_PANEL: u16 = 157;
+/// Settings › Tab width (issue #123), also in the status bar indent menu.
+const IDM_TAB_WIDTH_2: u16 = 158;
+const IDM_TAB_WIDTH_4: u16 = 159;
+const IDM_TAB_WIDTH_8: u16 = 160;
+/// The status bar indent menu: this tab's indent, and the convert commands.
+const IDM_INDENT_SPACES: u16 = 161;
+const IDM_INDENT_TABS: u16 = 162;
+const IDM_CONVERT_TO_SPACES: u16 = 163;
+const IDM_CONVERT_TO_TABS: u16 = 164;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -185,6 +194,7 @@ const FILTER_DEBOUNCE_MS: u32 = 100;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
+const EM_SETTABSTOPS: u32 = 0x00CB;
 const EM_SETENDOFLINE: u32 = 0x150C;
 const EM_GETENDOFLINE: u32 = 0x150D;
 const EM_GETCARETINDEX: u32 = 0x1512;
@@ -337,6 +347,38 @@ struct Doc {
     /// First visible (visual) line when this tab was last left; `None` until
     /// the tab has been left once. Restored instead of scrolling to the caret.
     saved_top_line: Option<i32>,
+    /// How the Tab key indents in this tab, and who decided it.
+    indent: lines::IndentStyle,
+    indent_source: IndentSource,
+    /// `rev` when the detector last read this tab's text.
+    indent_rev: u64,
+}
+
+/// Who set a tab's indent style. The user's choice (status bar indent menu)
+/// wins over the detector; the detector wins over the saved default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum IndentSource {
+    /// No indented line yet: the saved default (Settings `indent_spaces`).
+    Default,
+    /// From the text, when the file opened.
+    Detected,
+    User,
+}
+
+impl Doc {
+    /// The detector reads the text when it opens: tabs, or spaces with the
+    /// step the file shows. A text with no indented line keeps `default`.
+    /// A choice of the user for this tab is kept.
+    fn detect_indent(&mut self, default: lines::IndentStyle) {
+        self.indent_rev = self.rev;
+        if self.indent_source == IndentSource::User {
+            return;
+        }
+        (self.indent, self.indent_source) = match lines::detect_indent(&self.shadow) {
+            Some(st) => (st, IndentSource::Detected),
+            None => (default, IndentSource::Default),
+        };
+    }
 }
 
 /// Where `capture` puts the change that it found.
@@ -1044,6 +1086,12 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPEN_IN_EXISTING, tr.settings_open_in_existing);
         add(settings, IDM_AUTOSAVE, tr.settings_autosave);
         add(settings, IDM_SMOOTH_SCROLL, tr.settings_smooth_scroll);
+        let tab_menu = CreatePopupMenu();
+        for (id, n) in [(IDM_TAB_WIDTH_2, 2), (IDM_TAB_WIDTH_4, 4), (IDM_TAB_WIDTH_8, 8)] {
+            add(tab_menu, id, &format!("&{n}"));
+        }
+        let tww = wide(tr.settings_tab_width);
+        AppendMenuW(settings, MF_POPUP, tab_menu as usize, tww.as_ptr());
         let modal_menu = CreatePopupMenu();
         add(modal_menu, IDM_MODAL_OFF, tr.settings_modal_off);
         add(modal_menu, IDM_MODAL_VIM, tr.settings_modal_vim);
@@ -1159,6 +1207,7 @@ impl App {
             self.syn_key = (0, 0, 0);
             for d in &self.docs {
                 SendMessageW(d.edit, WM_SETFONT, self.font as usize, 1);
+                set_tab_stops(d.edit, self.settings.tab_width);
             }
         }
         self.layout();
@@ -1182,6 +1231,7 @@ impl App {
             SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
             SendMessageW(edit, WM_SETFONT, self.font as usize, 0);
             SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, 0);
+            set_tab_stops(edit, self.settings.tab_width);
             SendMessageW(edit, EM_SETENDOFLINE, if text.is_empty() { EC_ENDOFLINE_CRLF } else { EC_ENDOFLINE_DETECTFROMCONTENT }, 0);
             SetWindowSubclass(edit, Some(edit_subclass), 1, 0);
             theme::apply_control(edit, "DarkMode_Explorer");
@@ -2557,13 +2607,139 @@ impl App {
         }
     }
 
+    /// (Ln, Col) of the caret, 1-based. Col counts a tab to the next tab
+    /// stop, as the editor draws it (Settings › Tab width).
     fn caret(&self) -> (usize, usize) {
         unsafe {
             let e = self.edit();
             let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
             let line = SendMessageW(e, EM_FILELINEFROMCHAR, idx, 0) as usize;
             let start = SendMessageW(e, EM_FILELINEINDEX, line, 0) as usize;
-            (line + 1, idx.saturating_sub(start) + 1)
+            let tab = self.settings.tab_width;
+            let col = with_edit_text(e, |t| {
+                let (a, b) = (start.min(t.len()), idx.min(t.len()));
+                lines::display_col(&t[a.min(b)..b], tab)
+            });
+            (line + 1, col + 1)
+        }
+    }
+
+    /// New empty tabs indent with tabs, unless the user saved spaces.
+    fn default_indent(&self) -> lines::IndentStyle {
+        if self.settings.indent_spaces { lines::IndentStyle::SPACES } else { lines::IndentStyle::TABS }
+    }
+
+    /// An untitled tab that still has the default indent reads its text again
+    /// after each change, so text pasted with spaces indents with spaces (as
+    /// before issue #123). Files are read once, when they open.
+    fn refresh_default_indent(&mut self) {
+        if self.docs.is_empty() {
+            return;
+        }
+        let def = self.default_indent();
+        let d = self.doc_mut();
+        if d.indent_source == IndentSource::Default && d.path.is_none() && d.indent_rev != d.rev {
+            d.detect_indent(def);
+        }
+    }
+
+    /// The status bar indent label: "Spaces: 4" or "Tab: 8". Empty in a
+    /// read-only hex or binary view.
+    fn indent_label(&self) -> String {
+        let d = self.doc();
+        if d.image_hex_readonly || d.binary_readonly {
+            return String::new();
+        }
+        let tr = i18n::tr();
+        let n = d.indent.width(self.settings.tab_width);
+        (if d.indent.spaces { tr.status_indent_spaces } else { tr.status_indent_tab }).replace("{n}", &n.to_string())
+    }
+
+    /// Settings › Tab width: every editor and the split clone at once. Col,
+    /// the colored paint and the highlights measure tabs from the control or
+    /// from the setting, so they follow on the next paint.
+    fn set_tab_width(&mut self, width: usize) {
+        let Some(width) = settings::tab_width_from(width as i32) else { return };
+        self.settings.tab_width = width;
+        let edits: Vec<HWND> = self.docs.iter().map(|d| d.edit).chain(std::iter::once(self.split_clone_edit)).filter(|e| !e.is_null()).collect();
+        for e in edits {
+            set_tab_stops(e, width);
+            unsafe { InvalidateRect(e, std::ptr::null(), 0) };
+        }
+        // An explicit width is the user's choice for this tab: spaces follow it.
+        if !self.docs.is_empty() && self.doc().indent.spaces && self.doc().indent.step.is_some() {
+            let d = self.doc_mut();
+            d.indent.step = None;
+            d.indent_source = IndentSource::User;
+        }
+        self.fit_scrollbars();
+        self.update_brackets();
+        self.update_status();
+    }
+
+    /// Status bar › Indent using spaces / tabs: this tab, and new tabs from now on.
+    fn set_indent_mode(&mut self, spaces: bool) {
+        if self.docs.is_empty() || self.active_edit().is_null() {
+            return;
+        }
+        let d = self.doc_mut();
+        d.indent.spaces = spaces;
+        d.indent_source = IndentSource::User;
+        self.settings.indent_spaces = spaces;
+        self.update_status();
+    }
+
+    /// Status bar › Convert indentation to spaces / tabs: the leading
+    /// whitespace of every line, as one undo step. The tab then indents that way.
+    fn convert_indentation(&mut self, to_tabs: bool) {
+        if self.docs.is_empty() || self.active_edit().is_null() || self.overlay_active() || !self.indent_editable() {
+            return;
+        }
+        let tab = self.settings.tab_width;
+        let width = self.doc().indent.width(tab);
+        if let Some(ed) = lines::convert_indent(&self.doc().shadow, to_tabs, width, self.sel()) {
+            self.apply_edit_preserving_scroll(ed);
+        }
+        let d = self.doc_mut();
+        d.indent = if to_tabs { lines::IndentStyle::TABS } else { lines::IndentStyle { spaces: true, step: (width != tab).then_some(width) } };
+        d.indent_source = IndentSource::User;
+        self.update_status();
+    }
+
+    /// The active text can take an indent conversion.
+    fn indent_editable(&self) -> bool {
+        let d = self.doc();
+        !d.large_mode && !d.image_hex_readonly && !d.binary_readonly
+    }
+
+    fn show_indent_menu(&mut self) {
+        if self.docs.is_empty() || self.overlay_active() || self.active_edit().is_null() {
+            return;
+        }
+        let Some((x, y)) = self.status.part_screen_origin(status::INDENT) else { return };
+        let tr = i18n::tr();
+        let (st, tab, editable) = (self.doc().indent, self.settings.tab_width, self.indent_editable());
+        unsafe {
+            let m = CreatePopupMenu();
+            let item = |id: u16, label: &str, checked: bool, enabled: bool| {
+                let w = wide(label);
+                let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
+                AppendMenuW(m, flags, id as usize, w.as_ptr());
+            };
+            item(IDM_INDENT_SPACES, tr.indent_use_spaces, st.spaces, true);
+            item(IDM_INDENT_TABS, tr.indent_use_tabs, !st.spaces, true);
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            for (id, n) in [(IDM_TAB_WIDTH_2, 2), (IDM_TAB_WIDTH_4, 4), (IDM_TAB_WIDTH_8, 8)] {
+                item(id, &tr.indent_tab_width_item.replace("{n}", &n.to_string()), tab == n, true);
+            }
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            item(IDM_CONVERT_TO_SPACES, tr.indent_convert_spaces, false, editable);
+            item(IDM_CONVERT_TO_TABS, tr.indent_convert_tabs, false, editable);
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY, x, y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            if cmd != 0 {
+                self.command(cmd as u16);
+            }
         }
     }
 
@@ -2616,6 +2792,9 @@ impl App {
 
     /// The status of a text tab: Ln/Col, characters, zoom, line endings, encoding.
     fn update_text_status(&mut self) {
+        self.refresh_default_indent();
+        let indent = self.indent_label();
+        self.status.set(status::INDENT, &indent);
         let (ln, col) = self.caret();
         let (sel, total) = self.char_counts();
         let tr = i18n::tr();
@@ -3114,11 +3293,17 @@ impl App {
             Ok(f) => {
                 let ed = lines::Edit { start: 0, end: t.len(), with: f, sel: (0, 0) };
                 self.apply_edit(ed);
+                // The formatted text indents with two spaces: read it again.
+                let def = self.default_indent();
+                self.doc_mut().detect_indent(def);
                 self.set_message("");
             }
             Err(json::Error::TooBig) => self.set_message(crate::i18n::tr().msg_json_too_deep),
             Err(json::Error::At(at)) => {
-                let (ln, col) = json::line_col(t, at);
+                let (ln, _) = json::line_col(t, at);
+                // Col as the status bar counts it: a tab to the next stop.
+                let ls = t[..at.min(t.len())].iter().rposition(|&c| c == 10 || c == 13).map_or(0, |k| k + 1);
+                let col = lines::display_col(&t[ls..at.min(t.len()).max(ls)], self.settings.tab_width) + 1;
                 unsafe {
                     SendMessageW(self.edit(), EM_SETSEL, at, at as isize);
                     SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
@@ -3134,12 +3319,16 @@ impl App {
     /// line, Shift+Tab outdents the caret line, and a text indented with spaces
     /// gets spaces to the next stop.
     fn tab_key(&mut self, shift: bool) -> bool {
+        self.refresh_default_indent();
         let (s, e) = self.sel();
+        let tab = self.settings.tab_width;
+        // The tab's indent (detector, default or the user's choice; see
+        // `IndentStyle::width` for the width rule).
+        let unit = self.doc().indent.unit(tab);
         let t = &self.doc().shadow;
         let (s, e) = (s.min(t.len()), e.min(t.len()));
-        let unit = lines::indent_unit(t);
         if shift || t[s..e].iter().any(|&c| c == 10 || c == 13) {
-            if let Some(ed) = lines::indent(t, s, e, &unit, shift) {
+            if let Some(ed) = lines::indent(t, s, e, &unit, shift, tab) {
                 self.apply_edit(ed);
             }
             return true;
@@ -3292,6 +3481,7 @@ impl App {
                         SendMessageW(e, EM_SETMODIFY, 1, 0);
                     }
                     SUPPRESS.with(|f| f.set(false));
+                    let def = self.default_indent();
                     let d = self.doc_mut();
                     d.session_id = t.id;
                     d.path = t.path.clone();
@@ -3306,6 +3496,7 @@ impl App {
                     d.shadow = utf16;
                     d.hist.reset();
                     d.rev = 1;
+                    d.detect_indent(def);
                     d.saved_session_rev = 1;
                     if self.next_session_id <= t.id {
                         self.next_session_id = t.id.wrapping_add(1);
@@ -3360,7 +3551,8 @@ impl App {
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None });
+        let indent = self.default_indent();
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0 });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -4568,6 +4760,9 @@ impl App {
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
             ck(IDM_AUTOSAVE, self.settings.autosave);
             ck(IDM_SMOOTH_SCROLL, self.settings.smooth_scroll);
+            ck(IDM_TAB_WIDTH_2, self.settings.tab_width == 2);
+            ck(IDM_TAB_WIDTH_4, self.settings.tab_width == 4);
+            ck(IDM_TAB_WIDTH_8, self.settings.tab_width == 8);
             ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
@@ -4726,6 +4921,12 @@ impl App {
                     }
                 }
                 status::EOL_CLICKED => self.show_eol_menu(),
+                status::INDENT_CLICKED => self.show_indent_menu(),
+                IDM_TAB_WIDTH_2 => self.set_tab_width(2),
+                IDM_TAB_WIDTH_4 => self.set_tab_width(4),
+                IDM_TAB_WIDTH_8 => self.set_tab_width(8),
+                IDM_INDENT_SPACES | IDM_INDENT_TABS => self.set_indent_mode(id == IDM_INDENT_SPACES),
+                IDM_CONVERT_TO_SPACES | IDM_CONVERT_TO_TABS => self.convert_indentation(id == IDM_CONVERT_TO_TABS),
                 status::ENCODING_CLICKED => self.show_encoding_menu(),
                 status::POS_CLICKED => {
                     if !self.pdf_view().is_null() {
@@ -5340,6 +5541,18 @@ fn get_edit_text(edit: HWND) -> Vec<u16> {
         buf.truncate(got.max(0) as usize);
         buf
     }
+}
+
+/// Tab stops of an editor every `width` columns. EM_SETTABSTOPS takes dialog
+/// units, and the edit control turns 4 of them into one average character of
+/// its own font (measured on predator: 16 units gave 4 Consolas columns at
+/// 15 px and at 20 px), so `width * 4` is `width` columns at any font size.
+fn set_tab_stops(edit: HWND, width: usize) {
+    if edit.is_null() {
+        return;
+    }
+    let dlu = (width.clamp(1, 64) * 4) as u32;
+    unsafe { SendMessageW(edit, EM_SETTABSTOPS, 1, &dlu as *const u32 as isize) };
 }
 
 /// Run `f` on the editor's own text buffer, without a copy (EM_GETHANDLE).
@@ -7005,7 +7218,7 @@ mod tests {
         assert!(!e.is_null());
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None };
+        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0 };
         super::set_edit_text(e, &"unsaved draft".encode_utf16().collect::<Vec<u16>>());
         unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
@@ -7035,7 +7248,7 @@ mod tests {
     fn pin_toggle_and_focus_sync_update_the_pinned_set() {
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None };
+        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0 };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
         use super::jumplist::PinToggle;
         assert!(!app.active_pinned());
