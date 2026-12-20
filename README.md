@@ -138,7 +138,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 
 ### Folder pane & Quick Open
 
-An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focus, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`).
+An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focus, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`). Type `>` in the switcher (or pick *View › Command search*) to search every menu command by name: each row shows its menu path and shortcut, greyed commands stay greyed, and Enter runs it.
 
 ![Folder pane alongside a Markdown file](docs/screenshots/folder-pane.png)
 
@@ -161,7 +161,7 @@ An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focu
 | `Ctrl+Shift+W` | Close window |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous tab |
 | `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+P` | Open, Save, Save as, Print |
-| `Ctrl+Shift+P` | Quick Open file in active folder |
+| `Ctrl+Shift+P` | Quick Open file in active folder; type `>` to search the menu commands |
 | `Ctrl+F`, `Ctrl+H`, `Ctrl+G` | Find, Replace, Go to |
 | `F3` / `Shift+F3` | Find next / previous |
 | `F5` | Insert time and date |

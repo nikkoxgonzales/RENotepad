@@ -418,7 +418,6 @@ pub struct Strings {
     pub msg_json_invalid_prefix: &'static str,
     pub msg_json_formatted_on_open: &'static str,
     pub msg_following_tail: &'static str,
-    pub msg_open_file_or_folder_first: &'static str,
     pub msg_widen_for_folder_pane: &'static str,
     pub msg_save_first_to_reveal: &'static str,
     pub msg_file_outside_folder: &'static str,
@@ -594,6 +593,8 @@ pub struct Strings {
     pub view_fit_window: &'static str,
     pub view_layers_panel: &'static str,
     pub file_reopen_tab: &'static str,
+    pub view_command_search: &'static str,
+    pub quick_open_cmd_hint: &'static str,
     pub status_cursor_px: &'static str,
     pub status_sel_px: &'static str,
     pub status_size_px: &'static str,
@@ -940,7 +941,6 @@ pub const EN: Strings = Strings {
     msg_json_invalid_prefix: "Not valid JSON at",
     msg_json_formatted_on_open: "Formatted the minified JSON. Save keeps the new layout.",
     msg_following_tail: "Following tail.",
-    msg_open_file_or_folder_first: "Open a file or folder first.",
     msg_widen_for_folder_pane: "Widen the window to show the folder pane.",
     msg_save_first_to_reveal: "Save the file first to reveal it in the folder pane.",
     msg_file_outside_folder: "Active file is outside the current folder.",
@@ -1112,6 +1112,8 @@ pub const EN: Strings = Strings {
     view_fit_window: "Fit to w&indow",
     view_layers_panel: "Layers &panel",
     file_reopen_tab: "Reopen closed &tab\tCtrl+Shift+T",
+    view_command_search: "&Command search...",
+    quick_open_cmd_hint: "Type > to search commands",
     status_cursor_px: "{x}, {y} px",
     status_sel_px: "Sel: {w} x {h} px",
     status_size_px: "{w} x {h} px",
@@ -1460,7 +1462,6 @@ pub const ZH_CN: Strings = Strings {
     msg_json_invalid_prefix: "无效 JSON，位于",
     msg_json_formatted_on_open: "已格式化压缩的 JSON，保存即可保留新排版。",
     msg_following_tail: "正在实时跟踪文件尾部。",
-    msg_open_file_or_folder_first: "请先打开文件或文件夹。",
     msg_widen_for_folder_pane: "请加宽窗口以显示文件夹面板。",
     msg_save_first_to_reveal: "请先保存文件，才能在文件夹面板中定位。",
     msg_file_outside_folder: "当前文件不在已打开的文件夹内。",
@@ -1632,6 +1633,8 @@ pub const ZH_CN: Strings = Strings {
     view_fit_window: "适应窗口(&I)",
     view_layers_panel: "图层面板(&P)",
     file_reopen_tab: "重新打开关闭的标签页(&T)\tCtrl+Shift+T",
+    view_command_search: "命令搜索(&C)...",
+    quick_open_cmd_hint: "输入 > 搜索命令",
     status_cursor_px: "{x}, {y} 像素",
     status_sel_px: "选区: {w} x {h} 像素",
     status_size_px: "{w} x {h} 像素",
@@ -1970,7 +1973,6 @@ mod tests {
             ("msg_json_invalid_prefix", s.msg_json_invalid_prefix),
             ("msg_json_formatted_on_open", s.msg_json_formatted_on_open),
             ("msg_following_tail", s.msg_following_tail),
-            ("msg_open_file_or_folder_first", s.msg_open_file_or_folder_first),
             ("msg_widen_for_folder_pane", s.msg_widen_for_folder_pane),
             ("msg_save_first_to_reveal", s.msg_save_first_to_reveal),
             ("msg_file_outside_folder", s.msg_file_outside_folder),
@@ -2142,6 +2144,8 @@ mod tests {
             ("view_fit_window", s.view_fit_window),
             ("view_layers_panel", s.view_layers_panel),
             ("file_reopen_tab", s.file_reopen_tab),
+            ("view_command_search", s.view_command_search),
+            ("quick_open_cmd_hint", s.quick_open_cmd_hint),
             ("status_cursor_px", s.status_cursor_px),
             ("status_sel_px", s.status_sel_px),
             ("status_size_px", s.status_size_px),
@@ -2385,7 +2389,7 @@ mod tests {
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
             check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
-            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
+            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
             check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
@@ -2450,6 +2454,8 @@ mod tests {
     fn wave3_zh_cn_viewer_explorer_quickopen_strings() {
         assert_eq!(EN.quick_open_title, "Quick open");
         assert_eq!(ZH_CN.quick_open_title, "快速打开");
+        assert_eq!(EN.quick_open_cmd_hint, "Type > to search commands");
+        assert_eq!(ZH_CN.quick_open_cmd_hint, "输入 > 搜索命令");
         assert_eq!(ZH_CN.explorer_loading, "正在加载...");
         assert_eq!(EN.explorer_cant_open_prefix, "Can't open this folder: ");
         assert_eq!(ZH_CN.explorer_cant_open_prefix, "无法打开此文件夹：");

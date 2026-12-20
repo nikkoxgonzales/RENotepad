@@ -35,8 +35,9 @@ impl App {
         self.relayout();
     }
 
-    /// File › Open folder...
-    pub(super) fn quick_open(&mut self) {
+    /// File › Quick open (`initial` ""), View › Command search (">").
+    /// With no folder and no file, the box lists only the commands.
+    pub(super) fn quick_open(&mut self, initial: &str) {
         let root = self
             .explorer
             .root()
@@ -47,13 +48,31 @@ impl App {
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
             });
-        let Some(root) = root else {
-            self.set_message(crate::i18n::tr().msg_open_file_or_folder_first);
-            return;
-        };
-        if let Some(path) = quick_open::show(self.hwnd, &root, self.settings.show_hidden) {
-            self.open_path(&path.to_string_lossy(), None);
+        let commands = self.menu_commands();
+        match quick_open::show(self.hwnd, root.as_deref(), self.settings.show_hidden, commands, initial) {
+            Some(quick_open::Choice::File(path)) => self.open_path(&path.to_string_lossy(), None),
+            // Posted: the command runs from the message loop, as a menu click does.
+            Some(quick_open::Choice::Command(id)) => unsafe {
+                PostMessageW(self.hwnd, WM_COMMAND, id as usize, 0);
+            },
+            None => {}
         }
+    }
+
+    /// The menu commands as the menus show them now: the state (greyed
+    /// items) and the language. File › Recent files is not in it.
+    pub(super) fn menu_commands(&mut self) -> Vec<crate::commands::Command> {
+        self.ensure_menus();
+        let tr = crate::i18n::tr();
+        let gear = tr.tip_settings.split('\n').next().unwrap_or_default();
+        let names = [tr.menu_file, tr.menu_edit, tr.menu_view, gear];
+        let mut tops = Vec::with_capacity(self.menus.len());
+        for (k, &m) in self.menus.iter().enumerate() {
+            self.init_menu(m);
+            let items = unsafe { crate::commands::read_menu(m, self.recent_menu) };
+            tops.push((names.get(k).copied().unwrap_or_default().to_string(), items));
+        }
+        crate::commands::build(&tops, &[IDM_COMMAND_SEARCH])
     }
 
     pub(super) fn open_folder(&mut self) {

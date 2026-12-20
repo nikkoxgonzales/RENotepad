@@ -1,12 +1,14 @@
 //! Quick Open (Ctrl+Shift+P): lightweight fuzzy file picker over the active
-//! folder pane root (or the active file's parent folder).
+//! folder pane root (or the active file's parent folder). A text that starts
+//! with ">" searches the menu commands instead (`crate::commands`).
 
+use crate::commands::{self, Command};
 use crate::{dialogs, theme, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteObject, DrawTextW, FillRect, FrameRect, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
+    SetBkMode, SetTextColor, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
     HFONT, OPAQUE, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
@@ -176,10 +178,37 @@ pub fn filter_files<'a>(files: &'a [String], query: &str, limit: usize) -> Vec<&
 
 // ------------------------------------------------------------ Win32 modal UI
 
+/// What the user picked in the box.
+#[derive(Debug, PartialEq)]
+pub enum Choice {
+    File(PathBuf),
+    /// A menu command id: the caller runs it.
+    Command(u16),
+}
+
+#[derive(Clone)]
+enum Target {
+    File(String),
+    Command(u16),
+}
+
+/// One row of the list: a file (label only) or a command.
+struct Row {
+    label: String,
+    path: String,
+    shortcut: String,
+    enabled: bool,
+    target: Target,
+}
+
+const LB_SETITEMDATA: u32 = 0x019A;
+const EM_SETCUEBANNER: u32 = 0x1501;
+
 struct State {
     files: Vec<String>,
-    shown: Vec<String>,
-    chosen: Option<String>,
+    commands: Vec<Command>,
+    rows: Vec<Row>,
+    chosen: Option<Target>,
     done: bool,
     edit: HWND,
     list: HWND,
@@ -192,7 +221,12 @@ struct State {
     bg_color: COLORREF,
     ctrl_color: COLORREF,
     fg_color: COLORREF,
+    /// The menu path and the shortcut of a command row.
+    dim_color: COLORREF,
+    /// A greyed command.
+    disabled_color: COLORREF,
     pad_x: i32,
+    gap: i32,
     bar_inset: i32,
     accent_w: i32,
     edit_frame: RECT,
@@ -203,12 +237,11 @@ struct State {
 
 static mut STATE: *mut State = std::ptr::null_mut();
 
-/// Open the Quick Open modal dialog and return the chosen full path, if any.
-pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
-    let files = collect_files(root, show_hidden, MAX_FILES);
-    if files.is_empty() {
-        return None;
-    }
+/// Open the Quick Open modal box. `root`: the folder whose files it lists
+/// (none: only the commands). `commands`: the menu commands, for a text
+/// that starts with ">". `initial`: the text it starts with.
+pub fn show(owner: HWND, root: Option<&Path>, show_hidden: bool, commands: Vec<Command>, initial: &str) -> Option<Choice> {
+    let files = root.map(|r| collect_files(r, show_hidden, MAX_FILES)).unwrap_or_default();
     let pal = theme::palette();
     let dpi = unsafe { GetDpiForWindow(owner).max(96) };
     let s = |v: i32| (v * dpi as i32 + 48) / 96;
@@ -241,7 +274,8 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
 
         let mut st = Box::new(State {
             files,
-            shown: Vec::new(),
+            commands,
+            rows: Vec::new(),
             chosen: None,
             done: false,
             edit: std::ptr::null_mut(),
@@ -255,7 +289,10 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
             bg_color: pal.strip,
             ctrl_color: pal.surface,
             fg_color: pal.text,
+            dim_color: pal.text_secondary,
+            disabled_color: pal.text_inactive,
             pad_x: s(10),
+            gap: s(12),
             bar_inset: s(3).max(1),
             accent_w: s(3).max(2),
             edit_frame: RECT { left: 0, top: 0, right: 0, bottom: 0 },
@@ -265,8 +302,8 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         });
         STATE = &mut *st;
 
-        let w = s(480);
-        let h = s(360);
+        let w = s(560);
+        let h = s(380);
         let title = wide(crate::i18n::tr().quick_open_title);
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
@@ -316,6 +353,9 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         SendMessageW(edit, WM_SETFONT, font as WPARAM, 0);
         let m = (s(6) as usize) | ((s(6) as usize) << 16);
         SendMessageW(edit, 0x00D3u32 /* EM_SETMARGINS */, 3, m as LPARAM);
+        // The hint shows while the box is empty, also with the focus in it.
+        let hint = wide(crate::i18n::tr().quick_open_cmd_hint);
+        SendMessageW(edit, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM);
         SendMessageW(list, WM_SETFONT, font as WPARAM, 0);
         SendMessageW(list, 0x01A0u32 /* LB_SETITEMHEIGHT */, 0, s(26) as LPARAM);
         theme::apply_control(list, "Explorer");
@@ -325,10 +365,25 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         st.list = list;
         st.orig_edit_proc = std::mem::transmute::<isize, WNDPROC>(prev);
 
-        refill(&mut st, "");
+        if !initial.is_empty() {
+            let w = wide(initial);
+            SetWindowTextW(edit, w.as_ptr());
+            let n = (w.len() - 1) as WPARAM;
+            SendMessageW(edit, 0x00B1u32 /* EM_SETSEL */, n, n as LPARAM);
+        }
+        refill(&mut st, initial);
         dialogs::center_on_owner(hwnd);
         EnableWindow(owner, 0);
-        ShowWindow(hwnd, SW_SHOW);
+        if crate::settings::is_test_mode() {
+            // The UI scripts (test key): a click-through 1/255-opaque ghost
+            // that never takes the focus, as they show the main window.
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         SetFocus(edit);
 
         let mut msg: MSG = std::mem::zeroed();
@@ -348,31 +403,55 @@ pub fn show(owner: HWND, root: &Path, show_hidden: bool) -> Option<PathBuf> {
         DeleteObject(accent_brush);
         STATE = std::ptr::null_mut();
 
-        st.chosen.map(|rel| root.join(rel.replace('/', "\\")))
+        match st.chosen.take()? {
+            Target::File(rel) => root.map(|r| Choice::File(r.join(rel.replace('/', "\\")))),
+            Target::Command(id) => Some(Choice::Command(id)),
+        }
+    }
+}
+
+/// The rows for `query`: the commands after a ">", else the files.
+fn rows_for(files: &[String], cmds: &[Command], query: &str) -> Vec<Row> {
+    match query.strip_prefix('>') {
+        Some(q) => commands::filter(cmds, q, usize::MAX)
+            .into_iter()
+            .map(|i| {
+                let c = &cmds[i];
+                Row { label: c.name.clone(), path: c.path.clone(), shortcut: c.shortcut.clone(), enabled: c.enabled, target: Target::Command(c.id) }
+            })
+            .collect(),
+        None => filter_files(files, query, MAX_SHOWN)
+            .into_iter()
+            .map(|f| Row { label: f.to_string(), path: String::new(), shortcut: String::new(), enabled: true, target: Target::File(f.to_string()) })
+            .collect(),
     }
 }
 
 unsafe fn refill(st: &mut State, query: &str) {
     SendMessageW(st.list, WM_SETREDRAW, 0, 0);
     SendMessageW(st.list, 0x0184u32, 0, 0);
-    st.shown = filter_files(&st.files, query, MAX_SHOWN)
-        .into_iter()
-        .map(String::from)
-        .collect();
-    for item in &st.shown {
-        let w = wide(item);
+    st.rows = rows_for(&st.files, &st.commands, query);
+    for (i, r) in st.rows.iter().enumerate() {
+        // The list's own text (screen readers, the UI scripts): the parts with tabs between.
+        let w = if matches!(r.target, Target::File(_)) { wide(&r.label) } else { wide(&format!("{}\t{}\t{}", r.label, r.path, r.shortcut)) };
         SendMessageW(st.list, 0x0180u32, 0, w.as_ptr() as LPARAM);
+        SendMessageW(st.list, LB_SETITEMDATA, i, r.enabled as LPARAM);
     }
-    if !st.shown.is_empty() {
+    if !st.rows.is_empty() {
         SendMessageW(st.list, 0x0186u32, 0, 0);
     }
     SendMessageW(st.list, WM_SETREDRAW, 1, 0);
 }
 
+/// Enter or a double-click: a greyed command does not run, and the box stays.
 unsafe fn accept(st: &mut State) {
     let idx = SendMessageW(st.list, 0x0188u32, 0, 0);
-    if idx >= 0 && (idx as usize) < st.shown.len() {
-        st.chosen = Some(st.shown[idx as usize].clone());
+    if idx >= 0 && (idx as usize) < st.rows.len() {
+        let r = &st.rows[idx as usize];
+        if !r.enabled {
+            return;
+        }
+        st.chosen = Some(r.target.clone());
     }
     st.done = true;
 }
@@ -413,7 +492,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if vk == VK_ESCAPE { st.done = true; return 0; }
                 if vk == VK_RETURN { accept(st); return 0; }
                 let cur = SendMessageW(st.list, 0x0188u32, 0, 0);
-                let count = st.shown.len() as isize;
+                let count = st.rows.len() as isize;
                 if count > 0 {
                     let next = if vk == VK_DOWN { (cur + 1).min(count - 1) } else { (cur - 1).max(0) };
                     SendMessageW(st.list, 0x0186u32, next as WPARAM, 0);
@@ -424,6 +503,20 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         _ => {}
     }
     CallWindowProcW(st.orig_edit_proc, hwnd, msg, wp, lp)
+}
+
+/// Draw `text` in `rc` with `flags`; returns its width.
+unsafe fn draw(hdc: HDC, text: &str, rc: &mut RECT, color: COLORREF, flags: u32) -> i32 {
+    if text.is_empty() || rc.right <= rc.left {
+        return 0;
+    }
+    let w = wide(text);
+    let n = (w.len() - 1) as i32;
+    let mut m = *rc;
+    DrawTextW(hdc, w.as_ptr(), n, &mut m, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    SetTextColor(hdc, color);
+    DrawTextW(hdc, w.as_ptr(), n, rc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | flags);
+    (m.right - m.left).min(rc.right - rc.left)
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -461,21 +554,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 };
                 FillRect(dis.hDC, &bar, st.accent_brush);
             }
-            if let Some(item) = st.shown.get(dis.itemID as usize) {
-                let mut tr = dis.rcItem;
-                tr.left += st.pad_x;
-                tr.right -= st.pad_x / 2;
+            if let Some(row) = st.rows.get(dis.itemID as usize) {
+                let mut area = dis.rcItem;
+                area.left += st.pad_x;
+                area.right -= st.pad_x;
                 let prev = SelectObject(dis.hDC, st.font);
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
-                SetTextColor(dis.hDC, st.fg_color);
-                let w = wide(item);
-                DrawTextW(
-                    dis.hDC,
-                    w.as_ptr(),
-                    (w.len().saturating_sub(1)) as i32,
-                    &mut tr,
-                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
+                let (fg, dim) = if row.enabled { (st.fg_color, st.dim_color) } else { (st.disabled_color, st.disabled_color) };
+                // The shortcut at the right, then the name, then the menu path in dim text.
+                let mut keys = area;
+                let kw = draw(dis.hDC, &row.shortcut, &mut keys, dim, DT_RIGHT);
+                if kw > 0 {
+                    area.right -= kw + st.gap;
+                }
+                let mut name = area;
+                let nw = draw(dis.hDC, &row.label, &mut name, fg, 0);
+                let mut path = area;
+                path.left += nw + st.gap;
+                draw(dis.hDC, &row.path, &mut path, dim, 0);
                 SelectObject(dis.hDC, prev);
             }
             1
@@ -527,6 +623,26 @@ mod tests {
         assert_eq!(res2, vec!["tests/ui/smoke.ps1"]);
 
         assert!(filter_files(&files, "zzzz", 10).is_empty());
+    }
+
+    #[test]
+    fn a_text_with_a_leading_gt_lists_commands_not_files() {
+        let files = vec!["src/view.rs".to_string(), "wrap.txt".to_string()];
+        let tops = vec![("&View".to_string(), vec![
+            commands::MenuNode { label: "&Word wrap".into(), id: 32, enabled: true, children: Vec::new() },
+            commands::MenuNode { label: "&Outline...\tCtrl+Shift+O".into(), id: 96, enabled: false, children: Vec::new() },
+        ])];
+        let cmds = commands::build(&tops, &[]);
+        let rows = rows_for(&files, &cmds, ">wrap");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].label.as_str(), rows[0].path.as_str(), rows[0].enabled), ("Word wrap", "View", true));
+        assert!(matches!(rows[0].target, Target::Command(32)));
+        let all = rows_for(&files, &cmds, ">");
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[1].shortcut.as_str(), all[1].enabled), ("Ctrl+Shift+O", false));
+        let f = rows_for(&files, &cmds, "wrap");
+        assert!(f.iter().all(|r| matches!(r.target, Target::File(_))));
+        assert_eq!(f[0].label, "wrap.txt");
     }
 
     #[test]

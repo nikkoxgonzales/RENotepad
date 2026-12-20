@@ -173,6 +173,8 @@ const IDM_SHOW_WHITESPACE: u16 = 165;
 const IDM_TRIM_ON_SAVE: u16 = 166;
 /// File › Reopen closed tab (Ctrl+Shift+T).
 const IDM_REOPEN_TAB: u16 = 167;
+/// View › Command search...: Quick open with ">" typed.
+const IDM_COMMAND_SEARCH: u16 = 168;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -1102,6 +1104,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
+        add(view, IDM_COMMAND_SEARCH, tr.view_command_search);
         sep(view);
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
@@ -5383,7 +5386,8 @@ impl App {
                 }
                 IDM_SET_DEFAULT => assoc::open_default_apps(),
                 IDM_OPEN_FOLDER => self.open_folder(),
-                IDM_QUICK_OPEN => self.quick_open(),
+                IDM_QUICK_OPEN => self.quick_open(""),
+                IDM_COMMAND_SEARCH => self.quick_open(">"),
                 IDM_BOOKMARK_TOGGLE => self.toggle_bookmark(),
                 IDM_BOOKMARK_NEXT => self.jump_bookmark(true),
                 IDM_BOOKMARK_PREV => self.jump_bookmark(false),
