@@ -177,6 +177,12 @@ pub struct Strings {
     pub tip_new_tab: &'static str,
     pub tip_tab_list: &'static str,
     pub tip_close_tab: &'static str,
+    /// The x of a split pane's header (two lines, no shortcut).
+    pub tip_close_pane: &'static str,
+    /// The red preview over a split pane while the pointer or the menu is on its close action.
+    pub pane_closes_this: &'static str,
+    /// The label of the pane that a dragged file or tab opens in.
+    pub drop_open_here: &'static str,
     pub tip_menu_file: &'static str,
     pub tip_menu_edit: &'static str,
     pub tip_menu_view: &'static str,
@@ -707,6 +713,9 @@ pub const EN: Strings = Strings {
     tip_new_tab: "New tab\nOpen an empty tab for a new document.",
     tip_tab_list: "Tab list\nSee every open tab and jump to one.",
     tip_close_tab: "Close tab\nClose this tab. If it has unsaved changes, you are asked to save first.",
+    tip_close_pane: "Close pane\nClose this pane. The file stays open in its tab.",
+    pane_closes_this: "Closes this pane",
+    drop_open_here: "Open here",
     tip_menu_file: "File\nNew, open, save, print and recent files.",
     tip_menu_edit: "Edit\nUndo, cut, copy, paste, find and replace, and go to a line.",
     tip_menu_view: "View\nZoom, word wrap, line numbers, folder pane and preview.",
@@ -1217,6 +1226,9 @@ pub const ZH_CN: Strings = Strings {
     tip_new_tab: "新建标签页\n打开一个空白标签页，用于新文档。",
     tip_tab_list: "标签页列表\n查看所有打开的标签页，并跳转到其中一个。",
     tip_close_tab: "关闭标签页\n关闭此标签页。如有未保存的更改，会先询问是否保存。",
+    tip_close_pane: "关闭窗格\n关闭此窗格。文件仍在其标签页中打开。",
+    pane_closes_this: "将关闭此窗格",
+    drop_open_here: "在此打开",
     tip_menu_file: "文件\n新建、打开、保存、打印和最近使用的文件。",
     tip_menu_edit: "编辑\n撤销、剪切、复制、粘贴、查找和替换，以及转到行。",
     tip_menu_view: "查看\n缩放、自动换行、行号、文件夹面板和预览。",
@@ -1723,6 +1735,9 @@ mod tests {
             ("tip_new_tab", s.tip_new_tab),
             ("tip_tab_list", s.tip_tab_list),
             ("tip_close_tab", s.tip_close_tab),
+            ("tip_close_pane", s.tip_close_pane),
+            ("pane_closes_this", s.pane_closes_this),
+            ("drop_open_here", s.drop_open_here),
             ("tip_menu_file", s.tip_menu_file),
             ("tip_menu_edit", s.tip_menu_edit),
             ("tip_menu_view", s.tip_menu_view),
@@ -2200,6 +2215,9 @@ mod tests {
             ("tip_new_tab", ZH_CN.tip_new_tab),
             ("tip_tab_list", ZH_CN.tip_tab_list),
             ("tip_close_tab", ZH_CN.tip_close_tab),
+            ("tip_close_pane", ZH_CN.tip_close_pane),
+            ("pane_closes_this", ZH_CN.pane_closes_this),
+            ("drop_open_here", ZH_CN.drop_open_here),
             ("tip_menu_file", ZH_CN.tip_menu_file),
             ("tip_menu_edit", ZH_CN.tip_menu_edit),
             ("tip_menu_view", ZH_CN.tip_menu_view),
@@ -2460,7 +2478,7 @@ mod tests {
         let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
         for (lang, s) in [(Lang::En, &EN), (Lang::ZhCn, &ZH_CN)] {
             let tips: Vec<_> = all_entries(s).into_iter().filter(|(k, _)| k.starts_with("tip_") && !k.ends_with("_jumplist")).collect();
-            assert_eq!(tips.len(), 20, "{lang:?}: the toolbar has 20 tooltip texts");
+            assert_eq!(tips.len(), 21, "{lang:?}: the toolbar has 20 tooltip texts, the split pane header's x 1");
             for (k, v) in tips {
                 let lines: Vec<&str> = v.split('\n').collect();
                 assert_eq!(lines.len(), 2, "{lang:?} {k}: two lines: {v:?}");

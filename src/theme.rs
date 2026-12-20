@@ -219,6 +219,47 @@ pub fn fill_opaque(hdc: HDC, rc: &RECT, color: COLORREF) {
     }
 }
 
+/// Draw into a 32-bit memory bitmap of `rc`'s size, then copy it to `hdc` at
+/// `rc` with every pixel opaque. GDI writes alpha 0, which a DWM backdrop
+/// (Mica, Acrylic) shows as a hole; this keeps parent-painted parts solid.
+/// `draw` gets the memory DC and the local rectangle (0, 0, w, h).
+pub fn paint_opaque(hdc: HDC, rc: &RECT, draw: impl FnOnce(HDC, RECT)) {
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    unsafe {
+        let mem = CreateCompatibleDC(hdc);
+        if mem.is_null() {
+            return;
+        }
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            return;
+        }
+        let old = SelectObject(mem, bmp as HGDIOBJ);
+        SetBkMode(mem, TRANSPARENT as i32);
+        draw(mem, RECT { left: 0, top: 0, right: w, bottom: h });
+        GdiFlush();
+        for px in std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize) {
+            *px |= 0xFF00_0000;
+        }
+        BitBlt(hdc, rc.left, rc.top, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(mem);
+    }
+}
+
 pub fn mix(bg: COLORREF, fg: COLORREF, t: f32) -> COLORREF {
     let ch = |shift: u32| {
         let (b, f) = ((bg >> shift) & 0xFF, (fg >> shift) & 0xFF);

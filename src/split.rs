@@ -475,6 +475,123 @@ impl SplitState {
     }
 }
 
+/// The header strip of a split pane at 96 DPI: the file name and the x.
+pub const PANE_HEADER_H: i32 = 28;
+/// The frame around each split pane at 96 DPI: accent on the active pane.
+pub const PANE_FRAME: i32 = 2;
+/// The x button of a pane header at 96 DPI (square).
+pub const PANE_CLOSE_W: i32 = 24;
+
+/// The parts of one split pane: the header strip, its x button, and the
+/// place of the editor or viewer. The frame is the pane minus the header and the content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PaneChrome {
+    pub pane: PaneRect,
+    pub header: PaneRect,
+    pub close: PaneRect,
+    pub content: PaneRect,
+}
+
+/// The parts of pane `pane` for a header of `header_h`, a frame of `frame`
+/// and an x of `close_w` (all physical pixels). Each part stays inside the
+/// pane, also when the pane is smaller than the header.
+pub fn pane_chrome(pane: PaneRect, header_h: i32, frame: i32, close_w: i32) -> PaneChrome {
+    let f = frame.max(0).min(pane.width() / 2).min(pane.height() / 2);
+    let left = pane.left + f;
+    let right = (pane.right - f).max(left);
+    let top = pane.top + f;
+    let hb = (top + header_h.max(0)).min(pane.bottom - f).max(top);
+    let header = PaneRect::new(left, top, right, hb);
+    let cw = close_w.max(0).min(header.width()).min(header.height());
+    let margin = (header.height() - cw) / 2;
+    let cr = (header.right - margin).max(header.left);
+    let close = PaneRect::new((cr - cw).max(header.left), header.top + margin, cr, header.top + margin + cw);
+    let content = PaneRect::new(left, hb, right, (pane.bottom - f).max(hb));
+    PaneChrome { pane, header, close, content }
+}
+
+/// The part of a pane header under a point.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeaderPart {
+    /// The file name and the free room: a click activates the pane.
+    Title,
+    /// The x: a click closes the pane (never the tab).
+    Close,
+}
+
+/// The pane header and its part under (x, y), if any.
+pub fn hit_header(chromes: &[PaneChrome], x: i32, y: i32) -> Option<(usize, HeaderPart)> {
+    chromes.iter().enumerate().find_map(|(i, c)| {
+        if c.close.contains(x, y) {
+            Some((i, HeaderPart::Close))
+        } else if c.header.contains(x, y) {
+            Some((i, HeaderPart::Title))
+        } else {
+            None
+        }
+    })
+}
+
+/// The hover and press state of the pane headers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct HeaderState {
+    /// The header part under the pointer.
+    pub hover: Option<(usize, HeaderPart)>,
+    /// The x that the left button went down on.
+    pub pressed: Option<usize>,
+    /// A close preview that does not come from the pointer: the menu item
+    /// *Close active split pane* is selected (keyboard), or the test hook.
+    pub held: Option<usize>,
+}
+
+impl HeaderState {
+    /// The pane that shows the red "Closes this pane" preview now.
+    pub fn red_preview(&self) -> Option<usize> {
+        match self.hover {
+            Some((i, HeaderPart::Close)) => Some(i),
+            _ => self.pressed.or(self.held),
+        }
+    }
+
+    /// Forget each pane at or after `count` (the pane list got shorter).
+    pub fn clamp(&mut self, count: usize) {
+        if self.hover.is_some_and(|(i, _)| i >= count) {
+            self.hover = None;
+        }
+        if self.pressed.is_some_and(|i| i >= count) {
+            self.pressed = None;
+        }
+        if self.held.is_some_and(|i| i >= count) {
+            self.held = None;
+        }
+    }
+}
+
+/// Where a dragged file or tab opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DropTarget {
+    /// Split pane i: the file opens in that pane.
+    Pane(usize),
+    /// No split: the whole editor area; the file opens as today (open_path).
+    Editor,
+}
+
+/// The drop target under client point (x, y). `panes` holds the split panes
+/// (empty with no split), `editor` the editor area right of the folder pane
+/// and above the status bar, `client_w` the client width. The title bar and
+/// the menu bar (above `editor.top`) count as the active pane, as before.
+/// The folder pane, the status bar, a split handle and the outside are no target.
+pub fn drop_target(x: i32, y: i32, panes: &[PaneRect], active: usize, editor: PaneRect, client_w: i32) -> Option<DropTarget> {
+    let in_top_bars = y >= 0 && y < editor.top && x >= 0 && x < client_w;
+    if panes.is_empty() {
+        return (in_top_bars || editor.contains(x, y)).then_some(DropTarget::Editor);
+    }
+    if let Some(i) = panes.iter().position(|p| p.contains(x, y)) {
+        return Some(DropTarget::Pane(i));
+    }
+    in_top_bars.then_some(DropTarget::Pane(active.min(panes.len() - 1)))
+}
+
 /// Where the folder pane's *Display in split view* puts tab `opened`.
 /// `start` is the current pane list (or the active tab alone when split is
 /// off). `slot` is the chosen pane (0-based), None for a new pane. Returns the
@@ -986,5 +1103,108 @@ mod tests {
         assert!(s.is_markdown_live());
         assert_eq!(s.close_pane(1), None);
         assert!(!s.is_open());
+    }
+
+    #[test]
+    fn pane_header_parts_stay_inside_and_hit_the_right_pane() {
+        let mut s = SplitState::default();
+        s.set_multi_layout(SplitLayout::Grid, vec![0, 1, 2, 3], 0);
+        let g = s.compute_multi_layout(PaneRect::new(0, 80, 1200, 800), 5, MIN_PANE_PX).expect("fits");
+        let ch: Vec<PaneChrome> = g.panes.iter().map(|&p| pane_chrome(p, PANE_HEADER_H, PANE_FRAME, PANE_CLOSE_W)).collect();
+        for c in &ch {
+            let inside = |r: &PaneRect| r.left >= c.pane.left && r.right <= c.pane.right && r.top >= c.pane.top && r.bottom <= c.pane.bottom;
+            assert!(inside(&c.header) && inside(&c.close) && inside(&c.content), "{c:?}");
+            assert_eq!(c.header.height(), PANE_HEADER_H);
+            assert_eq!(c.content.top, c.header.bottom, "the content starts under the header");
+            assert_eq!(c.content.left - c.pane.left, PANE_FRAME, "a frame at the left");
+            assert_eq!(c.pane.bottom - c.content.bottom, PANE_FRAME, "a frame at the bottom");
+            assert_eq!((c.close.width(), c.close.height()), (PANE_CLOSE_W, PANE_CLOSE_W));
+            assert_eq!(c.header.right - c.close.right, (PANE_HEADER_H - PANE_CLOSE_W) / 2, "the x sits at the right end");
+        }
+        // The middle of each x hits that pane's Close; the left end of each header its Title.
+        for (i, c) in ch.iter().enumerate() {
+            let (cx, cy) = ((c.close.left + c.close.right) / 2, (c.close.top + c.close.bottom) / 2);
+            assert_eq!(hit_header(&ch, cx, cy), Some((i, HeaderPart::Close)));
+            assert_eq!(hit_header(&ch, c.header.left + 4, cy), Some((i, HeaderPart::Title)));
+            // The edges: the last pixel row of the header is still the header; the content is not.
+            assert_eq!(hit_header(&ch, c.header.left + 4, c.header.bottom - 1), Some((i, HeaderPart::Title)));
+            assert_eq!(hit_header(&ch, c.header.left + 4, c.header.bottom), None);
+            assert_eq!(hit_header(&ch, c.close.right, cy), Some((i, HeaderPart::Title)), "right of the x is the title strip");
+            assert_eq!(hit_header(&ch, c.pane.left, cy), None, "the frame is no header");
+        }
+        // A pane lower than the header: every part stays inside, the content is empty.
+        let tiny = pane_chrome(PaneRect::new(10, 10, 60, 25), 28, 2, 24);
+        assert_eq!(tiny.header.bottom, 23);
+        assert_eq!(tiny.content.height(), 0);
+        assert!(tiny.close.right <= tiny.header.right && tiny.close.bottom <= tiny.header.bottom);
+        // DPI 144: everything scales, the hit test still finds the x.
+        let big = pane_chrome(PaneRect::new(0, 0, 600, 400), 42, 3, 36);
+        assert_eq!(hit_header(&[big], big.close.left, big.close.top), Some((0, HeaderPart::Close)));
+        assert_eq!(hit_header(&[big], big.close.left - 1, big.close.top), Some((0, HeaderPart::Title)));
+    }
+
+    #[test]
+    fn red_preview_follows_the_x_hover_press_and_menu() {
+        let mut h = HeaderState::default();
+        assert_eq!(h.red_preview(), None);
+        h.hover = Some((2, HeaderPart::Title));
+        assert_eq!(h.red_preview(), None, "the title strip shows no preview");
+        h.hover = Some((2, HeaderPart::Close));
+        assert_eq!(h.red_preview(), Some(2));
+        h.pressed = Some(2);
+        h.hover = None;
+        assert_eq!(h.red_preview(), Some(2), "a pressed x keeps its preview");
+        h.pressed = None;
+        h.held = Some(0);
+        assert_eq!(h.red_preview(), Some(0), "the menu item previews the active pane");
+        h.hover = Some((3, HeaderPart::Close));
+        assert_eq!(h.red_preview(), Some(3), "the pointer wins over the menu");
+        h.clamp(3);
+        assert_eq!((h.hover, h.held), (None, Some(0)), "a closed pane drops out");
+        assert_eq!(h.red_preview(), Some(0));
+        h.clamp(0);
+        assert_eq!(h, HeaderState::default());
+    }
+
+    #[test]
+    fn drop_target_per_point() {
+        let editor = PaneRect::new(250, 80, 1200, 770); // right of a folder pane, above the status bar
+        let client_w = 1200;
+        // No split: the whole editor area, and the title and menu bars.
+        assert_eq!(drop_target(700, 400, &[], 0, editor, client_w), Some(DropTarget::Editor));
+        assert_eq!(drop_target(700, 10, &[], 0, editor, client_w), Some(DropTarget::Editor));
+        assert_eq!(drop_target(100, 400, &[], 0, editor, client_w), None, "folder pane");
+        assert_eq!(drop_target(700, 780, &[], 0, editor, client_w), None, "status bar");
+        assert_eq!(drop_target(-5, 400, &[], 0, editor, client_w), None, "outside");
+        assert_eq!(drop_target(1200, 10, &[], 0, editor, client_w), None, "outside at the right");
+        // 2x2 grid: each pane is its own target, the handles are none.
+        let mut s = SplitState::default();
+        s.set_multi_layout(SplitLayout::Grid, vec![0, 1, 2, 3], 2);
+        let g = s.compute_multi_layout(editor, 5, MIN_PANE_PX).expect("fits");
+        for (i, p) in g.panes.iter().enumerate() {
+            assert_eq!(drop_target((p.left + p.right) / 2, (p.top + p.bottom) / 2, &g.panes, 2, editor, client_w), Some(DropTarget::Pane(i)));
+            assert_eq!(drop_target(p.left, p.top, &g.panes, 2, editor, client_w), Some(DropTarget::Pane(i)), "top-left pixel");
+        }
+        let h = g.handles[0].rect;
+        assert_eq!(drop_target((h.left + h.right) / 2, (h.top + h.bottom) / 2, &g.panes, 2, editor, client_w), None, "split handle");
+        assert_eq!(drop_target(700, 10, &g.panes, 2, editor, client_w), Some(DropTarget::Pane(2)), "title bar = active pane");
+        assert_eq!(drop_target(100, 400, &g.panes, 2, editor, client_w), None, "folder pane");
+        assert_eq!(drop_target(700, 780, &g.panes, 2, editor, client_w), None, "status bar");
+        assert_eq!(drop_target(700, 10, &g.panes, 9, editor, client_w), Some(DropTarget::Pane(3)), "a stale active pane clamps");
+    }
+
+    #[test]
+    fn closing_a_pane_by_its_header_keeps_every_tab() {
+        // Close pane 3 of 4 (index 2): the pane list loses only that tab's pane;
+        // SplitState never removes a tab, and the remaining panes keep their tabs.
+        let mut s = SplitState::default();
+        s.set_multi_layout(SplitLayout::Grid, vec![0, 1, 2, 3], 0);
+        assert_eq!(s.close_pane(2), Some(0), "the active pane's tab stays active");
+        assert_eq!(s.panes(), &[0, 1, 3]);
+        assert_eq!(s.active_pane(), 0);
+        // Closing the active pane makes the next one active; the closed tab is still a tab (index < count).
+        s.set_multi_layout(SplitLayout::Columns, vec![4, 1, 2], 2);
+        assert_eq!(s.close_pane(2), Some(1));
+        assert_eq!(s.panes(), &[4, 1]);
     }
 }

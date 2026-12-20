@@ -326,7 +326,8 @@ pwsh tests/ui/installer.ps1  # installer registration & uninstall
 
 - `src/main.rs`, `src/app/`: entry point, message loop, tabs, menus, painting, file I/O, find/replace, and folder pane integration.
 - `src/chrome.rs`, `src/status.rs`, `src/content_dialog.rs`: Windows 11-style title bar, menu bar, status bar, and dialogs.
-- `src/split.rs`, `src/i18n.rs`: side-by-side split view layout and English / Simplified Chinese localization.
+- `src/split.rs`, `src/i18n.rs`: side-by-side split view layout (pane headers, drop targets) and English / Simplified Chinese localization.
+- `src/dragdrop.rs`, `src/drag_picture.rs`, `src/pane_overlay.rs`: OLE drag and drop with the Windows drag picture, and the "Open here" / "Closes this pane" picture over a split pane.
 - `src/markdown.rs`, `src/preview.rs`, `src/frontmatter.rs`, `src/mdhtml.rs`, `src/highlight.rs`: Markdown-to-RTF renderer and read-only RichEdit preview.
 - `src/explorer.rs`: directory tree, background listing, and `ReadDirectoryChangesW` file watcher.
 - `src/syntax.rs`: viewport lexers and `SpanCache` for config and programming languages.

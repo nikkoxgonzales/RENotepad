@@ -77,6 +77,8 @@ pub fn create(parent: HWND, id: usize) -> HWND {
         let class = wide("RICHEDIT50W");
         let style = WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32;
         let h = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, parent, id as HMENU, dialogs::hinstance(), std::ptr::null());
+        // RichEdit registers its own OLE drop target: drops go to the main window instead.
+        crate::dragdrop::unregister_child(h);
         SendMessageW(h, EM_SETEVENTMASK, 0, ENM_LINK);
         SendMessageW(h, EM_SETEDITSTYLE, SES_HIDEGRIDLINES, SES_HIDEGRIDLINES as isize);
         h

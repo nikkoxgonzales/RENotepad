@@ -12,6 +12,8 @@ mod chrome;
 mod content_dialog;
 mod dialogs;
 mod docx_view;
+mod drag_picture;
+mod dragdrop;
 mod encoding;
 mod explorer;
 mod filedlg;
@@ -31,6 +33,7 @@ mod mdhtml;
 mod org;
 mod outline;
 mod pdf_edit;
+mod pane_overlay;
 mod pdf_view;
 #[cfg(test)]
 mod perf;
