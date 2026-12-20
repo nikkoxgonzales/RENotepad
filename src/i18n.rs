@@ -232,6 +232,18 @@ pub struct Strings {
     pub settings_open_in_existing: &'static str,
     pub settings_autosave: &'static str,
     pub settings_smooth_scroll: &'static str,
+    /// Settings › Tab width submenu (issue #123).
+    pub settings_tab_width: &'static str,
+    /// Status bar indent part: "{n}" is the indent width.
+    pub status_indent_spaces: &'static str,
+    pub status_indent_tab: &'static str,
+    /// The status bar indent menu.
+    pub indent_use_spaces: &'static str,
+    pub indent_use_tabs: &'static str,
+    /// "{n}" is 2, 4 or 8.
+    pub indent_tab_width_item: &'static str,
+    pub indent_convert_spaces: &'static str,
+    pub indent_convert_tabs: &'static str,
     pub settings_modal_mode: &'static str,
     pub settings_modal_off: &'static str,
     pub settings_modal_vim: &'static str,
@@ -730,6 +742,14 @@ pub const EN: Strings = Strings {
     settings_open_in_existing: "Open files in &existing window",
     settings_autosave: "Autosave and &restore session",
     settings_smooth_scroll: "Smooth s&crolling",
+    settings_tab_width: "Tab &width",
+    status_indent_spaces: "Spaces: {n}",
+    status_indent_tab: "Tab: {n}",
+    indent_use_spaces: "Indent using &spaces",
+    indent_use_tabs: "Indent using &tabs",
+    indent_tab_width_item: "Tab width: &{n}",
+    indent_convert_spaces: "Convert indentation to s&paces",
+    indent_convert_tabs: "Convert indentation to t&abs",
     settings_modal_mode: "&Modal editing",
     settings_modal_off: "&Off",
     settings_modal_vim: "&Vim",
@@ -1215,6 +1235,14 @@ pub const ZH_CN: Strings = Strings {
     settings_open_in_existing: "在现有窗口中打开文件(&E)",
     settings_autosave: "自动保存并恢复会话(&A)",
     settings_smooth_scroll: "平滑滚动(&M)",
+    settings_tab_width: "制表符宽度(&W)",
+    status_indent_spaces: "空格: {n}",
+    status_indent_tab: "制表符: {n}",
+    indent_use_spaces: "使用空格缩进(&S)",
+    indent_use_tabs: "使用制表符缩进(&T)",
+    indent_tab_width_item: "制表符宽度: &{n}",
+    indent_convert_spaces: "将缩进转换为空格(&P)",
+    indent_convert_tabs: "将缩进转换为制表符(&A)",
     settings_modal_mode: "模式编辑(&V)",
     settings_modal_off: "关闭(&O)",
     settings_modal_vim: "Vim(&V)",
@@ -1701,6 +1729,14 @@ mod tests {
             ("settings_open_in_existing", s.settings_open_in_existing),
             ("settings_autosave", s.settings_autosave),
             ("settings_smooth_scroll", s.settings_smooth_scroll),
+            ("settings_tab_width", s.settings_tab_width),
+            ("status_indent_spaces", s.status_indent_spaces),
+            ("status_indent_tab", s.status_indent_tab),
+            ("indent_use_spaces", s.indent_use_spaces),
+            ("indent_use_tabs", s.indent_use_tabs),
+            ("indent_tab_width_item", s.indent_tab_width_item),
+            ("indent_convert_spaces", s.indent_convert_spaces),
+            ("indent_convert_tabs", s.indent_convert_tabs),
             ("settings_modal_mode", s.settings_modal_mode),
             ("settings_modal_off", s.settings_modal_off),
             ("settings_modal_vim", s.settings_modal_vim),
@@ -2095,6 +2131,14 @@ mod tests {
             ("tip_settings", ZH_CN.tip_settings),
             ("tip_set_default", ZH_CN.tip_set_default),
             ("settings_toolbar_buttons", ZH_CN.settings_toolbar_buttons),
+            ("settings_tab_width", ZH_CN.settings_tab_width),
+            ("status_indent_spaces", ZH_CN.status_indent_spaces),
+            ("status_indent_tab", ZH_CN.status_indent_tab),
+            ("indent_use_spaces", ZH_CN.indent_use_spaces),
+            ("indent_use_tabs", ZH_CN.indent_use_tabs),
+            ("indent_tab_width_item", ZH_CN.indent_tab_width_item),
+            ("indent_convert_spaces", ZH_CN.indent_convert_spaces),
+            ("indent_convert_tabs", ZH_CN.indent_convert_tabs),
             ("toolbar_btn_pin", ZH_CN.toolbar_btn_pin),
             ("toolbar_btn_line_numbers", ZH_CN.toolbar_btn_line_numbers),
             ("toolbar_btn_split_view", ZH_CN.toolbar_btn_split_view),
@@ -2214,10 +2258,16 @@ mod tests {
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
             check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
-            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
+            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
             check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
             check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
+            let tw2 = s.indent_tab_width_item.replace("{n}", "2");
+            check(lang, "indent", &[("indent_use_spaces", s.indent_use_spaces), ("indent_use_tabs", s.indent_use_tabs), ("indent_convert_spaces", s.indent_convert_spaces), ("indent_convert_tabs", s.indent_convert_tabs), ("indent_tab_width_item", tw2.as_str())]);
+            for k in ["status_indent_spaces", "status_indent_tab", "indent_tab_width_item"] {
+                let v = all_entries(s).into_iter().find(|(n, _)| *n == k).map(|(_, v)| v).unwrap_or_default();
+                assert!(v.contains("{n}"), "{lang:?} {k} must keep the {{n}} placeholder: {v}");
+            }
             check(lang, "modal", &[("settings_modal_off", s.settings_modal_off), ("settings_modal_vim", s.settings_modal_vim), ("settings_modal_helix", s.settings_modal_helix)]);
             check(lang, "tree-file", &[("tree_open", s.tree_open), ("tree_display_in_split", s.tree_display_in_split), ("tree_open_new_window", s.tree_open_new_window), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
             check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);

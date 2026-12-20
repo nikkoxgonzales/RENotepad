@@ -43,11 +43,38 @@ fn block(t: &[u16], s: usize, e: usize) -> (usize, usize) {
     (start, line_end(t, line_start(t, j)))
 }
 
-/// The indent of this text: a tab, or spaces as wide as the most common step
-/// between the indents of two lines next to each other (like VS Code). A text
-/// with no indented lines gets a tab, like Notepad.
+/// How the Tab key indents in one editor tab: tab characters, or spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndentStyle {
+    pub spaces: bool,
+    /// The space step that the text shows (2 to 8). None: the text shows no
+    /// clear step, so the indent is as wide as the Tab width setting.
+    pub step: Option<usize>,
+}
+
+impl IndentStyle {
+    pub const TABS: IndentStyle = IndentStyle { spaces: false, step: None };
+    pub const SPACES: IndentStyle = IndentStyle { spaces: true, step: None };
+
+    /// The width of one indent level in columns. The rule (issue #123): with
+    /// spaces, the step that the file shows wins; a file with no clear step
+    /// follows the Tab width setting `tab`. With tabs, it is `tab`.
+    pub fn width(self, tab: usize) -> usize {
+        if self.spaces { self.step.unwrap_or(tab).max(1) } else { tab.max(1) }
+    }
+
+    /// What one indent level is: `width` spaces, or one tab character.
+    pub fn unit(self, tab: usize) -> Vec<u16> {
+        if self.spaces { vec![SPACE; self.width(tab)] } else { vec![TAB] }
+    }
+}
+
+/// The indent of this text, like VS Code: tabs, or spaces with the most
+/// common step between the indents of two lines next to each other. None
+/// when no line is indented: the text shows nothing, and the caller uses its
+/// default (tabs, like Notepad, unless the user saved spaces).
 /// Ceiling: reads the first 10,000 lines only.
-pub fn indent_unit(t: &[u16]) -> Vec<u16> {
+pub fn detect_indent(t: &[u16]) -> Option<IndentStyle> {
     let (mut tabs, mut spaced) = (0usize, 0usize);
     let mut steps = [0usize; 9];
     let mut prev: Option<usize> = None;
@@ -77,12 +104,69 @@ pub fn indent_unit(t: &[u16]) -> Vec<u16> {
         }
     }
     if spaced > tabs {
-        // On a tie the smaller width wins.
-        let width = (2..=8).rev().max_by_key(|&k| steps[k]).filter(|&k| steps[k] > 0).unwrap_or(4);
-        vec![SPACE; width]
+        // On a tie the smaller step wins. No step: the Tab width setting decides.
+        let step = (2..=8).rev().max_by_key(|&k| steps[k]).filter(|&k| steps[k] > 0);
+        Some(IndentStyle { spaces: true, step })
+    } else if tabs > 0 {
+        Some(IndentStyle::TABS)
     } else {
-        vec![TAB]
+        None
     }
+}
+
+/// The 0-based display column at the end of `line` (text from a line start):
+/// a tab moves to the next multiple of `tab`, as the editor draws it. Each
+/// other UTF-16 unit counts one, as the status bar always counted.
+pub fn display_col(line: &[u16], tab: usize) -> usize {
+    let tab = tab.max(1);
+    line.iter().fold(0, |c, &u| if u == TAB { (c / tab + 1) * tab } else { c + 1 })
+}
+
+/// Convert indentation to spaces (`to_tabs` false) or to tabs, in the whole
+/// text. Only the leading spaces and tabs of each line change. The old indent
+/// is measured in columns, a tab reaching the next multiple of `width`. To
+/// spaces: that many spaces. To tabs: one tab for each `width` columns, then
+/// spaces for the rest. A caret keeps its place in the text after the indent.
+/// None when no line changes.
+pub fn convert_indent(t: &[u16], to_tabs: bool, width: usize, sel: (usize, usize)) -> Option<Edit> {
+    let width = width.max(1);
+    let sel = (sel.0.min(t.len()), sel.1.min(t.len()));
+    let mut mapped = sel;
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    loop {
+        let mut j = i;
+        while j < t.len() && (t[j] == SPACE || t[j] == TAB) {
+            j += 1;
+        }
+        let col = display_col(&t[i..j], width);
+        let out_start = out.len();
+        if to_tabs {
+            out.extend(std::iter::repeat_n(TAB, col / width));
+            out.extend(std::iter::repeat_n(SPACE, col % width));
+        } else {
+            out.extend(std::iter::repeat_n(SPACE, col));
+        }
+        let new_ind = out.len() - out_start;
+        let le = line_end(t, j);
+        let next = if le < t.len() && t[le] == 13 && t.get(le + 1) == Some(&10) { le + 2 } else { (le + 1).min(t.len()) };
+        // A position on this line, or between its CR and LF.
+        let owns = |p: usize| p >= i && (p <= le || p < next);
+        let map = |p: usize| out_start + if p >= j { new_ind + (p.min(le) - j) } else { (p - i).min(new_ind) };
+        if owns(sel.0) {
+            mapped.0 = map(sel.0);
+        }
+        if owns(sel.1) {
+            mapped.1 = map(sel.1);
+        }
+        out.extend_from_slice(&t[j..le]);
+        if le >= t.len() {
+            break;
+        }
+        out.extend_from_slice(&t[le..next]);
+        i = next;
+    }
+    (out != t).then_some(Edit { start: 0, end: t.len(), with: out, sel: mapped })
 }
 
 /// How many spaces a Tab inserts at `col` with this unit (to the next stop),
@@ -93,10 +177,11 @@ pub fn spaces_for_tab(unit: &[u16], col: usize) -> Option<usize> {
 
 /// Tab (indent) or Shift+Tab (outdent) on each line that `s..e` touches.
 /// Indent skips empty lines. Outdent takes off one tab, or up to one unit of
-/// spaces (4 when the unit is a tab). None when no line changes.
-pub fn indent(t: &[u16], s: usize, e: usize, unit: &[u16], outdent: bool) -> Option<Edit> {
+/// spaces (`tab` spaces, the Tab width, when the unit is a tab). None when no
+/// line changes.
+pub fn indent(t: &[u16], s: usize, e: usize, unit: &[u16], outdent: bool, tab: usize) -> Option<Edit> {
     let (start, end) = block(t, s, e);
-    let width = if unit.first() == Some(&SPACE) { unit.len() } else { 4 };
+    let width = if unit.first() == Some(&SPACE) { unit.len() } else { tab.max(1) };
     // Per line: its start in `t`, and what goes in or out there.
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut with = Vec::with_capacity(end - start + unit.len());
@@ -588,10 +673,84 @@ mod tests {
 
     #[test]
     fn indent_unit_follows_the_text() {
-        assert_eq!(indent_unit(&w("{\n  \"a\": {\n    \"b\": 1\n  }\n}")), w("  "));
-        assert_eq!(indent_unit(&w("{\r\n    \"a\": 1,\r\n    \"b\": 2\r\n}")), w("    "));
-        assert_eq!(indent_unit(&w("{\n\t\"a\": 1\n}")), w("\t"));
-        assert_eq!(indent_unit(&w("KEY=1\nOTHER=2")), w("\t"));
+        let unit = |t: &str| detect_indent(&w(t)).unwrap_or(IndentStyle::TABS).unit(8);
+        assert_eq!(unit("{\n  \"a\": {\n    \"b\": 1\n  }\n}"), w("  "));
+        assert_eq!(unit("{\r\n    \"a\": 1,\r\n    \"b\": 2\r\n}"), w("    "));
+        assert_eq!(unit("{\n\t\"a\": 1\n}"), w("\t"));
+        assert_eq!(unit("KEY=1\nOTHER=2"), w("\t"));
+        assert_eq!(detect_indent(&w("KEY=1\nOTHER=2")), None, "no indented line: no evidence");
+    }
+
+    /// Issue #123: spaces with no clear step follow the Tab width setting;
+    /// a file with a clear step keeps it at every setting.
+    #[test]
+    fn a_spaces_file_with_no_clear_step_follows_the_tab_width() {
+        // Space-indented lines, but no step of 2 to 8 between two lines.
+        let st = detect_indent(&w("a\n b\n c")).unwrap();
+        assert_eq!(st, IndentStyle { spaces: true, step: None });
+        for tab in [2, 4, 8] {
+            assert_eq!(st.width(tab), tab);
+            assert_eq!(st.unit(tab), vec![SPACE; tab]);
+        }
+        let clear = detect_indent(&w("a\n  b\n    c")).unwrap();
+        assert_eq!(clear.step, Some(2));
+        for tab in [2, 4, 8] {
+            assert_eq!(clear.width(tab), 2);
+        }
+        for tab in [2, 4, 8] {
+            assert_eq!(IndentStyle::TABS.width(tab), tab);
+            assert_eq!(IndentStyle::TABS.unit(tab), w("\t"));
+        }
+    }
+
+    #[test]
+    fn display_col_counts_a_tab_to_the_next_stop() {
+        for (tab, want) in [(2usize, [0usize, 2, 3, 4, 4, 6]), (4, [0, 4, 5, 8, 8, 12]), (8, [0, 8, 9, 16, 16, 24])] {
+            assert_eq!(display_col(&w(""), tab), want[0]);
+            assert_eq!(display_col(&w("\t"), tab), want[1]);
+            assert_eq!(display_col(&w("\tx"), tab), want[2]);
+            assert_eq!(display_col(&w("\tx\t"), tab), want[3]);
+            assert_eq!(display_col(&w("\t\t"), tab), want[4]);
+            assert_eq!(display_col(&w("\t\t\t"), tab), want[5]);
+        }
+        // A tab after text that ends on a stop goes to the next stop.
+        assert_eq!(display_col(&w("abcd\t"), 4), 8);
+        assert_eq!(display_col(&w("ab\t"), 4), 4);
+        assert_eq!(display_col(&w("ab\t"), 2), 4);
+        assert_eq!(display_col(&w("abc"), 4), 3);
+    }
+
+    #[test]
+    fn convert_indentation_to_spaces_and_back_with_mixed_indents() {
+        // Mixed: a tab, spaces then a tab, a tab then spaces, a blank line, text with a tab inside.
+        let t = "\ta\r\n  \tb\n\t  c\n\n  \nd\te";
+        let e = convert_indent(&w(t), false, 4, (0, 0)).unwrap();
+        assert_eq!(run(t, &e), "    a\r\n    b\n      c\n\n  \nd\te", "only leading whitespace changes");
+        let spaced = run(t, &e);
+        let back = convert_indent(&w(&spaced), true, 4, (0, 0)).unwrap();
+        assert_eq!(run(&spaced, &back), "\ta\r\n\tb\n\t  c\n\n  \nd\te");
+        // Width 2: a tab is two columns; 6 spaces become 3 tabs.
+        let e = convert_indent(&w("      x\n   y"), true, 2, (0, 0)).unwrap();
+        assert_eq!(run("      x\n   y", &e), "\t\t\tx\n\t y");
+        let e = convert_indent(&w("\t\tx"), false, 8, (0, 0)).unwrap();
+        assert_eq!(run("\t\tx", &e), format!("{}x", " ".repeat(16)));
+        // Nothing to change.
+        assert_eq!(convert_indent(&w("a\n    b"), false, 4, (0, 0)), None);
+        assert_eq!(convert_indent(&w(""), true, 4, (0, 0)), None);
+    }
+
+    #[test]
+    fn convert_indentation_keeps_the_caret_after_the_indent() {
+        let t = "x\n\tabc";
+        // Caret before "b" (offset 4), selection end at the text end.
+        let e = convert_indent(&w(t), false, 4, (4, 6)).unwrap();
+        assert_eq!(run(t, &e), "x\n    abc");
+        assert_eq!(e.sel, (7, 9));
+        // A caret inside the old indent stays inside the new one.
+        let t = "        y";
+        let e = convert_indent(&w(t), true, 4, (6, 9)).unwrap();
+        assert_eq!(run(t, &e), "\t\ty");
+        assert_eq!(e.sel, (2, 3));
     }
 
     #[test]
@@ -605,7 +764,7 @@ mod tests {
     fn indent_each_selected_line_but_empty_ones() {
         let t = "a\r\n\r\nb\r\nc";
         // From inside "a" to the end of "b".
-        let e = indent(&w(t), 1, 6, &w("  "), false).unwrap();
+        let e = indent(&w(t), 1, 6, &w("  "), false, 8).unwrap();
         assert_eq!(run(t, &e), "  a\r\n\r\n  b\r\nc");
         assert_eq!(e.sel, (3, 10));
     }
@@ -613,7 +772,7 @@ mod tests {
     #[test]
     fn a_selection_that_ends_at_a_line_start_leaves_that_line() {
         let t = "a\nb\nc";
-        let e = indent(&w(t), 0, 4, &w("\t"), false).unwrap();
+        let e = indent(&w(t), 0, 4, &w("\t"), false, 8).unwrap();
         assert_eq!(run(t, &e), "\ta\n\tb\nc");
         // The start at column 0 stays at column 0; the end moves with the text.
         assert_eq!(e.sel, (0, 6));
@@ -622,16 +781,30 @@ mod tests {
     #[test]
     fn outdent_takes_a_tab_or_one_unit_of_spaces() {
         let t = "\ta\n      b\n c\nd";
-        let e = indent(&w(t), 0, t.len(), &w("    "), true).unwrap();
+        let e = indent(&w(t), 0, t.len(), &w("    "), true, 8).unwrap();
         assert_eq!(run(t, &e), "a\n  b\nc\nd");
         assert_eq!(e.sel, (0, 9));
-        assert_eq!(indent(&w("a\nb"), 0, 3, &w("  "), true), None);
+        assert_eq!(indent(&w("a\nb"), 0, 3, &w("  "), true, 8), None);
+    }
+
+    /// Shift+Tab on lines indented less than one unit takes off what is there.
+    #[test]
+    fn outdent_with_short_indents_takes_what_is_there() {
+        let t = " a\n  b\n   c\n\td\ne";
+        let e = indent(&w(t), 0, t.len(), &w("    "), true, 8).unwrap();
+        assert_eq!(run(t, &e), "a\nb\nc\nd\ne");
+        // A tab unit outdents up to Tab width spaces.
+        for (tab, want) in [(2usize, "    x\ny"), (4, "  x\ny"), (8, "x\ny")] {
+            let t = "      x\n y";
+            let e = indent(&w(t), 0, t.len(), &w("\t"), true, tab).unwrap();
+            assert_eq!(run(t, &e), want, "tab width {tab}");
+        }
     }
 
     #[test]
     fn outdent_moves_a_caret_inside_the_removed_spaces_to_the_line_start() {
         let t = "x\n    y";
-        let e = indent(&w(t), 4, 4, &w("    "), true).unwrap();
+        let e = indent(&w(t), 4, 4, &w("    "), true, 8).unwrap();
         assert_eq!(run(t, &e), "x\ny");
         assert_eq!(e.sel, (2, 2));
     }
@@ -685,9 +858,9 @@ mod tests {
     #[test]
     fn indent_unit_ignores_whitespace_blank_lines_and_counts_tabs() {
         // Blank lines with spaces/tabs must not affect indent detection.
-        assert_eq!(indent_unit(&w("{\n  \n\t\n  a\n    b\n}")), w("  "));
+        assert_eq!(detect_indent(&w("{\n  \n\t\n  a\n    b\n}")).unwrap().unit(8), w("  "));
         // Multiple tab-indented lines outvote a single space-indented line.
-        assert_eq!(indent_unit(&w("{\n\ta\n\tb\n  c\n}")), w("\t"));
+        assert_eq!(detect_indent(&w("{\n\ta\n\tb\n  c\n}")), Some(IndentStyle::TABS));
     }
 
     #[test]
@@ -700,27 +873,27 @@ mod tests {
     fn indent_and_outdent_crlf_cr_and_tab_unit_boundaries() {
         // Selection ending at a line start in CRLF excludes the next line.
         let crlf = "a\r\nb\r\nc";
-        let e = indent(&w(crlf), 0, 3, &w("  "), false).unwrap();
+        let e = indent(&w(crlf), 0, 3, &w("  "), false, 8).unwrap();
         assert_eq!(run(crlf, &e), "  a\r\nb\r\nc");
         assert_eq!(e.sel, (0, 5));
 
         // Selection ending at a line start in CR-only excludes the next line.
         let cr = "a\rb\rc";
-        let e = indent(&w(cr), 0, 2, &w("  "), false).unwrap();
+        let e = indent(&w(cr), 0, 2, &w("  "), false, 8).unwrap();
         assert_eq!(run(cr, &e), "  a\rb\rc");
         assert_eq!(e.sel, (0, 4));
 
         // Multi-line CR-only indent preserves CR breaks.
-        let e = indent(&w(cr), 0, 5, &w("  "), false).unwrap();
+        let e = indent(&w(cr), 0, 5, &w("  "), false, 8).unwrap();
         assert_eq!(run(cr, &e), "  a\r  b\r  c");
 
         // Selection covering a leading CRLF exercises j == 0 boundary in block().
         let leading = "\r\na";
-        assert_eq!(indent(&w(leading), 0, 2, &w("  "), false), None);
+        assert_eq!(indent(&w(leading), 0, 2, &w("  "), false, 8), None);
 
-        // Outdent with a tab unit strips up to 4 spaces.
+        // Outdent with a tab unit strips up to Tab width (here 4) spaces.
         let spaces = "      x\n  y";
-        let e = indent(&w(spaces), 0, spaces.len(), &w("\t"), true).unwrap();
+        let e = indent(&w(spaces), 0, spaces.len(), &w("\t"), true, 4).unwrap();
         assert_eq!(run(spaces, &e), "  x\ny");
     }
 

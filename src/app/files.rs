@@ -307,6 +307,7 @@ impl App {
             SendMessageW(e, WM_SETREDRAW, 1, 0);
             InvalidateRect(e, std::ptr::null(), 1);
         }
+        let def = self.default_indent();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.kind = if markdown::is_markdown(path) { DocKind::Markdown } else { DocKind::Text };
@@ -321,6 +322,7 @@ impl App {
         let end = content.len();
         d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
+        d.detect_indent(def);
         if log {
             unsafe {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
@@ -385,12 +387,14 @@ impl App {
             SendMessageW(e, WM_SETREDRAW, 1, 0);
             InvalidateRect(e, std::ptr::null(), 1);
         }
+        let def = self.default_indent();
         let d = self.doc_mut();
         d.disk_stamp = file_stamp(path);
         d.hist.reset();
         d.brackets = None;
         d.rev = d.rev.wrapping_add(1);
         d.shadow = content;
+        d.detect_indent(def);
         self.update_status();
         self.fit_scrollbars();
     }
@@ -654,7 +658,7 @@ impl App {
         }
         let content = get_edit_text(self.edit());
         let s = &self.settings;
-        let job = print::Job { text: &content, title: &title, face: &s.face, point_size: s.point_size, weight: s.weight, italic: s.italic, margins: s.margins };
+        let job = print::Job { text: &content, title: &title, face: &s.face, point_size: s.point_size, weight: s.weight, italic: s.italic, margins: s.margins, tab_width: s.tab_width };
         if let Err(e) = print::print(self.hwnd, &job, ask) {
             self.error(&e);
         }

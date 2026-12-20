@@ -63,6 +63,15 @@ impl ModalMode {
     }
 }
 
+/// The Tab width choices (Settings › Tab width). 8 is classic Notepad.
+pub const TAB_WIDTHS: [usize; 3] = [2, 4, 8];
+pub const TAB_WIDTH_DEFAULT: usize = 8;
+
+/// A saved Tab width, or None when it is not one of the choices.
+pub fn tab_width_from(v: i32) -> Option<usize> {
+    TAB_WIDTHS.iter().copied().find(|&w| w as i32 == v)
+}
+
 pub const OPACITY_MIN: i32 = 40;
 pub const OPACITY_MAX: i32 = 100;
 
@@ -157,6 +166,13 @@ pub struct Settings {
     pub opacity: i32,
     /// UI language preference (Auto / English / Simplified Chinese).
     pub language: crate::i18n::LangPref,
+    /// Columns from one tab stop to the next (2, 4 or 8), in every editor,
+    /// the status bar Col and printing. Also the indent width of spaces when
+    /// a file shows no clear step (issue #123).
+    pub tab_width: usize,
+    /// A new empty tab indents with spaces (the last choice in the status bar
+    /// indent menu). Off: tabs, like Notepad.
+    pub indent_spaces: bool,
 }
 
 impl Default for Settings {
@@ -197,6 +213,8 @@ impl Default for Settings {
             backdrop: Backdrop::None,
             opacity: OPACITY_MAX,
             language: crate::i18n::LangPref::Auto,
+            tab_width: TAB_WIDTH_DEFAULT,
+            indent_spaces: false,
         }
     }
 }
@@ -346,6 +364,8 @@ impl Settings {
         s.backdrop = k.dword("iBackdrop").map(Backdrop::from_dword).unwrap_or(s.backdrop);
         s.opacity = k.dword("iOpacity").map(clamp_opacity).unwrap_or(s.opacity);
         s.language = k.dword("iLanguage").map(crate::i18n::LangPref::from_dword).unwrap_or(s.language);
+        s.tab_width = k.dword("iTabWidth").and_then(tab_width_from).unwrap_or(s.tab_width);
+        s.indent_spaces = flag("fIndentSpaces", s.indent_spaces);
         s
     }
 
@@ -398,6 +418,8 @@ impl Settings {
         k.set_dword("iBackdrop", self.backdrop.to_dword());
         k.set_dword("iOpacity", clamp_opacity(self.opacity));
         k.set_dword("iLanguage", self.language.to_dword());
+        k.set_dword("iTabWidth", self.tab_width as i32);
+        k.set_dword("fIndentSpaces", self.indent_spaces as i32);
     }
 }
 
@@ -601,6 +623,38 @@ mod tests {
             assert_eq!([l.show_pin_btn, l.show_line_numbers_btn, l.show_split_btn], [k != 0, k != 1, k != 2]);
             assert!(l.line_numbers, "hiding the button does not turn line numbers off");
         }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    /// Issue #123: Tab width defaults to 8 (an older key with no value too),
+    /// keeps each choice, and a value that is not a choice reads 8.
+    #[test]
+    fn tab_width_and_indent_default_and_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.TabWidth.{}", std::process::id());
+        let w = wide(&subkey);
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+        let d = Settings::default();
+        assert_eq!((d.tab_width, d.indent_spaces), (8, false));
+        // An older version's key: other values, no iTabWidth.
+        if let Some(k) = Key::open_at(&subkey, true) {
+            k.set_dword("fWrap", 1);
+        }
+        let old = Settings::load_from(&subkey);
+        assert_eq!((old.tab_width, old.indent_spaces), (8, false));
+        for tw in TAB_WIDTHS {
+            let s = Settings { tab_width: tw, indent_spaces: tw == 4, ..Default::default() };
+            s.save_to(&subkey);
+            let l = Settings::load_from(&subkey);
+            assert_eq!((l.tab_width, l.indent_spaces), (tw, tw == 4));
+        }
+        for bad in [0, 1, 3, 5, 16, -8] {
+            if let Some(k) = Key::open_at(&subkey, true) {
+                k.set_dword("iTabWidth", bad);
+            }
+            assert_eq!(Settings::load_from(&subkey).tab_width, 8, "iTabWidth={bad}");
+        }
+        assert_eq!(tab_width_from(4), Some(4));
+        assert_eq!(tab_width_from(6), None);
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
     }
 

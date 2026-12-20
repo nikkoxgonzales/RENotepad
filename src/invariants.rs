@@ -218,10 +218,10 @@ fn prop_lines_indent_outdent_duplicate_and_brackets() {
         let dup = lines::duplicate(&t, a, b);
         let dup_t = apply_line_edit(&t, &dup);
         assert!(dup_t.len() >= t.len() && dup.sel.0 <= dup.sel.1 && dup.sel.1 <= dup_t.len());
-        if let Some(ind) = lines::indent(&t, a, b, &[32, 32, 32, 32], false) {
+        if let Some(ind) = lines::indent(&t, a, b, &[32, 32, 32, 32], false, 8) {
             let ind_t = apply_line_edit(&t, &ind);
             assert!(ind.sel.0 <= ind.sel.1 && ind.sel.1 <= ind_t.len());
-            if let Some(out) = lines::indent(&ind_t, ind.sel.0, ind.sel.1, &[32, 32, 32, 32], true) {
+            if let Some(out) = lines::indent(&ind_t, ind.sel.0, ind.sel.1, &[32, 32, 32, 32], true, 8) {
                 let out_t = apply_line_edit(&ind_t, &out);
                 assert!(out.sel.0 <= out.sel.1 && out.sel.1 <= out_t.len());
             }

@@ -50,10 +50,11 @@ try {
   Char 9
   Check 'Tab indents each selected line' (Text) "{`r`n    `"a`": 1,`r`n    `"b`": [2, 3]`r`n}"
   # A Tab with no selection in a space-indented file types spaces to the next
-  # stop. The lines now step by 4, so at column 1 that is 3 spaces.
+  # stop. The file opened with a 2-space step, and that stays the tab's indent
+  # (the detector reads a file when it opens, issue #123): at column 1, 1 space.
   Sel 1 1
   Char 9
-  Check 'Tab with no selection types spaces to the next stop' (Text).StartsWith("{   `r`n") $true
+  Check 'Tab with no selection types spaces to the next stop' (Text).StartsWith("{ `r`n") $true
   Cmd $UNDO; Cmd $UNDO
   Check 'undo takes back both Tabs' (Text) $Orig
 
