@@ -8,6 +8,8 @@ use find::*;
 mod folder;
 mod paint;
 mod panes;
+mod reopen;
+use reopen::WM_TAB_TEST;
 pub use panes::{drop_apply, drop_over, drop_over_end};
 use panes::{WM_DROP_APPLY, WM_DROP_PROBE, WM_PANE_HEADER};
 
@@ -169,6 +171,10 @@ const IDM_CONVERT_TO_TABS: u16 = 164;
 /// View › Show whitespace and Settings › Trim trailing whitespace on save.
 const IDM_SHOW_WHITESPACE: u16 = 165;
 const IDM_TRIM_ON_SAVE: u16 = 166;
+/// File › Reopen closed tab (Ctrl+Shift+T).
+const IDM_REOPEN_TAB: u16 = 167;
+/// View › Command search...: Quick open with ">" typed.
+const IDM_COMMAND_SEARCH: u16 = 168;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -603,6 +609,8 @@ pub struct App {
     pin_sync_at: Option<std::time::Instant>,
     /// Goes up at each pin or toggle. A query that started before it is stale.
     pin_gen: usize,
+    /// The last tabs closed in this window, for Reopen closed tab.
+    closed_tabs: crate::closed_tabs::ClosedTabs,
 }
 
 /// The shortest time between two reads of the jump list's pins.
@@ -697,6 +705,7 @@ impl App {
             pin_sync_running: false,
             pin_sync_at: None,
             pin_gen: 0,
+            closed_tabs: Default::default(),
         };
         if !a.settings.autosave {
             a.settings.autosave = true;
@@ -830,6 +839,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pin_sync_running: false,
             pin_sync_at: None,
             pin_gen: 0,
+            closed_tabs: Default::default(),
         });
         APP = Box::into_raw(a);
         let a = app();
@@ -949,6 +959,7 @@ fn accel_list(global: bool) -> Vec<(u8, u16, u16)> {
             (c, b'W' as u16, IDM_CLOSE_TAB),
             (c, VK_F4, IDM_CLOSE_TAB),
             (cs, b'W' as u16, IDM_CLOSE_WINDOW),
+            (cs, b'T' as u16, IDM_REOPEN_TAB),
             (c, VK_TAB, IDM_NEXT_TAB),
             (cs, VK_TAB, IDM_PREV_TAB),
             (c, VK_NEXT, IDM_NEXT_TAB),
@@ -1027,6 +1038,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(file, IDM_PRINT, tr.file_print);
         sep(file);
         add(file, IDM_CLOSE_TAB, tr.file_close_tab);
+        add(file, IDM_REOPEN_TAB, tr.file_reopen_tab);
         add(file, IDM_CLOSE_WINDOW, tr.file_close_window);
         add(file, IDM_EXIT, tr.file_exit);
 
@@ -1092,6 +1104,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
+        add(view, IDM_COMMAND_SEARCH, tr.view_command_search);
         sep(view);
         add(view, IDM_FOLDER_PANE, tr.view_folder_pane);
         add(view, IDM_REVEAL_FILE, tr.view_reveal_file);
@@ -3951,6 +3964,11 @@ impl App {
 
     /// false = the user cancelled the save prompt.
     fn close_tab(&mut self, i: usize) -> bool {
+        self.close_tab_with(i, true)
+    }
+
+    /// `record`: the tab goes on the Reopen closed tab stack (when it is worth keeping).
+    fn close_tab_with(&mut self, i: usize, record: bool) -> bool {
         if i >= self.docs.len() {
             return true;
         }
@@ -3960,6 +3978,8 @@ impl App {
                 return false;
             }
         }
+        // The last tab closes the window: the session restore covers it.
+        let snap = if record { self.closed_tab_snapshot(i, self.docs.len() == 1) } else { None };
         if self.docs.len() == 1 {
             // Closing the last tab closes the window, as in Windows 11.
             // Only this window's own session subdirectory is removed; a
@@ -3990,6 +4010,9 @@ impl App {
         }
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.view_split.on_tab_closed(i, self.docs.len(), next);
+        if let Some(t) = snap {
+            self.closed_tabs.push(t);
+        }
         self.switch_to(next);
         self.schedule_autosave();
         true
@@ -4845,6 +4868,7 @@ impl App {
             ck(IDM_LAYERS_PANEL, img_ed && image_view::layers_open(iv));
             en(IDM_NEW_IMAGE_CLIPBOARD, crate::image_edit::clipboard_has_image());
             en(IDM_REVEAL_EXPLORER, self.doc().path.is_some());
+            en(IDM_REOPEN_TAB, !self.closed_tabs.is_empty());
             en(IDM_GOTO, editing || (!pdf.is_null() && pdf_view::page_info(pdf).1 > 0));
             en(IDM_TIME_DATE, editing);
             ck(IDM_PREVIEW, !editing && !self.view_split.is_markdown_live());
@@ -5000,6 +5024,7 @@ impl App {
                 IDM_CLOSE_TAB => {
                     self.close_tab(self.cur);
                 }
+                IDM_REOPEN_TAB => self.reopen_closed_tab(),
                 IDM_CLOSE_WINDOW | IDM_EXIT => {
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                 }
@@ -5361,7 +5386,8 @@ impl App {
                 }
                 IDM_SET_DEFAULT => assoc::open_default_apps(),
                 IDM_OPEN_FOLDER => self.open_folder(),
-                IDM_QUICK_OPEN => self.quick_open(),
+                IDM_QUICK_OPEN => self.quick_open(""),
+                IDM_COMMAND_SEARCH => self.quick_open(">"),
                 IDM_BOOKMARK_TOGGLE => self.toggle_bookmark(),
                 IDM_BOOKMARK_NEXT => self.jump_bookmark(true),
                 IDM_BOOKMARK_PREV => self.jump_bookmark(false),
@@ -6411,6 +6437,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CHROME_TIP => a.test_chrome_tip(wparam, lparam == 1),
         WM_DROP_PROBE => a.test_drop_probe(wparam, lparam),
         WM_PANE_HEADER => a.test_pane_header(wparam, lparam),
+        WM_TAB_TEST => a.test_tab(wparam, lparam),
         WM_DROP_APPLY => {
             let (t, p) = *Box::from_raw(lparam as *mut (split::DropTarget, dragdrop::Payload));
             a.apply_drop(t, p);

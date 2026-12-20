@@ -71,7 +71,7 @@ RE:Notepad goes beyond a reverse-engineered clone: it pairs the predictable file
 - **Optional Autosave & Session Restore:** Off by default for classic stateless behavior; enable *Settings › Autosave and restore session* to periodically persist unsaved drafts and restore open tabs on the next launch.
 - **Durable One-Click In-App Updater:** Checks for new releases without hitting GitHub's 60 req/hr REST API rate limit by resolving the `releases/latest` redirect first (with automatic `api.github.com` fallback). Clicking **Update now** prompts to save any modified tabs first, auto-detects portable, per-user installer, or all-users installer mode, downloads the matching x64/ARM64 package from the official repository, verifies `SHA256SUMS.txt`, applies the update cleanly (with `.bak` rollback on portable installs), and falls back to opening the GitHub Releases page in your browser if anything fails.
 - **Localization (`en` & `zh-CN`):** Full English and Simplified Chinese (`zh-CN`) UI across menus, dialogs, status bar, and prompts. Follows your Windows display language automatically by default (*Settings › Language › Auto (System)*), or switch manually between *English* and *简体中文 (Chinese)*.
-- **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print (built-in printer dialog for text, images/SVG, and PDFs with page ranges), Close tab, and Close window.
+- **File operations:** New tab, New window, Open, Open folder, Quick Open (`Ctrl+Shift+P`), Recent files, Save, Save as (with encoding picker), Save all, Page setup, Print (built-in printer dialog for text, images/SVG, and PDFs with page ranges), Close tab, Reopen closed tab (`Ctrl+Shift+T`), and Close window.
 - **Editing:** Multi-step Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Find, Find next/previous, Replace, Go to line, Time/Date (`F5`), Duplicate line (`Ctrl+D`), Format JSON (`Shift+Alt+F`), bracket pair highlighting (`()`, `[]`, `{}`), and indentation-aware `Tab` / `Shift+Tab` (on a selection of lines, one undo step). *Settings › Tab width* draws tabs 2, 4 or 8 columns wide (default 8, as classic Notepad) in the editor, the status bar column and printing.
 - **.editorconfig:** When a file opens (and when it reloads), RE:Notepad reads the `.editorconfig` files from its folder up to the drive root, or up to the first one with `root = true`. It applies `indent_style` and `indent_size` / `tab_width` to the tab's indentation, `end_of_line` and `charset` to a new or empty file, and `trim_trailing_whitespace` and `insert_final_newline` at save. Your choice in the status bar indent menu wins over the file. The indent label shows `*` (for example `Spaces: 2 *`) when `.editorconfig` set it. Unknown keys are ignored, and a broken file never stops an open.
 - **Show whitespace:** *View › Show whitespace* draws a faint arrow for each tab and a faint dot for each space, in every editor and split pane, at any zoom and in both themes. The text, copy and save do not change.
@@ -138,7 +138,7 @@ RE:Notepad opens common documents, tables, images, and archives directly in nati
 
 ### Folder pane & Quick Open
 
-An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focus, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`).
+An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focus, *File › Open folder*, or *View › Folder pane*) paired with a fuzzy file switcher (`Ctrl+Shift+P`). Type `>` in the switcher (or pick *View › Command search*) to search every menu command by name: each row shows its menu path and shortcut, greyed commands stay greyed, and Enter runs it.
 
 ![Folder pane alongside a Markdown file](docs/screenshots/folder-pane.png)
 
@@ -157,10 +157,11 @@ An optional left-hand directory tree (`Ctrl+B` to toggle, `Ctrl+Shift+E` to focu
 | `Ctrl+N`, `Ctrl+T` | New tab |
 | `Ctrl+Shift+N` | New window |
 | `Ctrl+W`, `Ctrl+F4`, middle-click tab | Close tab |
+| `Ctrl+Shift+T` | Reopen closed tab (the last 10 of this window) |
 | `Ctrl+Shift+W` | Close window |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous tab |
 | `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+P` | Open, Save, Save as, Print |
-| `Ctrl+Shift+P` | Quick Open file in active folder |
+| `Ctrl+Shift+P` | Quick Open file in active folder; type `>` to search the menu commands |
 | `Ctrl+F`, `Ctrl+H`, `Ctrl+G` | Find, Replace, Go to |
 | `F3` / `Shift+F3` | Find next / previous |
 | `F5` | Insert time and date |
