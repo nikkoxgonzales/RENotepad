@@ -516,6 +516,37 @@ impl App {
         self.settings.syntax && !self.doc().large_mode && !self.doc().image_hex_readonly && self.composing != self.edit() && !self.overlay_active() && self.syntax_kind().is_some() && !theme::high_contrast()
     }
 
+    /// Editor `e` (a tab's editor or the split clone) shows whitespace marks:
+    /// View › Show whitespace is on and its tab shows plain text (not a large
+    /// file or a hex view). The active editor also needs no IME composition
+    /// and no viewer over it.
+    pub(super) fn whitespace_for(&self, e: HWND) -> bool {
+        if !self.settings.show_whitespace || e.is_null() {
+            return false;
+        }
+        let active = e == self.edit() || e == self.split_clone_edit;
+        let doc = if active { self.docs.get(self.cur) } else { self.docs.iter().find(|d| d.edit == e) };
+        let Some(d) = doc else { return false };
+        if d.large_mode || d.image_hex_readonly || d.binary_readonly || self.composing == e {
+            return false;
+        }
+        e != self.edit() || !self.overlay_active()
+    }
+
+    /// The active editor paints through `paint_colored`: colors or whitespace marks.
+    pub(super) fn overpaint_on(&self) -> bool {
+        self.colors_on() || self.whitespace_for(self.edit())
+    }
+
+    /// Repaint every editor and the split clone (a setting of their paint changed).
+    pub(super) fn invalidate_editors(&self) {
+        for e in self.docs.iter().map(|d| d.edit).chain(std::iter::once(self.split_clone_edit)) {
+            if !e.is_null() {
+                unsafe { InvalidateRect(e, std::ptr::null(), 0) };
+            }
+        }
+    }
+
     /// The colored file type of the active tab, by its file name.
     pub(super) fn syntax_kind(&self) -> Option<syntax::Kind> {
         self.docs.get(self.cur).and_then(|d| d.path.as_deref()).and_then(syntax::kind)
@@ -575,14 +606,167 @@ impl App {
             let brush = SendMessageW(GetParent(e), WM_CTLCOLOREDIT, mdc as usize, e as isize) as HBRUSH;
             FillRect(mdc, &p, if brush.is_null() { GetSysColorBrush(COLOR_WINDOW) } else { brush });
             DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
-            self.paint_colors(e, mdc, &p);
+            let active = e == self.edit();
+            if active && self.colors_on() {
+                self.paint_colors(e, mdc, &p);
+            }
+            if self.whitespace_for(e) {
+                self.paint_whitespace(e, mdc, &p);
+            }
             RestoreDC(mdc, saved);
             self.paint_brackets(e, mdc);
             BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);
             EndPaint(e, &ps);
+            if active {
+                self.colored_painted = true;
+            }
         }
-        self.colored_painted = true;
         0
+    }
+
+    /// View › Show whitespace: a faint arrow over each tab and a faint middle
+    /// dot over each space of the lines in `clip`, over the control's paint in
+    /// `dc`. The text, copy and save do not change. x comes from GDI extents
+    /// from the line start (as in `paint_colors`), a tab ending at the next stop
+    /// (`whitespace::marks`). Line ends get no mark. Ceiling: a visual line of
+    /// more than 16,384 characters before its last space stays bare.
+    pub(super) fn paint_whitespace(&mut self, e: HWND, dc: HDC, clip: &RECT) {
+        let font = self.syntax_font(e);
+        let (bg, fg) = if theme::high_contrast() {
+            unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) }
+        } else {
+            let (bg, colors) = theme::syntax_colors();
+            (bg, colors[0])
+        };
+        let ink = theme::mix(bg, fg, if theme::is_dark() { 0.34 } else { 0.30 });
+        let tab_cols = self.settings.tab_width as i32;
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r as i32 != -1).then_some(((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32))
+            };
+            let line_index = |l: usize| -> Option<usize> {
+                let r = SendMessageW(e, EM_LINEINDEX, l, 0) as i32;
+                (r >= 0).then_some(r as usize)
+            };
+            let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+            let Some(p0) = line_index(first).and_then(pos) else {
+                SelectObject(dc, old);
+                return;
+            };
+            let lh = match line_index(first + 1).and_then(pos) {
+                Some(b) if b.1 > p0.1 => b.1 - p0.1,
+                _ => tm.tmHeight.max(1),
+            };
+            let (x0, top) = p0;
+            if e == self.edit() {
+                self.paint_line = (lh, top);
+            }
+            // The edit control's own tab stop: 4 dialog units are one average
+            // character (set_tab_stops), the classic alphabet average.
+            let mut sz = SIZE::default();
+            let abc: Vec<u16> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".encode_utf16().collect();
+            GetTextExtentPoint32W(dc, abc.as_ptr(), abc.len() as i32, &mut sz);
+            let avg = ((sz.cx / 26 + 1) / 2).max(1);
+            let pen_w = (lh / 16).max(1);
+            let pen = CreatePen(PS_SOLID, pen_w, ink);
+            let brush = CreateSolidBrush(ink);
+            let old_pen = SelectObject(dc, pen);
+            with_edit_text(e, |t| {
+                let k_lo = ((clip.top.max(view.top) - top) / lh).max(0) as usize;
+                let k_hi = ((clip.bottom.min(view.bottom) - 1 - top) / lh).max(0) as usize;
+                let mut vs: Vec<usize> = Vec::with_capacity(k_hi - k_lo + 2);
+                for k in k_lo..=k_hi + 1 {
+                    match line_index(first + k) {
+                        Some(li) if li <= t.len() => vs.push(li),
+                        _ => break,
+                    }
+                }
+                let lines = vs.len().min(k_hi - k_lo + 1);
+                // A visible line that starts with a tab gives the stop width exactly.
+                let tab_px = (0..lines)
+                    .find(|&j| t.get(vs[j]) == Some(&9) && vs[j] + 1 < t.len())
+                    .and_then(|j| pos(vs[j] + 1))
+                    .map(|(x, _)| x - x0)
+                    .filter(|w| *w > 0)
+                    .unwrap_or(tab_cols * avg);
+                let mut adv: Vec<i32> = Vec::new();
+                let mut dx: Vec<i32> = Vec::new();
+                let mut marks: Vec<(bool, i32, i32)> = Vec::new();
+                let dot = (lh / 8).max(2);
+                let head = (lh / 6).max(2);
+                for j in 0..lines {
+                    let ls = vs[j];
+                    let mut le = vs.get(j + 1).copied().unwrap_or(t.len()).min(t.len());
+                    while le > ls && (t[le - 1] == 10 || t[le - 1] == 13) {
+                        le -= 1;
+                    }
+                    let Some(last) = t[ls..le].iter().rposition(|&c| c == 9 || c == 32) else { continue };
+                    if last > 16_384 {
+                        continue;
+                    }
+                    let seg = &t[ls..=ls + last];
+                    adv.clear();
+                    adv.resize(seg.len(), 0);
+                    let mut i = 0;
+                    while i < seg.len() {
+                        if seg[i] == 9 {
+                            i += 1;
+                            continue;
+                        }
+                        let mut k = i;
+                        while k < seg.len() && seg[k] != 9 {
+                            k += 1;
+                        }
+                        dx.clear();
+                        dx.resize(k - i, 0);
+                        let mut s2 = SIZE::default();
+                        GetTextExtentExPointW(dc, seg[i..].as_ptr(), (k - i) as i32, 0, std::ptr::null_mut(), dx.as_mut_ptr(), &mut s2);
+                        let mut prev = 0;
+                        for (n, d) in dx.iter().enumerate() {
+                            adv[i + n] = d - prev;
+                            prev = *d;
+                        }
+                        i = k;
+                    }
+                    marks.clear();
+                    crate::whitespace::marks(seg, &adv, x0, tab_px, &mut marks);
+                    let y = top + (k_lo + j) as i32 * lh;
+                    let cy = y + lh / 2;
+                    for &(is_tab, l, r) in &marks {
+                        if r < view.left || l > view.right {
+                            continue;
+                        }
+                        if is_tab {
+                            let pad = ((r - l) / 8).max(1);
+                            let (a, b) = (l + pad, r - pad);
+                            if b - a < 3 {
+                                continue;
+                            }
+                            let h = head.min((b - a) / 2);
+                            MoveToEx(dc, a, cy, std::ptr::null_mut());
+                            LineTo(dc, b, cy);
+                            MoveToEx(dc, b - h, cy - h, std::ptr::null_mut());
+                            LineTo(dc, b, cy);
+                            LineTo(dc, b - h - 1, cy + h + 1);
+                        } else {
+                            let cx = (l + r) / 2;
+                            let rc = RECT { left: cx - dot / 2, top: cy - dot / 2, right: cx - dot / 2 + dot, bottom: cy - dot / 2 + dot };
+                            FillRect(dc, &rc, brush);
+                        }
+                    }
+                }
+            });
+            SelectObject(dc, old_pen);
+            DeleteObject(pen as _);
+            DeleteObject(brush as _);
+            SelectObject(dc, old);
+        }
     }
 
     /// The colored spans of the lines in `clip`, over the control's paint in
