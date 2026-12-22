@@ -876,6 +876,8 @@ mod tests {
     /// tables, rules, links and escapes (RichEdit keeps the content characters).
     #[test]
     fn each_block_maps_to_its_own_text_in_richedit() {
+        // RichEdit draws the emoji with COM: without it, the test crashes when it runs alone.
+        let _com = crate::TestCom::start();
         let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
         let class = wide("STATIC");
         let null = std::ptr::null_mut();

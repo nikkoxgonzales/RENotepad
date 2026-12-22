@@ -3951,6 +3951,7 @@ mod tests {
 
     #[test]
     fn d2d_engine_uses_warp_multithreaded_d2d_and_protected_d3d() {
+        let _com = crate::TestCom::start();
         let engine = D2dPdfEngine::new().expect("engine must build");
         let slot = engine.dev.borrow();
         let dev = slot.as_ref().unwrap();
@@ -3968,6 +3969,7 @@ mod tests {
 
     #[test]
     fn d2d_engine_renders_a_multi_image_pdf_cleanly() {
+        let _com = crate::TestCom::start();
         let dir = std::env::temp_dir().join(format!("renotepad_pdf_view_render_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("multi-image.pdf");
