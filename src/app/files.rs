@@ -63,9 +63,8 @@ impl App {
 
     /// Load a file into the active tab. Images open in the image viewer; very
     /// large files show the non-blocking in-tab gate before reading.
+    /// A load that fails leaves the tab as it was: each loader reads its file first.
     pub(super) fn load(&mut self, path: &str, forced: Option<Encoding>) -> bool {
-        self.set_preview(false);
-        self.clear_image_and_gate();
         let len = match std::fs::metadata(path) {
             Ok(m) if m.len() >= MAX_FILE => {
                 let t = crate::i18n::tr();
@@ -84,16 +83,11 @@ impl App {
             // confirms that cost. Pdf (WinRT renders on demand / metadata
             // only) and Zip (central-directory listing only, entries are
             // never decompressed) stay ungated at any size below MAX_FILE.
-            let large = len >= gate::threshold();
-            match route_doc_kind(path) {
-                DocKind::Image(kind) if !large => return self.load_image(path, kind),
-                DocKind::Pdf => return self.load_pdf(path),
-                DocKind::Spreadsheet if !large => return self.load_spreadsheet(path),
-                DocKind::Zip => return self.load_zip(path),
-                DocKind::Docx if !large => return self.load_docx(path),
-                DocKind::Csv if !large => return self.load_csv(path),
-                DocKind::Rtf if !large => return self.load_rtf(path),
-                _ => {}
+            let kind = route_doc_kind(path);
+            if len < gate::threshold() || matches!(kind, DocKind::Pdf | DocKind::Zip) {
+                if let Some(ok) = self.load_viewer(path, kind) {
+                    return ok;
+                }
             }
         }
         let gate_kind = if forced.is_none() {
@@ -114,10 +108,80 @@ impl App {
             None
         };
         if let Some(kind) = gate_kind {
+            self.clear_views();
             self.show_gate(path, len, kind, forced);
             return true;
         }
         self.load_text(path, forced, false)
+    }
+
+    /// Load `path` into the viewer of `kind`, or None: that kind is text.
+    pub(super) fn load_viewer(&mut self, path: &str, kind: DocKind) -> Option<bool> {
+        Some(match kind {
+            DocKind::Image(k) => self.load_image(path, k),
+            DocKind::Pdf => self.load_pdf(path),
+            DocKind::Spreadsheet => self.load_spreadsheet(path),
+            DocKind::Zip => self.load_zip(path),
+            DocKind::Docx => self.load_docx(path),
+            DocKind::Csv => self.load_csv(path),
+            DocKind::Rtf => self.load_rtf(path),
+            DocKind::Text | DocKind::Markdown => return None,
+        })
+    }
+
+    /// Back to a bare editor. Only after the new file is read: a tab that lost
+    /// its viewer but kept its path would save its empty editor over the file.
+    fn clear_views(&mut self) {
+        self.set_preview(false);
+        self.clear_image_and_gate();
+    }
+
+    /// Load the active tab's file again, after another program changed it, in
+    /// the view that the tab shows now: its viewer, or the raw text or hex view.
+    fn reload(&mut self, path: &str) {
+        let d = self.doc();
+        let (kind, enc) = (d.kind, d.encoding);
+        let previewed = !d.preview.is_null();
+        let raw = !previewed && d.image_view.is_null() && d.table_view.is_null();
+        if let Some((_, forced, _)) = d.pending_gate {
+            self.load(path, forced);
+        } else if !std::fs::metadata(path).is_ok_and(|m| m.len() < MAX_FILE) {
+            self.load(path, Some(enc)); // shows the error
+        } else if d.image_hex_readonly && kind == DocKind::Text {
+            self.load_hex(path);
+        } else if d.binary_readonly {
+            if self.load_text(path, Some(enc), true) {
+                self.set_binary_readonly();
+            }
+        } else if raw && matches!(kind, DocKind::Csv | DocKind::Rtf) {
+            if self.load_text(path, Some(enc), false) {
+                self.doc_mut().kind = kind;
+                self.switch_to(self.cur);
+            }
+        } else if let Some(ok) = self.load_viewer(path, kind) {
+            if ok && raw && matches!(kind, DocKind::Image(_)) {
+                self.toggle_image_view();
+            }
+        } else if self.load(path, Some(enc)) && previewed && self.gate().is_null() {
+            self.set_preview(true);
+        }
+    }
+
+    /// The active tab's text is a binary file, decoded: to look at, not to edit.
+    pub(super) fn set_binary_readonly(&mut self) {
+        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 1, 0) };
+        self.doc_mut().binary_readonly = true;
+        self.update_status();
+    }
+
+    /// The tab's file is not in its editor: a viewer read it, or the gate
+    /// waits. That editor is empty, so its text must never be saved.
+    fn no_text(&self) -> bool {
+        let d = self.doc();
+        matches!(d.kind, DocKind::Pdf | DocKind::Spreadsheet | DocKind::Zip | DocKind::Docx)
+            || !d.image_view.is_null()
+            || !d.pdf_view.is_null()
+            || !d.gate.is_null()
     }
 
     pub(super) fn load_image(&mut self, path: &str, kind: image_view::ImageKind) -> bool {
@@ -129,6 +193,7 @@ impl App {
             }
         };
         let iv = image_view::create(self.hwnd, kind, &bytes, path);
+        self.clear_views();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.encoding = Encoding::Utf8;
@@ -149,6 +214,7 @@ impl App {
 
     pub(super) fn load_pdf(&mut self, path: &str) -> bool {
         let pv = pdf_view::create(self.hwnd, path);
+        self.clear_views();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.kind = DocKind::Pdf;
@@ -188,6 +254,7 @@ impl App {
             }
         };
         let tv = table_view::create(self.hwnd, model);
+        self.clear_views();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.kind = DocKind::Spreadsheet;
@@ -212,6 +279,7 @@ impl App {
             }
         };
         let tv = table_view::create(self.hwnd, model);
+        self.clear_views();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.kind = DocKind::Zip;
@@ -245,6 +313,7 @@ impl App {
                 return false;
             }
         };
+        self.clear_views();
         let d = self.doc_mut();
         d.path = Some(path.to_string());
         d.kind = DocKind::Docx;
@@ -260,11 +329,6 @@ impl App {
     }
 
     pub(super) fn load_text(&mut self, path: &str, forced: Option<Encoding>, large_mode: bool) -> bool {
-        self.set_preview(false);
-        self.clear_image_and_gate();
-        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
-        self.doc_mut().large_mode = large_mode;
-        self.doc_mut().binary_readonly = false;
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -272,6 +336,10 @@ impl App {
                 return false;
             }
         };
+        self.clear_views();
+        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
+        self.doc_mut().large_mode = large_mode;
+        self.doc_mut().binary_readonly = false;
         let ec = editorconfig::resolve(path);
         // A new (empty) file saves in .editorconfig's charset.
         let enc = forced.unwrap_or_else(|| match ec.charset {
@@ -280,6 +348,11 @@ impl App {
         });
         let mut content = encoding::decode(&bytes, enc);
         nul_to_space(&mut content);
+        // A binary file opened as text with a chosen encoding (Open, /A, /W)
+        // skipped the gate. When its bytes do not survive the decode, look only.
+        let lossy_binary = forced.is_some()
+            && matches!(gate::classify(path, bytes.len() as u64), Some(gate::GateKind::Binary { .. }))
+            && encoding::encode(&content, enc, false).ok().as_deref() != Some(&bytes[..]);
         // A minified .json opens formatted, not marked as changed: a save
         // writes it formatted. Text that is not JSON opens as it is.
         let formatted = !large_mode && self.settings.format_json && json::is_json(path) && json::is_one_line(&content) && {
@@ -351,6 +424,9 @@ impl App {
         self.set_message(if formatted { crate::i18n::tr().msg_json_formatted_on_open } else { "" });
         self.update_status();
         self.fit_scrollbars();
+        if lossy_binary {
+            self.set_binary_readonly();
+        }
         true
     }
 
@@ -452,8 +528,7 @@ impl App {
         let ans = dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_reload, IDYES), (tr.dlg_keep_mine, IDNO)]);
         self.prompting_reload = false;
         if ans == IDYES {
-            let enc = self.doc().encoding;
-            self.load(&path, Some(enc));
+            self.reload(&path);
         }
     }
 
@@ -476,8 +551,7 @@ impl App {
         self.prompting_reload = false;
         match ans {
             x if x == IDYES => {
-                let enc = self.doc().encoding;
-                self.load(path, Some(enc));
+                self.reload(path);
                 false // reloaded: nothing of ours is saved
             }
             x if x == IDNO => true, // overwrite, on purpose
@@ -491,6 +565,14 @@ impl App {
     /// dialog already confirmed overwriting the path the user picked,
     /// even when that is this tab's own file.
     pub(super) fn write(&mut self, path: &str, enc: Encoding, own_path: bool) -> bool {
+        // The one place that writes an editor to disk. A viewer's empty editor
+        // never goes to a file; a hex dump or a decoded binary never to its own.
+        let d = self.doc();
+        let dump = d.binary_readonly || d.image_hex_readonly;
+        if self.no_text() || (dump && d.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            self.set_message(crate::i18n::tr().msg_view_only);
+            return false;
+        }
         // Never silently replace changes another program made since the
         // tab loaded or last saved. The activate-time check only covers
         // the active tab while the window is being reactivated, so a
@@ -556,9 +638,6 @@ impl App {
                 _ => self.save_as(),
             };
         }
-        if self.doc().binary_readonly || self.doc().image_hex_readonly || !self.doc().gate.is_null() || !self.doc().image_view.is_null() {
-            return false;
-        }
         match self.doc().path.clone() {
             Some(p) => self.write(&p, self.doc().encoding, true),
             None => self.save_as(),
@@ -620,6 +699,10 @@ impl App {
                 Some(path) => self.save_pdf_to(&path),
                 None => false,
             };
+        }
+        if self.no_text() {
+            self.set_message(crate::i18n::tr().msg_view_only);
+            return false;
         }
         match filedlg::save_as(self.hwnd, self.doc().path.as_deref(), self.doc().encoding) {
             Some(picked) => {
