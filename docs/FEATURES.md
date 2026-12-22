@@ -31,6 +31,7 @@ The full list for version 0.25.0. *Settings* is the gear at the right of the men
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
 - **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
+- **Tab menu:** right-click a tab to close it, the other tabs, the tabs to its right or left, or all tabs, or to reopen a closed tab.
 - **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default.
   - Closing the window then keeps the unsaved text of text, Markdown, CSV and RTF files with no question. It asks about unsaved changes to an image, a PDF or the code of an SVG, because the session cannot keep those. If the session cannot be written, for example on a full disk, it asks about the texts too. So does a shutdown of Windows.
   - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.

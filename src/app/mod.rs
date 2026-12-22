@@ -4086,6 +4086,22 @@ impl App {
         true
     }
 
+    /// Close the tabs with these editors, one by one. Cancel on a save question
+    /// stops the run. CLOSING, as in `confirm_close`: a close of the window that
+    /// comes in through a question must not start a second round of questions.
+    fn close_tabs(&mut self, edits: &[HWND]) {
+        if CLOSING.with(|c| c.replace(true)) {
+            return;
+        }
+        for &e in edits {
+            let Some(i) = self.docs.iter().position(|d| d.edit == e) else { continue };
+            if !self.close_tab(i) {
+                break;
+            }
+        }
+        CLOSING.with(|c| c.set(false));
+    }
+
     /// Ask about every modified tab, or (`all` false) only about those that the
     /// session does not keep; false = cancelled, or already asking.
     fn confirm_close(&mut self, all: bool) -> bool {
@@ -4769,6 +4785,57 @@ impl App {
         self.invalidate_chrome();
         if picked != 0 {
             self.command(picked as u16);
+        }
+    }
+
+    /// The right-click menu of tab `i`, at the client point (x, y). It acts on
+    /// that tab and does not switch to it. The menu and the save questions pump
+    /// messages, so the tabs are known by their editor, not by their index.
+    fn show_tab_menu(&mut self, i: usize, x: i32, y: i32) {
+        const CLOSE: i32 = 1;
+        const CLOSE_OTHERS: i32 = 2;
+        const CLOSE_RIGHT: i32 = 3;
+        const CLOSE_LEFT: i32 = 4;
+        const CLOSE_ALL: i32 = 5;
+        const REOPEN: i32 = 6;
+        let Some(tab) = self.docs.get(i).map(|d| d.edit) else { return };
+        let count = self.docs.len();
+        self.chrome.hover = Hit::Nothing;
+        self.suspend_chrome_tip(true);
+        self.invalidate_chrome();
+        let tr = i18n::tr();
+        let picked = unsafe {
+            let m = CreatePopupMenu();
+            let item = |id: i32, label: &str, enabled: bool| {
+                let w = wide(label);
+                AppendMenuW(m, MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }, id as usize, w.as_ptr());
+            };
+            item(CLOSE, tr.file_close_tab, true);
+            item(CLOSE_OTHERS, tr.tab_close_others, count > 1);
+            item(CLOSE_RIGHT, tr.tab_close_right, i + 1 < count);
+            item(CLOSE_LEFT, tr.tab_close_left, i > 0);
+            item(CLOSE_ALL, tr.tab_close_all, true);
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            item(REOPEN, tr.file_reopen_tab, !self.closed_tabs.is_empty());
+            let mut pt = POINT { x, y };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            cmd
+        };
+        self.suspend_chrome_tip(false);
+        if picked == REOPEN {
+            return self.reopen_closed_tab();
+        }
+        let edits: Vec<HWND> = self.docs.iter().map(|d| d.edit).collect();
+        let Some(at) = edits.iter().position(|&e| e == tab) else { return };
+        match picked {
+            CLOSE => self.close_tabs(&[tab]),
+            CLOSE_OTHERS => self.close_tabs(&[&edits[..at], &edits[at + 1..]].concat()),
+            CLOSE_RIGHT => self.close_tabs(&edits[at + 1..]),
+            CLOSE_LEFT => self.close_tabs(&edits[..at]),
+            CLOSE_ALL => self.close_tabs(&edits),
+            _ => {}
         }
     }
 
@@ -6282,6 +6349,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             a.invalidate_chrome();
             0
+        }
+        // The tabs are client area; the empty strip is HTCAPTION and keeps the
+        // system menu. Not while a left press holds the capture.
+        WM_RBUTTONUP if GetCapture() != hwnd => {
+            let (x, y) = point(lparam);
+            if let Hit::Tab(i) | Hit::TabClose(i) = a.hit(x, y) {
+                a.show_tab_menu(i, x, y);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MBUTTONUP => {
             let (x, y) = point(lparam);

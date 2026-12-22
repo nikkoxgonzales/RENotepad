@@ -596,6 +596,11 @@ pub struct Strings {
     pub view_fit_window: &'static str,
     pub view_layers_panel: &'static str,
     pub file_reopen_tab: &'static str,
+    /// The right-click menu of a tab, with file_close_tab and file_reopen_tab.
+    pub tab_close_others: &'static str,
+    pub tab_close_right: &'static str,
+    pub tab_close_left: &'static str,
+    pub tab_close_all: &'static str,
     pub view_command_search: &'static str,
     pub quick_open_cmd_hint: &'static str,
     /// Command search names of Settings › Toolbar buttons (the menu says only "Split view").
@@ -1122,6 +1127,10 @@ pub const EN: Strings = Strings {
     view_fit_window: "Fit to w&indow",
     view_layers_panel: "Layers &panel",
     file_reopen_tab: "Reopen closed &tab\tCtrl+Shift+T",
+    tab_close_others: "Close &other tabs",
+    tab_close_right: "Close tabs to the &right",
+    tab_close_left: "Close tabs to the &left",
+    tab_close_all: "Close &all tabs",
     view_command_search: "&Command search...",
     quick_open_cmd_hint: "Type > to search commands",
     cmd_show_split_btn: "Show Split view button",
@@ -1649,6 +1658,10 @@ pub const ZH_CN: Strings = Strings {
     view_fit_window: "适应窗口(&I)",
     view_layers_panel: "图层面板(&P)",
     file_reopen_tab: "重新打开关闭的标签页(&T)\tCtrl+Shift+T",
+    tab_close_others: "关闭其他标签页(&O)",
+    tab_close_right: "关闭右侧标签页(&R)",
+    tab_close_left: "关闭左侧标签页(&L)",
+    tab_close_all: "关闭所有标签页(&A)",
     view_command_search: "命令搜索(&C)...",
     quick_open_cmd_hint: "输入 > 搜索命令",
     cmd_show_split_btn: "显示分屏视图按钮",
@@ -2166,6 +2179,10 @@ mod tests {
             ("view_fit_window", s.view_fit_window),
             ("view_layers_panel", s.view_layers_panel),
             ("file_reopen_tab", s.file_reopen_tab),
+            ("tab_close_others", s.tab_close_others),
+            ("tab_close_right", s.tab_close_right),
+            ("tab_close_left", s.tab_close_left),
+            ("tab_close_all", s.tab_close_all),
             ("view_command_search", s.view_command_search),
             ("quick_open_cmd_hint", s.quick_open_cmd_hint),
             ("cmd_show_split_btn", s.cmd_show_split_btn),
@@ -2328,6 +2345,10 @@ mod tests {
             ("file_clear_recent", ZH_CN.file_clear_recent),
             ("file_pin_recent_submenu", ZH_CN.file_pin_recent_submenu),
             ("ctx_close_this_pane", ZH_CN.ctx_close_this_pane),
+            ("tab_close_others", ZH_CN.tab_close_others),
+            ("tab_close_right", ZH_CN.tab_close_right),
+            ("tab_close_left", ZH_CN.tab_close_left),
+            ("tab_close_all", ZH_CN.tab_close_all),
             ("settings_open_in_existing", ZH_CN.settings_open_in_existing),
             ("settings_autosave", ZH_CN.settings_autosave),
             ("view_split_markdown", ZH_CN.view_split_markdown),
@@ -2411,6 +2432,7 @@ mod tests {
             assert_ne!(s.tip_pin_jumplist, s.tip_unpin_jumplist, "{lang:?}: pin and unpin tooltips must differ");
             check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about_prefix)]);
             check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_reopen_tab", s.file_reopen_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit), ("file_new_image", s.file_new_image), ("file_new_image_clipboard", s.file_new_image_clipboard), ("file_reveal_explorer", s.file_reveal_explorer), ("file_properties", s.file_properties)]);
+            check(lang, "tab", &[("file_close_tab", s.file_close_tab), ("tab_close_others", s.tab_close_others), ("tab_close_right", s.tab_close_right), ("tab_close_left", s.tab_close_left), ("tab_close_all", s.tab_close_all), ("file_reopen_tab", s.file_reopen_tab)]);
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
             check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
