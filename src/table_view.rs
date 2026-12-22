@@ -74,6 +74,15 @@ impl SheetData {
         }
     }
 
+    /// A sheet that could not be read: the reason is its only cell.
+    fn failed(name: String, error: &str) -> Self {
+        let mut sheet = Self::empty(name, vec!["A".into()]);
+        sheet.arena.push_str(error);
+        sheet.finish_cell();
+        sheet.finish_row();
+        sheet
+    }
+
     #[inline]
     pub fn row_count(&self) -> usize {
         self.row_starts.len().saturating_sub(1)
@@ -152,11 +161,7 @@ impl TableModel {
             return;
         };
         let name = sheet.name.clone();
-        if let Ok(loaded) = load_single_sheet(path, &name) {
-            self.sheets[idx] = loaded;
-        } else {
-            self.sheets[idx] = SheetData::empty(name, vec!["A".into()]);
-        }
+        self.sheets[idx] = load_single_sheet(path, &name).unwrap_or_else(|e| SheetData::failed(name, &e));
     }
 
     #[cfg(test)]
@@ -468,32 +473,41 @@ pub fn is_numeric_cell(s: &str) -> bool {
     digits > 0 && dots <= 1
 }
 
-/// Parses a numeric-looking cell (with optional currency, commas, or percent) for sorting.
-fn parse_sort_number(s: &str) -> Option<f64> {
+/// Splits sign, currency and percent off a numeric-looking cell: (negative, the digits).
+fn strip_number(s: &str) -> (bool, &str) {
     let mut t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
     let mut neg = false;
     for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
         if let Some(rest) = t.strip_prefix(prefix) {
-            if prefix == "-" {
-                neg = !neg;
-            }
+            neg ^= prefix == "-";
             t = rest.trim_start();
         }
     }
-    if let Some(rest) = t.strip_suffix('%') {
-        t = rest.trim_end();
-    }
-    if t.contains(',') {
-        let clean: String = t.chars().filter(|&c| c != ',').collect();
-        let v = clean.parse::<f64>().ok()?;
-        Some(if neg { -v } else { v })
+    (neg, t.strip_suffix('%').map_or(t, str::trim_end))
+}
+
+/// True if the comma of the cell can only be a decimal comma ("12,5", "0,125", "1.234,56").
+/// "1,250" can be both, so it is not proof.
+fn has_decimal_comma(s: &str) -> bool {
+    let (_, t) = strip_number(s);
+    let Some((whole, frac)) = t.split_once(',') else { return false };
+    !frac.contains([',', '.']) && (frac.len() != 3 || whole.len() > 3 || whole == "0")
+}
+
+/// Parses a numeric-looking cell (with optional currency, commas, or percent) for sorting.
+/// decimal_comma: the column writes 1.234,56 for 1,234.56.
+fn parse_sort_number(s: &str, decimal_comma: bool) -> Option<f64> {
+    let (neg, t) = strip_number(s);
+    let v: f64 = if decimal_comma && t.contains(',') {
+        t.replace('.', "").replace(',', ".").parse().ok()?
+    } else if decimal_comma && t.split_once('.').is_some_and(|(_, f)| f.len() == 3) {
+        t.replace('.', "").parse().ok()?
+    } else if t.contains(',') {
+        t.replace(',', "").parse().ok()?
     } else {
-        let v = t.parse::<f64>().ok()?;
-        Some(if neg { -v } else { v })
-    }
+        t.parse().ok()?
+    };
+    Some(if neg { -v } else { v })
 }
 
 fn detect_right_align_sheet(col_count: usize, sheet: &SheetData) -> Vec<bool> {
@@ -617,6 +631,25 @@ fn write_excel_serial(out: &mut String, serial: f64) {
     }
 }
 
+/// A date, a time of day (a serial below 1 has no date) or a duration ([h]:mm:ss).
+fn write_excel_datetime(out: &mut String, dt: &calamine::ExcelDateTime) {
+    let v = dt.as_f64();
+    let time_only = (0.0..1.0).contains(&v);
+    if dt.is_duration() || time_only {
+        if !v.is_finite() || v.abs() > 10_000_000.0 {
+            return;
+        }
+        let secs = (v.abs() * 86400.0).round() as u64;
+        let sign = if v < 0.0 && secs > 0 { "-" } else { "" };
+        let _ = write!(out, "{sign}{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+        return;
+    }
+    // The 1904 date system starts 1462 days later. calamine keeps its flag private, so compare
+    // its conversion with the same serial in the 1900 system: another year means 1904.
+    let is_1904 = calamine::ExcelDateTime::to_ymd_hms_milli(dt).0 != calamine::ExcelDateTime::new(v, calamine::ExcelDateTimeType::DateTime, false).to_ymd_hms_milli().0;
+    write_excel_serial(out, if is_1904 { v + 1462.0 } else { v });
+}
+
 #[cfg(test)]
 fn format_excel_serial(serial: f64) -> String {
     let mut s = String::new();
@@ -640,7 +673,7 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
             }
         }
         Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
-        Data::DateTime(dt) => write_excel_serial(out, dt.as_f64()),
+        Data::DateTime(dt) => write_excel_datetime(out, dt),
         Data::Error(e) => {
             let _ = write!(out, "#ERR({e:?})");
         }
@@ -756,7 +789,11 @@ pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
         if idx == 0 {
             match wb.worksheet_range(&name) {
                 Ok(range) => sheets.push(sheet_from_range(name, &range)),
-                Err(_) => sheets.push(SheetData::empty(name, vec!["A".into()])),
+                Err(e) => {
+                    let t = crate::i18n::tr();
+                    let error = format!("{}{name}{}{e}", t.table_read_sheet_prefix, t.table_read_sheet_suffix);
+                    sheets.push(SheetData::failed(name, &error));
+                }
             }
         } else {
             sheets.push(SheetData::unloaded(name));
@@ -894,14 +931,20 @@ enum SortDir {
 }
 
 fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
-    let n = sheet.row_count();
-    let mut order: Vec<u32> = (0..n as u32).collect();
+    let mut order: Vec<u32> = (0..sheet.row_count() as u32).collect();
+    sort_rows(sheet, &mut order, col, dir);
+    order
+}
+
+/// Sorts rows by the cells of col. Equal cells keep their order.
+fn sort_rows(sheet: &SheetData, order: &mut [u32], col: usize, dir: SortDir) {
     let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
+    let decimal_comma = numeric && (0..sheet.row_count()).any(|r| sheet.cell(r, col).is_some_and(|c| is_numeric_cell(c) && has_decimal_comma(c)));
     order.sort_by(|&a, &b| {
         let sa = sheet.cell(a as usize, col).unwrap_or("");
         let sb = sheet.cell(b as usize, col).unwrap_or("");
         let ord = if numeric {
-            match (parse_sort_number(sa), parse_sort_number(sb)) {
+            match (parse_sort_number(sa, decimal_comma), parse_sort_number(sb, decimal_comma)) {
                 (Some(na), Some(nb)) => na.total_cmp(&nb),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -915,7 +958,6 @@ fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
             SortDir::Desc => ord.reverse(),
         }
     });
-    order
 }
 
 #[inline]
@@ -958,28 +1000,16 @@ fn build_filtered_order(sheet: &SheetData, query: &str, sort: Option<(usize, Sor
         } else {
             sheet.cell_ends[cell_end - 1] as usize
         };
-        if byte_end > byte_start && contains_ci(&sheet.arena[byte_start..byte_end], &q_lower) {
+        // The row text first, which is fast, then each cell: a match must not cross two cells.
+        if byte_end > byte_start
+            && contains_ci(&sheet.arena[byte_start..byte_end], &q_lower)
+            && (0..sheet.row_len(r)).any(|c| sheet.cell(r, c).is_some_and(|t| contains_ci(t, &q_lower)))
+        {
             order.push(r as u32);
         }
     }
     if let Some((col, dir)) = sort {
-        let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
-        order.sort_by(|&a, &b| {
-            let ca = sheet.cell(a as usize, col).unwrap_or("");
-            let cb = sheet.cell(b as usize, col).unwrap_or("");
-            let ord = if numeric {
-                match (parse_sort_number(ca), parse_sort_number(cb)) {
-                    (Some(na), Some(nb)) => na.total_cmp(&nb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => cmp_ascii_ci(ca, cb),
-                }
-            } else {
-                cmp_ascii_ci(ca, cb)
-            };
-            let ord = if dir == SortDir::Desc { ord.reverse() } else { ord };
-            ord.then_with(|| a.cmp(&b))
-        });
+        sort_rows(sheet, &mut order, col, dir);
     }
     order
 }
@@ -1236,7 +1266,8 @@ impl TableState {
 
             let hdc = GetDC(self.lv);
             let min_w = self.s(72);
-            let max_w = self.s(380);
+            // One column has the whole width, for example the reason of an unreadable sheet.
+            let max_w = self.s(if sheet.headers.len() == 1 { 1200 } else { 380 });
             let pad = self.s(CELL_PAD_X * 2 + 12);
             let sample_rows = sheet.row_count().min(60);
 
@@ -2748,6 +2779,47 @@ David,50,Davao
 
         let id = build_filtered_order(sheet, "   ", None);
         assert!(id.is_empty());
+
+        // "Bob" + "200" + "Manila" stand next to each other in the arena.
+        assert!(build_filtered_order(sheet, "ob20", None).is_empty());
+    }
+
+    #[test]
+    fn sort_reads_a_decimal_comma() {
+        let order = |csv: &str| build_sorted_order(&parse_csv_tsv(csv, "t.csv").sheets[0], 0, SortDir::Asc);
+        assert_eq!(order("v;n\n12,5;a\n2,25;b\n1.234,56;c\n1,500;d\n"), vec![3, 1, 0, 2]);
+        assert_eq!(order("v;n\n12,500;a\n2;b\n1,250.5;c\n"), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn excel_time_duration_and_1904_dates() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType::{DateTime, TimeDelta}};
+        let show = |v, kind, is_1904| {
+            let mut s = String::new();
+            write_excel_datetime(&mut s, &ExcelDateTime::new(v, kind, is_1904));
+            s
+        };
+        assert_eq!(show(0.4375, DateTime, false), "10:30:00");
+        assert_eq!(show(1.5, TimeDelta, false), "36:00:00");
+        assert_eq!(show(-0.5, TimeDelta, false), "-12:00:00");
+        assert_eq!(show(45292.0, DateTime, false), "2024-01-01");
+        assert_eq!(show(43830.0, DateTime, true), "2024-01-01");
+        assert_eq!(show(43830.5, DateTime, true), "2024-01-01 12:00:00");
+        assert_eq!(show(1.0, DateTime, true), "1904-01-02");
+    }
+
+    #[test]
+    fn an_unreadable_sheet_shows_the_reason() {
+        let mut model = TableModel {
+            kind_label: "XLSX".into(),
+            sheets: vec![SheetData::unloaded("Data".into())],
+            active_sheet: 0,
+            show_sheet_bar: true,
+            footer_summary: None,
+            workbook_path: Some("no such file.xlsx".into()),
+        };
+        model.ensure_sheet_loaded(0);
+        assert!(model.sheets[0].cell(0, 0).is_some_and(|c| !c.is_empty()));
     }
 
     #[test]
