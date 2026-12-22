@@ -2,7 +2,7 @@
 
 [English](FEATURES.md) · [简体中文](FEATURES.zh-CN.md) · [Back to the README](../README.md)
 
-The full list for version 0.25.0. *Settings* is the gear at the right of the menu bar.
+The full list for version 0.26.0. *Settings* is the gear at the right of the menu bar.
 
 - [Window and tabs](#window-and-tabs)
 - [Split view](#split-view)
@@ -31,6 +31,7 @@ The full list for version 0.25.0. *Settings* is the gear at the right of the men
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
 - **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
+- **Tab menu:** right-click a tab to close it, the other tabs, the tabs to its right or left, or all tabs, or to reopen a closed tab.
 - **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default.
   - Closing the window then keeps the unsaved text of text, Markdown, CSV and RTF files with no question. It asks about unsaved changes to an image, a PDF or the code of an SVG, because the session cannot keep those. If the session cannot be written, for example on a full disk, it asks about the texts too. So does a shutdown of Windows.
   - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.
@@ -58,6 +59,7 @@ The full list for version 0.25.0. *Settings* is the gear at the right of the men
 - **Indentation:** `Tab` and `Shift+Tab` move all selected lines, as one undo step. *Settings › Tab width* shows a tab 2, 4 or 8 columns wide in the editor, the status bar and print. The default is 8, as in classic Notepad.
 - **Indentation menu:** the status bar shows `Spaces: 4` or `Tab: 8`. Click it to indent with spaces or tabs, to set the tab width, or to convert the indentation of the whole file.
 - **Show whitespace:** *View › Show whitespace* draws a faint arrow for each tab and a faint dot for each space, in every pane and at any zoom. It does not change the text, what you copy, or what you save.
+- **Show arrows:** *View › Show arrows* draws typed arrows such as `->`, `=>` and `<->` as real arrows. It is on by default, and your text does not change.
 - **Trim on save:** *Settings › Trim trailing whitespace on save* removes spaces and tabs at line ends when you save, as one undo step. The caret stays on its line. In a Markdown file, two spaces at a line end stay, because they mean a line break. CSV, TSV and RTF files are never trimmed. `trim_trailing_whitespace` in `.editorconfig` wins over this setting.
 - **JSON:** `Shift+Alt+F` formats JSON with two spaces. A `.json` file on one long line opens formatted, and the tab does not count as changed. *Settings › Format minified JSON files on open* turns that off. A `.jsonl` file stays one record per line.
 - **Vim or Helix keys:** *Settings › Modal editing* has *Off* (the default), *Vim* and *Helix*. Vim has the normal, insert and visual modes, and Helix has normal, insert and select. Both have the basic motions and operators, and share undo and redo with the editor. The status bar shows the mode.

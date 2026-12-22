@@ -88,10 +88,11 @@ The full list, with every setting and file type, is in [docs/FEATURES.md](docs/F
 - Syntax colors for more than 20 config and code languages, in dark and light.
 - Tab width of 2, 4 or 8, indentation with spaces or tabs, and [`.editorconfig`](docs/FEATURES.md#editorconfig) support.
 - Show whitespace, trim it on save, and format JSON.
+- Typed arrows such as `->` and `=>` show as real arrows. The text does not change.
 - Optional Vim or Helix keys.
 
 **Windows and tabs**
-- Tabs with a list of all open tabs. `Ctrl+Shift+T` brings back a closed tab, with its unsaved text.
+- Tabs with a list of all open tabs, and a right-click menu to close one, several or all of them. `Ctrl+Shift+T` brings back a closed tab, with its unsaved text.
 - Light mode, Mica or Acrylic backdrop, and window opacity.
 - Optional session restore with autosave, which keeps unsaved text when you close the window, and optional smooth scrolling.
 

@@ -175,6 +175,8 @@ pub struct Settings {
     pub indent_spaces: bool,
     /// View › Show whitespace: faint marks for tabs and spaces in the editors.
     pub show_whitespace: bool,
+    /// View › Show arrows: `->` and the other typed arrows show as real arrows.
+    pub show_arrows: bool,
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
@@ -221,6 +223,7 @@ impl Default for Settings {
             tab_width: TAB_WIDTH_DEFAULT,
             indent_spaces: false,
             show_whitespace: false,
+            show_arrows: true,
             trim_on_save: false,
         }
     }
@@ -374,6 +377,7 @@ impl Settings {
         s.tab_width = k.dword("iTabWidth").and_then(tab_width_from).unwrap_or(s.tab_width);
         s.indent_spaces = flag("fIndentSpaces", s.indent_spaces);
         s.show_whitespace = flag("fShowWhitespace", s.show_whitespace);
+        s.show_arrows = flag("fShowArrows", s.show_arrows);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
         s
     }
@@ -430,6 +434,7 @@ impl Settings {
         k.set_dword("iTabWidth", self.tab_width as i32);
         k.set_dword("fIndentSpaces", self.indent_spaces as i32);
         k.set_dword("fShowWhitespace", self.show_whitespace as i32);
+        k.set_dword("fShowArrows", self.show_arrows as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
     }
 }
@@ -609,6 +614,19 @@ mod tests {
         assert!(loaded.smooth_scroll);
 
         let w = wide(&subkey);
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    /// View › Show arrows is on by default, also for a key of an older version, and off is kept.
+    #[test]
+    fn show_arrows_setting_defaults_on_and_roundtrips() {
+        let subkey = format!(r"Software\RENotepad.Test.ShowArrows.{}", std::process::id());
+        let w = wide(&subkey);
+        assert!(Settings::default().show_arrows && Settings::load_from(&subkey).show_arrows);
+        for on in [false, true] {
+            Settings { show_arrows: on, ..Default::default() }.save_to(&subkey);
+            assert_eq!(Settings::load_from(&subkey).show_arrows, on);
+        }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
     }
 

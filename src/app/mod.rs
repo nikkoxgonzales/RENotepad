@@ -175,6 +175,8 @@ const IDM_TRIM_ON_SAVE: u16 = 166;
 const IDM_REOPEN_TAB: u16 = 167;
 /// View › Command search...: Quick open with ">" typed.
 const IDM_COMMAND_SEARCH: u16 = 168;
+/// View › Show arrows.
+const IDM_SHOW_ARROWS: u16 = 169;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -579,6 +581,9 @@ pub struct App {
     /// what it was made for (base font, zoom numerator, denominator).
     syn_font: HFONT,
     syn_key: (usize, i32, i32),
+    /// Segoe UI Symbol at the size of `syn_font`, for the arrows that the editor
+    /// font does not have. Null until one shows.
+    arrow_font: HFONT,
     /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
     paint_buf: paint::PaintBuf,
     /// Reusable gutter back buffer (kept across paints; released in WM_DESTROY).
@@ -704,6 +709,7 @@ impl App {
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
+            arrow_font: std::ptr::null_mut(),
             paint_buf: paint::PaintBuf::empty(),
             gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
@@ -828,6 +834,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
+            arrow_font: std::ptr::null_mut(),
             paint_buf: paint::PaintBuf::empty(),
             gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
@@ -1135,6 +1142,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_WRAP, tr.view_word_wrap);
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
+        add(view, IDM_SHOW_ARROWS, tr.view_show_arrows);
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
@@ -2737,6 +2745,10 @@ impl App {
             self.shown_title = t;
             self.invalidate_chrome();
             self.invalidate_split_panes();
+            // Save as or a rename to HTML, XML or Markdown: `-->` is no arrow there.
+            if self.arrows_for(self.edit()) {
+                unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
+            }
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
@@ -4086,6 +4098,22 @@ impl App {
         true
     }
 
+    /// Close the tabs with these editors, one by one. Cancel on a save question
+    /// stops the run. CLOSING, as in `confirm_close`: a close of the window that
+    /// comes in through a question must not start a second round of questions.
+    fn close_tabs(&mut self, edits: &[HWND]) {
+        if CLOSING.with(|c| c.replace(true)) {
+            return;
+        }
+        for &e in edits {
+            let Some(i) = self.docs.iter().position(|d| d.edit == e) else { continue };
+            if !self.close_tab(i) {
+                break;
+            }
+        }
+        CLOSING.with(|c| c.set(false));
+    }
+
     /// Ask about every modified tab, or (`all` false) only about those that the
     /// session does not keep; false = cancelled, or already asking.
     fn confirm_close(&mut self, all: bool) -> bool {
@@ -4772,6 +4800,57 @@ impl App {
         }
     }
 
+    /// The right-click menu of tab `i`, at the client point (x, y). It acts on
+    /// that tab and does not switch to it. The menu and the save questions pump
+    /// messages, so the tabs are known by their editor, not by their index.
+    fn show_tab_menu(&mut self, i: usize, x: i32, y: i32) {
+        const CLOSE: i32 = 1;
+        const CLOSE_OTHERS: i32 = 2;
+        const CLOSE_RIGHT: i32 = 3;
+        const CLOSE_LEFT: i32 = 4;
+        const CLOSE_ALL: i32 = 5;
+        const REOPEN: i32 = 6;
+        let Some(tab) = self.docs.get(i).map(|d| d.edit) else { return };
+        let count = self.docs.len();
+        self.chrome.hover = Hit::Nothing;
+        self.suspend_chrome_tip(true);
+        self.invalidate_chrome();
+        let tr = i18n::tr();
+        let picked = unsafe {
+            let m = CreatePopupMenu();
+            let item = |id: i32, label: &str, enabled: bool| {
+                let w = wide(label);
+                AppendMenuW(m, MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }, id as usize, w.as_ptr());
+            };
+            item(CLOSE, tr.file_close_tab, true);
+            item(CLOSE_OTHERS, tr.tab_close_others, count > 1);
+            item(CLOSE_RIGHT, tr.tab_close_right, i + 1 < count);
+            item(CLOSE_LEFT, tr.tab_close_left, i > 0);
+            item(CLOSE_ALL, tr.tab_close_all, true);
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            item(REOPEN, tr.file_reopen_tab, !self.closed_tabs.is_empty());
+            let mut pt = POINT { x, y };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, self.hwnd, std::ptr::null());
+            DestroyMenu(m);
+            cmd
+        };
+        self.suspend_chrome_tip(false);
+        if picked == REOPEN {
+            return self.reopen_closed_tab();
+        }
+        let edits: Vec<HWND> = self.docs.iter().map(|d| d.edit).collect();
+        let Some(at) = edits.iter().position(|&e| e == tab) else { return };
+        match picked {
+            CLOSE => self.close_tabs(&[tab]),
+            CLOSE_OTHERS => self.close_tabs(&[&edits[..at], &edits[at + 1..]].concat()),
+            CLOSE_RIGHT => self.close_tabs(&edits[at + 1..]),
+            CLOSE_LEFT => self.close_tabs(&edits[..at]),
+            CLOSE_ALL => self.close_tabs(&edits),
+            _ => {}
+        }
+    }
+
     /// Opens a native popup menu under the tab list chevron button listing all open tabs.
     fn track_tab_list_menu(&mut self) {
         if self.docs.is_empty() {
@@ -5039,6 +5118,7 @@ impl App {
             ck(IDM_WRAP, self.settings.wrap);
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
+            ck(IDM_SHOW_ARROWS, self.settings.show_arrows);
             ck(IDM_TRIM_ON_SAVE, self.settings.trim_on_save);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
@@ -5332,6 +5412,10 @@ impl App {
                 }
                 IDM_SHOW_WHITESPACE => {
                     self.settings.show_whitespace = !self.settings.show_whitespace;
+                    self.invalidate_editors();
+                }
+                IDM_SHOW_ARROWS => {
+                    self.settings.show_arrows = !self.settings.show_arrows;
                     self.invalidate_editors();
                 }
                 IDM_TRIM_ON_SAVE => self.settings.trim_on_save = !self.settings.trim_on_save,
@@ -6283,6 +6367,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.invalidate_chrome();
             0
         }
+        // The tabs are client area; the empty strip is HTCAPTION and keeps the
+        // system menu. Not while a left press holds the capture.
+        WM_RBUTTONUP if GetCapture() != hwnd => {
+            let (x, y) = point(lparam);
+            if let Hit::Tab(i) | Hit::TabClose(i) = a.hit(x, y) {
+                a.show_tab_menu(i, x, y);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MBUTTONUP => {
             let (x, y) = point(lparam);
             if a.split_header_middle(x, y) {
@@ -6796,6 +6890,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 DeleteObject(a.syn_font);
                 a.syn_font = std::ptr::null_mut();
             }
+            if !a.arrow_font.is_null() {
+                DeleteObject(a.arrow_font);
+                a.arrow_font = std::ptr::null_mut();
+            }
             if !a.font.is_null() {
                 DeleteObject(a.font);
                 a.font = std::ptr::null_mut();
@@ -7066,7 +7164,8 @@ unsafe fn scroll_bits(hwnd: HWND, before: &ViewState, now: &ViewState) -> bool {
 /// word wrap on, to the end of its paragraph (a word can move down in it),
 /// and to the bottom when the line count changed. A selection change
 /// repaints the lines where it grew or shrank. A caret move with no selection
-/// changes no text pixels: only the bracket outline (`update_brackets`).
+/// changes no text pixels: only the bracket outline (`update_brackets`) and
+/// an arrow that the caret left or reached (`arrow_at`).
 unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, edited: bool) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
@@ -7107,6 +7206,15 @@ unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, 
             }
         }
     }
+    if !edited && a != b {
+        // The row of the arrow, not of the caret: at a wrap point they differ.
+        for c in [b.0, b.1, a.0, a.1] {
+            if let Some(s) = try_app().and_then(|app| app.arrow_at(hwnd, c as usize)) {
+                let y = y_of(line(s as u32));
+                band(y, y + lh);
+            }
+        }
+    }
 }
 
 /// F2 with Ctrl toggles a bookmark, plain F2 jumps to the next and Shift+F2
@@ -7121,6 +7229,7 @@ fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    let mut watch_arrows = false;
     if let Some(a) = try_app() {
         if msg == WM_IME_ENDCOMPOSITION_ && a.composing == hwnd {
             a.composing = std::ptr::null_mut();
@@ -7153,16 +7262,28 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     if a.whitespace_for(hwnd) {
                         a.paint_whitespace(hwnd, wparam as HDC, &rc);
                     }
+                    if a.arrows_for(hwnd) {
+                        a.paint_arrows(hwnd, wparam as HDC, &rc);
+                    }
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
                 }
                 if QUIET.with(|q| q.get()) == 0 && draws_at_once(hwnd, msg, wparam) && IsWindowVisible(hwnd) != 0 {
+                    if msg == WM_CHAR && wparam >= 32 && a.types_beside_arrows(hwnd) {
+                        let before = view_state(hwnd).0;
+                        let r = edit_messages(hwnd, msg, wparam, lparam);
+                        if view_state(hwnd).0 != before {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                            UpdateWindow(hwnd);
+                        }
+                        return r;
+                    }
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }
-        } else if a.whitespace_for(hwnd) {
+        } else if (matches!(msg, WM_ERASEBKGND | WM_PAINT | WM_PRINTCLIENT) || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
-            // whitespace marks, double-buffered. A message that makes the
+            // whitespace marks and arrows, double-buffered. A message that makes the
             // control draw at once (typing in the clone) repaints it after.
             if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd {
                 return 1;
@@ -7174,7 +7295,12 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
-                a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                if a.whitespace_for(hwnd) {
+                    a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                }
+                if a.arrows_for(hwnd) {
+                    a.paint_arrows(hwnd, wparam as HDC, &rc);
+                }
                 return r;
             }
             if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
@@ -7184,8 +7310,18 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 return r;
             }
         }
+        watch_arrows = a.settings.show_arrows && draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0;
     }
-    edit_messages(hwnd, msg, wparam, lparam)
+    let r = edit_messages(hwnd, msg, wparam, lparam);
+    // The control drew this message itself, because no arrow was in view. A
+    // paste, a load or a scroll to the caret can bring one in.
+    if watch_arrows && IsWindowVisible(hwnd) != 0 && try_app().is_some_and(|a| a.arrows_for(hwnd)) {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        if !SUPPRESS.with(|f| f.get()) && !matches!(msg, EM_REPLACESEL | EM_SETSEL | WM_SETTEXT) {
+            UpdateWindow(hwnd);
+        }
+    }
+    r
 }
 
 /// The editor's own message handling, with or without colors.
