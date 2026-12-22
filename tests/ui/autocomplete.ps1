@@ -42,6 +42,8 @@ public static class Ac {
   /// The pixels of the editor, from its own DC.
   public static int[] Grab(IntPtr h, int w, int hgt) {
     UpdateWindow(h);
+    // A round trip: once in about 150 repaints the text was erased but not drawn yet (0.27.0 too).
+    SendMessageW(h, 0, IntPtr.Zero, IntPtr.Zero);
     IntPtr dc = GetDC(h), m = CreateCompatibleDC(dc), b = CreateCompatibleBitmap(dc, w, hgt), old = SelectObject(m, b);
     BitBlt(m, 0, 0, w, hgt, dc, 0, 0, 0x00CC0020); SelectObject(m, old);
     var px = new int[w * hgt]; var bi = new int[11]; bi[0] = 40; bi[1] = w; bi[2] = -hgt; bi[3] = 1 | (32 << 16);
@@ -75,6 +77,11 @@ public static class Ac {
     System.Threading.Volatile.Write(ref stop, true); t.Join();
     return all > 200 ? bare + " bare" : "only " + all + " samples";
   }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+  /// Replaces the whole text. Both messages in one call: between two calls from the
+  /// script the app had time to read the words with the caret at the start, and then
+  /// a half-typed word counted as a word of the tab.
+  public static void SetText(IntPtr h, string s) { SendMessageW(h, 0xB1, IntPtr.Zero, (IntPtr)(-1)); SendMessageW(h, 0xC2, (IntPtr)1, s); }
   /// The time of each key in ms, as the app handles it, with its paint.
   public static double[] Keys(IntPtr h, string s) {
     var t = new double[s.Length];
@@ -116,7 +123,7 @@ function Press($h, $s) { foreach ($c in $s.ToCharArray()) { Char $h ([int]$c) } 
 function Tab($h) { Key $h 9; Char $h 9 }
 function Esc($h) { Key $h 27; Char $h 27 }
 function Hint { [Ac]::Hint($main) }
-function Set-Text($h, $s) { [void][Q]::SendMessageW($h, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][Q]::SendMessageW($h, 0xC2, [IntPtr]1, $s) }
+function Set-Text($h, $s) { [Ac]::SetText($h, $s) }
 function Send-Cmd($id) { [void][Q]::SendMessageW($main, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) }
 function Grab($h) { [Ac]::Grab($h, 700, 300) }
 # Until the words of all tabs are read: the first letter starts it.
