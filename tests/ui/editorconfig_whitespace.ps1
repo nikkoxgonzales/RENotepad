@@ -236,9 +236,9 @@ try {
   SendCmd $SHOW_WS
   Check 'show whitespace changes no text' (Text $e) $WsText
   Check 'show whitespace does not mark the tab modified' (Modified) 0
-  # Screenshots at tab width 4: dark and light, EN and zh-CN.
-  foreach ($lang in 'en', 'zh') {
-    if ($lang -eq 'zh') { SendCmd $LANG_ZH; Start-Sleep -Milliseconds 300 }
+  # Screenshots at tab width 4: dark and light, in each language.
+  foreach ($lang in $Langs.Keys) {
+    SendCmd $Langs[$lang]; Start-Sleep -Milliseconds 300
     Shot-Main "whitespace-tab4-dark-$lang.png"
     SendCmd $DARK; Start-Sleep -Milliseconds 300
     Shot-Main "whitespace-tab4-light-$lang.png"

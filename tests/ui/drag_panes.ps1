@@ -6,7 +6,7 @@
 # - the drop target per point through WM_DROP_PROBE (no real mouse): each pane,
 #   the whole editor with one pane, none on the status bar; a tab dropped on a
 #   pane shows there
-# -ShotDir dir saves dark and light, English and Chinese screenshots of a
+# -ShotDir dir saves dark and light screenshots, in each language, of a
 # 4-pane split with headers, the red preview and the "Open here" highlight.
 # Usage: pwsh tests/ui/drag_panes.ps1 [-Exe target\release\RENotepad.exe] [-ShotDir dir]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$ShotDir = '')
@@ -44,7 +44,6 @@ $WM_PANE_HEADER = 0x8000 + 64
 $IDM_DARK = 44
 $IDM_BACKDROP_NONE = 68
 $IDM_LANG_EN = 78
-$IDM_LANG_ZH_CN = 79
 $IDM_SPLIT_OFF = 82
 $IDM_SPLIT_GRID = 85
 
@@ -169,11 +168,11 @@ try {
   Check 'middle click on header 2 leaves 2 panes' ([Z.PaneHelp]::VisibleByClass($main, 'Edit').Count) 2
   Check 'middle click: all 4 tabs stay open' ([Q]::CountEdits($main)) 4
 
-  # Screenshots: dark and light, English and Chinese.
+  # Screenshots: dark and light, in each language.
   if ($ShotDir) {
     foreach ($theme in @('dark', 'light')) {
-      foreach ($lang in @('en', 'zh-cn')) {
-        Cmd $main $(if ($lang -eq 'en') { $IDM_LANG_EN } else { $IDM_LANG_ZH_CN })
+      foreach ($lang in $Langs.Keys) {
+        Cmd $main $Langs[$lang]
         Cmd $main $IDM_SPLIT_GRID
         Start-Sleep -Milliseconds 300
         Shot $main "headers-4-panes-$theme-$lang.png"
