@@ -165,6 +165,57 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     }
 }
 
+/// Writes hsl(), hsla() and rgba() colors as #rrggbb: Direct2D draws them black.
+/// Ceiling: of the alpha only 0 counts ("none"); a half clear color shows solid.
+fn svg_colors_to_hex(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(open) = rest.find('(') {
+        let name = ["hsla", "hsl", "rgba"].into_iter().find(|n| rest[..open].ends_with(n));
+        let color = name.and_then(|n| {
+            let len = rest[open..].find(')')?;
+            Some((n, open + len + 1, color_to_hex(n, &rest[open + 1..open + len])?))
+        });
+        if let Some((n, end, hex)) = color {
+            out.push_str(&rest[..open - n.len()]);
+            out.push_str(&hex);
+            rest = &rest[end..];
+        } else {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn color_to_hex(name: &str, args: &str) -> Option<String> {
+    let v: Vec<&str> = args.split([',', ' ', '/']).filter(|s| !s.is_empty()).collect();
+    // A percent is a part of 1; a plain number is a part of `full`.
+    let part = |s: &str, full: f64| match s.strip_suffix('%') {
+        Some(p) => p.parse::<f64>().ok().map(|n| (n / 100.0).clamp(0.0, 1.0)),
+        None => s.parse::<f64>().ok().map(|n| (n / full).clamp(0.0, 1.0)),
+    };
+    if !(3..=4).contains(&v.len()) {
+        return None;
+    }
+    if v.get(3).is_some_and(|a| part(a, 1.0) == Some(0.0)) {
+        return Some("none".into());
+    }
+    let rgb = if name == "rgba" {
+        [part(v[0], 255.0)?, part(v[1], 255.0)?, part(v[2], 255.0)?]
+    } else {
+        let h = v[0].trim_end_matches("deg").parse::<f64>().ok()?.rem_euclid(360.0) / 30.0;
+        let (s, l) = (part(v[1], 100.0)?, part(v[2], 100.0)?);
+        [0.0, 8.0, 4.0].map(|n: f64| {
+            let k = (n + h) % 12.0;
+            l - s * l.min(1.0 - l) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+        })
+    };
+    let [r, g, b] = rgb.map(|c| (c * 255.0).round() as u8);
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
 /// Drops @import and @charset, and the blocks of @media, @font-face and the like:
 /// their rules hold only for a print, a dark page and so on.
 /// Ceiling: `@media screen` is dropped too.
@@ -577,7 +628,7 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
     let (processed, (raw_w, raw_h)) = if !is_gzip {
         if let Ok(text) = std::str::from_utf8(bytes) {
             let sz = parse_svg_size(text);
-            let inlined = inline_svg_styles(text);
+            let inlined = svg_colors_to_hex(&inline_svg_styles(text));
             (inlined.into_bytes(), sz)
         } else {
             (bytes.to_vec(), (512.0, 512.0))
@@ -1711,6 +1762,18 @@ mod tests {
     #[test]
     fn format_hex_footer_counts_the_whole_file() {
         assert!(format_hex_with_total(&[0u8; 32], 5000, 16).contains("(5000 bytes total)"));
+    }
+
+    #[test]
+    fn svg_colors_become_hex() {
+        let show = |c: &str| svg_colors_to_hex(&format!("<g fill=\"{c}\" transform=\"rotate(5)\"/>")).split('"').nth(1).unwrap().to_string();
+        assert_eq!(show("hsl(120,100%,50%)"), "#00ff00");
+        assert_eq!(show("hsl(210deg 50% 40% / 0.5)"), "#336699");
+        assert_eq!(show("hsla(0, 0%, 100%, 1)"), "#ffffff");
+        assert_eq!(show("rgba(255, 128, 0, .5)"), "#ff8000");
+        assert_eq!(show("rgba(0,0,0,0)"), "none");
+        assert_eq!(show("rgb(1,2,3)"), "rgb(1,2,3)");
+        assert_eq!(show("hsl(var(--a))"), "hsl(var(--a))");
     }
 
     #[test]
