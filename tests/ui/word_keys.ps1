@@ -7,7 +7,8 @@
 # - Each press is one undo step, and undo and redo put the caret back.
 # - Alt+Up and Alt+Down move lines with their selection and their own line breaks.
 # - AltGr, a read-only (hex) tab and the Vim normal mode do nothing.
-# - The second pane of the same file, and the Find, Go to, Quick open, filter and
+# - The second pane of the same file, also with Tab, Shift+Tab, the Org keys and a
+#   typed character: each acts at that pane's own caret. And the Find, Go to, Quick open, filter and
 #   rename boxes. The saved bytes are right.
 # - With word wrap on, 500 KB: the time of a press beside a plain Backspace.
 # Usage: pwsh tests/ui/word_keys.ps1 [-Exe target\release\RENotepad.exe]
@@ -198,6 +199,36 @@ try {
   Check 'Vim normal mode: the keys do nothing' (State $e) 'one two\r\nlow|5-5'
   [void][Wk]::Send($e, 0x102, [int][char]'i', 1); Set-Sel $e 7; Ctrl-Back $e; Alt-Key $e 0x28
   Check 'Vim insert mode: they work' (State $e) 'low\r\none |9-9'
+  Stop-App
+
+  # The other keys that the editor handles itself, in the second pane of an Org
+  # file: each acts at the caret of that pane, and the first pane keeps its caret.
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
+  $Org = Join-Path $Dir 'plan.org'; $OrgText = "* one`r`n* two`r`n    x`r`n    y"
+  [IO.File]::WriteAllText($Org, $OrgText)
+  Start-App $Org
+  Cmd $main $IDM_SPLIT_TABS
+  $clone = [Wk]::ByClass($main, 'Edit') | Where-Object { $_ -ne $e -and (Text $_) -eq (Text $e) } | Select-Object -First 1
+  Check 'the Org file shows in a second pane' ([bool]$clone) $true
+  $RETURN = 0x0D; $LEFT = 0x25; $RIGHT = 0x27
+  foreach ($c in @(
+      @{ Name = 'Tab types spaces'; Sel = 26, 26; Key = { [void][Wk]::Send($clone, 0x102, 9, 1) }; Want = '* one\r\n* two\r\n    x\r\n    y   |29-29' }
+      @{ Name = 'Tab indents the selected lines'; Sel = 14, 26; Key = { [void][Wk]::Send($clone, 0x102, 9, 1) }; Want = '* one\r\n* two\r\n        x\r\n        y|14-34' }
+      @{ Name = 'Shift+Tab outdents the line'; Sel = 22, 22; Key = { [void][Wk]::Send($clone, 0x102, 9, 1, $SHIFT) }; Want = '* one\r\n* two\r\n    x\r\ny|21-21' }
+      @{ Name = 'Ctrl+Enter changes TODO'; Sel = 11, 11; Key = { [void][Wk]::Send($clone, 0x100, $RETURN, 1, $CTRL) }; Want = '* one\r\n* TODO two\r\n    x\r\n    y|16-16' }
+      @{ Name = 'Shift+Right changes TODO'; Sel = 11, 11; Key = { [void][Wk]::Send($clone, 0x100, $RIGHT, 1, $SHIFT) }; Want = '* one\r\n* TODO two\r\n    x\r\n    y|16-16' }
+      @{ Name = 'Alt+Right demotes the heading'; Sel = 11, 11; Key = { Alt-Key $clone $RIGHT }; Want = '* one\r\n** two\r\n    x\r\n    y|12-12' }
+      @{ Name = 'Alt+Left promotes the heading'; Sel = 11, 11; Text = "** one`r`n** two"; Key = { Alt-Key $clone $LEFT }; Want = '** one\r\n* two|10-10' }
+    )) {
+    Set-Text $e $(if ($c.Text) { $c.Text } else { $OrgText }); Set-Sel $e 1; Set-Sel $clone $c.Sel[0] $c.Sel[1]
+    & $c.Key
+    Check "second pane : $($c.Name)" "$(State $clone) $((Text $e) -ceq (Text $clone)) $(Sel $e)" "$($c.Want) True 1-1"
+  }
+  # A typed character that also stands at the first pane's caret.
+  Set-Text $e 'xax'; Set-Sel $e 1; Set-Sel $clone 3; [void][Wk]::Send($clone, 0x102, [int][char]'a', 1)
+  Check 'second pane : a typed character' (State $clone) 'xaxa|4-4'
+  Send-Cmd $IDM_UNDO
+  Check 'and undo takes that character back' (Text $e) 'xax'
   Stop-App
 
   # The line breaks of a file with mixed ones stay as they are.

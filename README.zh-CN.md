@@ -152,6 +152,8 @@ Windows 11 记事本经常变化。此表是我们在 2026 年 12 月所了解�
 | `Ctrl+Shift+P` | 快速打开。输入 `>` 搜索命令 |
 | `Ctrl+Shift+O` | 跳转到标题（Markdown 与 Org） |
 | `Ctrl+F`、`Ctrl+H`、`Ctrl+G` | 查找、替换、转到 |
+| `Ctrl+Backspace`、`Ctrl+Delete` | 删除到上一个单词、删除到下一个单词 |
+| `Alt+Up`、`Alt+Down` | 上移或下移当前行或选中的行 |
 | `Ctrl+D` | 复制当前行 |
 | `Shift+Alt+F` | 格式化 JSON |
 | `Ctrl+F2`、`F2` | 设置书签、转到下一个书签 |

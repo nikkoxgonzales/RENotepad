@@ -3518,17 +3518,12 @@ impl App {
         }
         let before = dialogs::edit_sel(h);
         let Some(ed) = lines::move_lines(&self.doc().shadow, before.0, before.1, down) else { return true };
-        let (sel, steps, main, own) = (ed.sel, self.doc().hist.steps(), self.edit(), self.sel());
+        let (sel, steps, main) = (ed.sel, self.doc().hist.steps(), self.edit());
         unsafe {
             // The lines keep their own line breaks.
             SendMessageW(main, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, 0);
-            self.apply_edit(ed);
+            self.apply_edit_in(h, ed);
             SendMessageW(main, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, ES_EX_CONVERT_EOL_ON_PASTE as isize);
-            if h != main {
-                SendMessageW(main, EM_SETSEL, own.0, own.1 as isize);
-                SendMessageW(h, EM_SETSEL, sel.0, sel.1 as isize);
-                SendMessageW(h, EM_SCROLLCARET, 0, 0);
-            }
         }
         let hist = &mut self.doc_mut().hist;
         if hist.steps() != steps {
@@ -3561,12 +3556,22 @@ impl App {
 
     /// Replace a range and select the result, as one undo step.
     fn apply_edit(&mut self, ed: lines::Edit) {
+        self.apply_edit_in(self.edit(), ed);
+    }
+
+    /// `apply_edit` for a key pressed in `h`: the tab's editor or the second pane
+    /// of the same tab. The other pane keeps its caret.
+    fn apply_edit_in(&mut self, h: HWND, ed: lines::Edit) {
+        let (main, own) = (self.edit(), self.sel());
         self.doc_mut().hist.seal();
         self.put_text(Some((ed.start, ed.end)), &ed.with, Route::Record);
         self.doc_mut().hist.seal();
         unsafe {
-            SendMessageW(self.edit(), EM_SETSEL, ed.sel.0, ed.sel.1 as isize);
-            SendMessageW(self.edit(), EM_SCROLLCARET, 0, 0);
+            if h != main {
+                SendMessageW(main, EM_SETSEL, own.0, own.1 as isize);
+            }
+            SendMessageW(h, EM_SETSEL, ed.sel.0, ed.sel.1 as isize);
+            SendMessageW(h, EM_SCROLLCARET, 0, 0);
         }
     }
 
@@ -3604,9 +3609,9 @@ impl App {
     /// character. Like VS Code: a selection over lines indents or outdents each
     /// line, Shift+Tab outdents the caret line, and a text indented with spaces
     /// gets spaces to the next stop.
-    fn tab_key(&mut self, shift: bool) -> bool {
+    fn tab_key(&mut self, h: HWND, shift: bool) -> bool {
         self.refresh_default_indent();
-        let (s, e) = self.sel();
+        let (s, e) = dialogs::edit_sel(h);
         let tab = self.settings.tab_width;
         // The tab's indent (detector, default or the user's choice; see
         // `IndentStyle::width` for the width rule).
@@ -3615,14 +3620,18 @@ impl App {
         let (s, e) = (s.min(t.len()), e.min(t.len()));
         if shift || t[s..e].iter().any(|&c| c == 10 || c == 13) {
             if let Some(ed) = lines::indent(t, s, e, &unit, shift, tab) {
-                self.apply_edit(ed);
+                self.apply_edit_in(h, ed);
             }
             return true;
         }
         let col = s - t[..s].iter().rposition(|&c| c == 10 || c == 13).map_or(0, |k| k + 1);
         match lines::spaces_for_tab(&unit, col) {
-            Some(n) => {
+            Some(n) if h == self.edit() => {
                 self.replace_sel(&vec![32u16; n]);
+                true
+            }
+            Some(n) => {
+                self.apply_edit_in(h, lines::Edit { start: s, end: e, with: vec![32; n], sel: (s + n, s + n) });
                 true
             }
             None => false,
@@ -4449,32 +4458,29 @@ impl App {
         self.docs.get(self.cur).and_then(|d| d.path.as_deref()).is_some_and(org::is_org)
     }
 
-    fn org_apply_edit(&mut self, edit: Option<(usize, usize, Vec<u16>, usize)>) -> bool {
-        let Some((s, e, rep, new_caret)) = edit else { return false };
-        self.put_text(Some((s, e)), &rep, Route::Record);
-        unsafe {
-            SendMessageW(self.edit(), EM_SETSEL, new_caret, new_caret as isize);
-        }
+    fn org_apply_edit(&mut self, h: HWND, edit: Option<(usize, usize, Vec<u16>, usize)>) -> bool {
+        let Some((start, end, with, caret)) = edit else { return false };
+        self.apply_edit_in(h, lines::Edit { start, end, with, sel: (caret, caret) });
         self.update_status();
         true
     }
 
-    fn org_cycle_todo(&mut self) -> bool {
+    fn org_cycle_todo(&mut self, h: HWND) -> bool {
         if !self.is_org_doc() {
             return false;
         }
         let text = get_edit_text(self.edit());
-        let (caret, _) = self.sel();
-        self.org_apply_edit(org::cycle_todo(&text, caret))
+        let (caret, _) = dialogs::edit_sel(h);
+        self.org_apply_edit(h, org::cycle_todo(&text, caret))
     }
 
-    fn org_promote_demote(&mut self, demote: bool) -> bool {
+    fn org_promote_demote(&mut self, h: HWND, demote: bool) -> bool {
         if !self.is_org_doc() {
             return false;
         }
         let text = get_edit_text(self.edit());
-        let (caret, _) = self.sel();
-        self.org_apply_edit(org::promote_demote_heading(&text, caret, demote))
+        let (caret, _) = dialogs::edit_sel(h);
+        self.org_apply_edit(h, org::promote_demote_heading(&text, caret, demote))
     }
 
     pub(super) fn clear_image_and_gate(&mut self) {
@@ -7502,27 +7508,27 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // Plain Delete as a step right and a Backspace: with word wrap on,
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
                 WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && hwnd == a.edit() && a.fast_delete() => return 0,
-                WM_KEYDOWN if wparam == VK_RETURN as usize && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && a.org_cycle_todo() => return 0,
+                WM_KEYDOWN if wparam == VK_RETURN as usize && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && a.org_cycle_todo(hwnd) => return 0,
                 WM_KEYDOWN if wparam == VK_RIGHT as usize && GetKeyState(VK_SHIFT as i32) < 0 && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && {
-                    let (s, e) = a.sel();
-                    s == e && a.org_cycle_todo()
+                    let (s, e) = dialogs::edit_sel(hwnd);
+                    s == e && a.org_cycle_todo(hwnd)
                 } => return 0,
                 WM_SYSKEYDOWN if (GetKeyState(VK_MENU as i32) < 0 || (lparam & (1 << 29)) != 0) && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_SHIFT as i32) >= 0 && match wparam as u16 {
-                    VK_LEFT => a.org_promote_demote(false),
-                    VK_RIGHT => a.org_promote_demote(true),
+                    VK_LEFT => a.org_promote_demote(hwnd, false),
+                    VK_RIGHT => a.org_promote_demote(hwnd, true),
                     VK_UP => a.move_lines(hwnd, false),
                     VK_DOWN => a.move_lines(hwnd, true),
                     _ => false,
                 } => return DefWindowProcW(hwnd, msg, wparam, lparam), // or the release of Alt opens the menu bar
                 WM_CHAR if wparam == 10 && a.is_org_doc() => {
                     if GetKeyState(VK_CONTROL as i32) >= 0 {
-                        a.org_cycle_todo();
+                        a.org_cycle_todo(hwnd);
                     }
                     return 0;
                 }
-                WM_CHAR if wparam == 9 && !SUPPRESS.with(|f| f.get()) && a.tab_key(GetKeyState(VK_SHIFT as i32) < 0) => return 0,
+                WM_CHAR if wparam == 9 && !SUPPRESS.with(|f| f.get()) && a.tab_key(hwnd, GetKeyState(VK_SHIFT as i32) < 0) => return 0,
                 WM_CHAR if wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
-                    let (s, e) = a.sel();
+                    let (s, e) = dialogs::edit_sel(hwnd);
                     TYPED.with(|t| t.set(Some((s, e, GetWindowTextLengthW(hwnd).max(0) as usize, wparam as u16))));
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                     TYPED.with(|t| t.set(None));

@@ -152,6 +152,8 @@ A viewer never writes over a file that it can only show. Other binary files, and
 | `Ctrl+Shift+P` | Quick open. Type `>` to search the commands |
 | `Ctrl+Shift+O` | Jump to a heading (Markdown and Org) |
 | `Ctrl+F`, `Ctrl+H`, `Ctrl+G` | Find, Replace, Go to |
+| `Ctrl+Backspace`, `Ctrl+Delete` | Delete to the previous word, to the next word |
+| `Alt+Up`, `Alt+Down` | Move the line or the selected lines up or down |
 | `Ctrl+D` | Duplicate the line |
 | `Shift+Alt+F` | Format JSON |
 | `Ctrl+F2`, `F2` | Set a bookmark, go to the next one |
