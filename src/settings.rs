@@ -177,6 +177,9 @@ pub struct Settings {
     pub show_whitespace: bool,
     /// View › Show arrows: `->` and the other typed arrows show as real arrows.
     pub show_arrows: bool,
+    /// View › Auto-complete: the rest of a word in gray after the caret.
+    pub auto_complete: bool,
+    pub show_auto_complete_btn: bool,
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
@@ -224,6 +227,8 @@ impl Default for Settings {
             indent_spaces: false,
             show_whitespace: false,
             show_arrows: true,
+            auto_complete: true,
+            show_auto_complete_btn: true,
             trim_on_save: false,
         }
     }
@@ -378,6 +383,8 @@ impl Settings {
         s.indent_spaces = flag("fIndentSpaces", s.indent_spaces);
         s.show_whitespace = flag("fShowWhitespace", s.show_whitespace);
         s.show_arrows = flag("fShowArrows", s.show_arrows);
+        s.auto_complete = flag("fAutoComplete", s.auto_complete);
+        s.show_auto_complete_btn = flag("fAutoCompleteButton", s.show_auto_complete_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
         s
     }
@@ -435,6 +442,8 @@ impl Settings {
         k.set_dword("fIndentSpaces", self.indent_spaces as i32);
         k.set_dword("fShowWhitespace", self.show_whitespace as i32);
         k.set_dword("fShowArrows", self.show_arrows as i32);
+        k.set_dword("fAutoComplete", self.auto_complete as i32);
+        k.set_dword("fAutoCompleteButton", self.show_auto_complete_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
     }
 }
@@ -615,6 +624,19 @@ mod tests {
 
         let w = wide(&subkey);
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    /// View › Auto-complete and its button are on by default, and each off is kept on its own.
+    #[test]
+    fn auto_complete_settings_default_on_and_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.AutoComplete.{}", std::process::id());
+        let on = |s: Settings| (s.auto_complete, s.show_auto_complete_btn);
+        assert_eq!((on(Settings::default()), on(Settings::load_from(&subkey))), ((true, true), (true, true)));
+        for want in [(false, true), (true, false)] {
+            Settings { auto_complete: want.0, show_auto_complete_btn: want.1, ..Default::default() }.save_to(&subkey);
+            assert_eq!(on(Settings::load_from(&subkey)), want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }
 
     /// View › Show arrows is on by default, also for a key of an older version, and off is kept.

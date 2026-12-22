@@ -93,6 +93,7 @@ The full list, with every setting and file type, is in [docs/FEATURES.md](docs/F
 - Syntax colors for more than 20 config and code languages, in dark and light.
 - Tab width of 2, 4 or 8, indentation with spaces or tabs, and [`.editorconfig`](docs/FEATURES.md#editorconfig) support.
 - Show whitespace, trim it on save, and format JSON.
+- Auto-complete: the rest of a word shows in gray while you type, and `Tab` takes it. No AI, no network, and nothing that you type is saved for it.
 - Typed arrows such as `->` and `=>` show as real arrows. The text does not change.
 - Optional Vim or Helix keys.
 
@@ -285,3 +286,5 @@ cargo test --locked
 ## License
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
+
+The list of common English words for auto-complete (`assets/words-en.txt`) comes from the [Google Books Ngram Corpus](https://storage.googleapis.com/books/ngrams/books/datasetsv3.html), through [google-books-ngram-frequency](https://github.com/orgtre/google-books-ngram-frequency). It is under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changes: lists joined, offensive words left out, frequencies rounded.

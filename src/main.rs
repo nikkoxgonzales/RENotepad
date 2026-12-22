@@ -12,6 +12,7 @@ mod bookmarks;
 mod chrome;
 mod closed_tabs;
 mod commands;
+mod complete;
 mod content_dialog;
 mod dialogs;
 mod docx_view;

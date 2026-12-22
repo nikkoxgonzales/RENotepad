@@ -155,6 +155,7 @@ pub struct Strings {
     pub view_syntax: &'static str,
     pub view_show_whitespace: &'static str,
     pub view_show_arrows: &'static str,
+    pub view_auto_complete: &'static str,
     pub view_follow_tail: &'static str,
     pub view_line_numbers: &'static str,
     pub view_outline: &'static str,
@@ -192,6 +193,7 @@ pub struct Strings {
     pub tip_pin: &'static str,
     pub tip_unpin: &'static str,
     pub tip_line_numbers: &'static str,
+    pub tip_auto_complete: &'static str,
     pub tip_split_view: &'static str,
     pub tip_settings: &'static str,
     pub tip_mode_preview: &'static str,
@@ -205,6 +207,7 @@ pub struct Strings {
     pub settings_toolbar_buttons: &'static str,
     pub toolbar_btn_pin: &'static str,
     pub toolbar_btn_line_numbers: &'static str,
+    pub toolbar_btn_auto_complete: &'static str,
     pub toolbar_btn_split_view: &'static str,
 
     // Folder pane context menu
@@ -608,6 +611,7 @@ pub struct Strings {
     pub cmd_show_split_btn: &'static str,
     pub cmd_show_pin_btn: &'static str,
     pub cmd_show_line_numbers_btn: &'static str,
+    pub cmd_show_auto_complete_btn: &'static str,
     pub status_cursor_px: &'static str,
     pub status_sel_px: &'static str,
     pub status_size_px: &'static str,
@@ -715,6 +719,7 @@ pub const EN: Strings = Strings {
     view_syntax: "S&yntax highlighting",
     view_show_whitespace: "Show w&hitespace",
     view_show_arrows: "Show a&rrows",
+    view_auto_complete: "A&uto-complete",
     view_follow_tail: "Follow &tail",
     view_line_numbers: "&Line numbers",
     view_outline: "&Outline...\tCtrl+Shift+O",
@@ -746,6 +751,7 @@ pub const EN: Strings = Strings {
     tip_pin: "Pin to jump list\nKeep this file in the taskbar jump list, so you can open it fast.",
     tip_unpin: "Unpin from jump list\nRemove this file from the taskbar jump list.",
     tip_line_numbers: "Line numbers\nShow or hide the numbers at the left of each line.",
+    tip_auto_complete: "Auto-complete\nShow the rest of a word in gray while you type. Tab takes it.",
     tip_split_view: "Split view\nShow panes side by side, to compare or edit two places at once.",
     tip_settings: "Settings\nTheme, language, font, toolbar buttons and more.",
     tip_mode_preview: "Preview\nShow this Markdown file as a formatted page.",
@@ -758,6 +764,7 @@ pub const EN: Strings = Strings {
     settings_toolbar_buttons: "Toolbar butto&ns",
     toolbar_btn_pin: "&Pin to jump list",
     toolbar_btn_line_numbers: "&Line numbers",
+    toolbar_btn_auto_complete: "&Auto-complete",
     toolbar_btn_split_view: "&Split view",
 
     tree_open: "&Open\tEnter",
@@ -1138,6 +1145,7 @@ pub const EN: Strings = Strings {
     cmd_show_split_btn: "Show Split view button",
     cmd_show_pin_btn: "Show Pin button",
     cmd_show_line_numbers_btn: "Show Line numbers button",
+    cmd_show_auto_complete_btn: "Show Auto-complete button",
     status_cursor_px: "{x}, {y} px",
     status_sel_px: "Sel: {w} x {h} px",
     status_size_px: "{w} x {h} px",
@@ -1245,6 +1253,7 @@ pub const ZH_CN: Strings = Strings {
     view_syntax: "语法高亮(&Y)",
     view_show_whitespace: "显示空白字符(&H)",
     view_show_arrows: "显示箭头(&A)",
+    view_auto_complete: "自动补全(&J)",
     view_follow_tail: "实时跟踪尾部(&T)",
     view_line_numbers: "行号(&L)",
     view_outline: "大纲(&O)...\tCtrl+Shift+O",
@@ -1276,6 +1285,7 @@ pub const ZH_CN: Strings = Strings {
     tip_pin: "固定到跳转列表\n将此文件保留在任务栏跳转列表中，方便快速打开。",
     tip_unpin: "从跳转列表取消固定\n将此文件从任务栏跳转列表中移除。",
     tip_line_numbers: "行号\n显示或隐藏每行左侧的编号。",
+    tip_auto_complete: "自动补全\n输入时以灰色显示单词的其余部分，按 Tab 键采用。",
     tip_split_view: "分屏视图\n并排显示多个窗格，可同时对比或编辑两处内容。",
     tip_settings: "设置\n主题、语言、字体、工具栏按钮等。",
     tip_mode_preview: "预览\n将此 Markdown 文件显示为排版后的页面。",
@@ -1288,6 +1298,7 @@ pub const ZH_CN: Strings = Strings {
     settings_toolbar_buttons: "工具栏按钮(&N)",
     toolbar_btn_pin: "固定到跳转列表(&P)",
     toolbar_btn_line_numbers: "行号(&L)",
+    toolbar_btn_auto_complete: "自动补全(&A)",
     toolbar_btn_split_view: "分屏视图(&S)",
 
     tree_open: "打开(&O)\tEnter",
@@ -1670,6 +1681,7 @@ pub const ZH_CN: Strings = Strings {
     cmd_show_split_btn: "显示分屏视图按钮",
     cmd_show_pin_btn: "显示固定按钮",
     cmd_show_line_numbers_btn: "显示行号按钮",
+    cmd_show_auto_complete_btn: "显示自动补全按钮",
     status_cursor_px: "{x}, {y} 像素",
     status_sel_px: "选区: {w} x {h} 像素",
     status_size_px: "{w} x {h} 像素",
@@ -1779,6 +1791,7 @@ mod tests {
             ("view_syntax", s.view_syntax),
             ("view_show_whitespace", s.view_show_whitespace),
             ("view_show_arrows", s.view_show_arrows),
+            ("view_auto_complete", s.view_auto_complete),
             ("view_follow_tail", s.view_follow_tail),
             ("view_line_numbers", s.view_line_numbers),
             ("view_outline", s.view_outline),
@@ -1802,6 +1815,7 @@ mod tests {
             ("tip_pin", s.tip_pin),
             ("tip_unpin", s.tip_unpin),
             ("tip_line_numbers", s.tip_line_numbers),
+            ("tip_auto_complete", s.tip_auto_complete),
             ("tip_split_view", s.tip_split_view),
             ("tip_settings", s.tip_settings),
             ("tip_mode_preview", s.tip_mode_preview),
@@ -1814,6 +1828,7 @@ mod tests {
             ("settings_toolbar_buttons", s.settings_toolbar_buttons),
             ("toolbar_btn_pin", s.toolbar_btn_pin),
             ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers),
+            ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete),
             ("toolbar_btn_split_view", s.toolbar_btn_split_view),
             ("btn_edit", s.btn_edit),
             ("btn_view_code", s.btn_view_code),
@@ -2192,6 +2207,7 @@ mod tests {
             ("cmd_show_split_btn", s.cmd_show_split_btn),
             ("cmd_show_pin_btn", s.cmd_show_pin_btn),
             ("cmd_show_line_numbers_btn", s.cmd_show_line_numbers_btn),
+            ("cmd_show_auto_complete_btn", s.cmd_show_auto_complete_btn),
             ("status_cursor_px", s.status_cursor_px),
             ("status_sel_px", s.status_sel_px),
             ("status_size_px", s.status_size_px),
@@ -2297,6 +2313,7 @@ mod tests {
             ("tip_pin", ZH_CN.tip_pin),
             ("tip_unpin", ZH_CN.tip_unpin),
             ("tip_line_numbers", ZH_CN.tip_line_numbers),
+            ("tip_auto_complete", ZH_CN.tip_auto_complete),
             ("tip_split_view", ZH_CN.tip_split_view),
             ("tip_settings", ZH_CN.tip_settings),
             ("tip_mode_preview", ZH_CN.tip_mode_preview),
@@ -2312,6 +2329,7 @@ mod tests {
             ("status_indent_tab", ZH_CN.status_indent_tab),
             ("view_show_whitespace", ZH_CN.view_show_whitespace),
             ("view_show_arrows", ZH_CN.view_show_arrows),
+            ("view_auto_complete", ZH_CN.view_auto_complete),
             ("settings_trim_on_save", ZH_CN.settings_trim_on_save),
             ("indent_from_editorconfig", ZH_CN.indent_from_editorconfig),
             ("indent_use_spaces", ZH_CN.indent_use_spaces),
@@ -2321,6 +2339,7 @@ mod tests {
             ("indent_convert_tabs", ZH_CN.indent_convert_tabs),
             ("toolbar_btn_pin", ZH_CN.toolbar_btn_pin),
             ("toolbar_btn_line_numbers", ZH_CN.toolbar_btn_line_numbers),
+            ("toolbar_btn_auto_complete", ZH_CN.toolbar_btn_auto_complete),
             ("toolbar_btn_split_view", ZH_CN.toolbar_btn_split_view),
             ("btn_edit", ZH_CN.btn_edit),
             ("btn_view_code", ZH_CN.btn_view_code),
@@ -2441,12 +2460,12 @@ mod tests {
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
             check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
-            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_show_arrows", s.view_show_arrows), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
+            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_show_arrows", s.view_show_arrows), ("view_auto_complete", s.view_auto_complete), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
             check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
             check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
-            check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
+            check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
             let tw2 = s.indent_tab_width_item.replace("{n}", "2");
             check(lang, "indent", &[("indent_use_spaces", s.indent_use_spaces), ("indent_use_tabs", s.indent_use_tabs), ("indent_convert_spaces", s.indent_convert_spaces), ("indent_convert_tabs", s.indent_convert_tabs), ("indent_tab_width_item", tw2.as_str())]);
             for k in ["status_indent_spaces", "status_indent_tab", "indent_tab_width_item"] {
@@ -2562,7 +2581,7 @@ mod tests {
         let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
         for (lang, s) in [(Lang::En, &EN), (Lang::ZhCn, &ZH_CN)] {
             let tips: Vec<_> = all_entries(s).into_iter().filter(|(k, _)| k.starts_with("tip_") && !k.ends_with("_jumplist")).collect();
-            assert_eq!(tips.len(), 21, "{lang:?}: the toolbar has 20 tooltip texts, the split pane header's x 1");
+            assert_eq!(tips.len(), 22, "{lang:?}: the toolbar has 21 tooltip texts, the split pane header's x 1");
             for (k, v) in tips {
                 let lines: Vec<&str> = v.split('\n').collect();
                 assert_eq!(lines.len(), 2, "{lang:?} {k}: two lines: {v:?}");

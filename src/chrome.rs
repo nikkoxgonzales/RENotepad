@@ -52,6 +52,8 @@ const GLYPH_EDIT: u16 = 0xE70F;
 const GLYPH_OPEN_PANE: u16 = 0xE8A0;
 const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
+/// Rename: a text field with a caret.
+const GLYPH_AUTO_COMPLETE: u16 = 0xE8AC;
 const GLYPH_PIN: u16 = 0xE718;
 /// PinnedFill: the active file is pinned.
 const GLYPH_PINNED: u16 = 0xE841;
@@ -131,6 +133,7 @@ pub enum Hit {
     TabList,
     Menu(usize),
     Preview,
+    AutoComplete,
     LineNumbers,
     SplitView,
     Pin,
@@ -163,6 +166,7 @@ pub struct Layout {
     /// The Markdown preview button, left of line numbers / gear, when it shows and fits.
     pub preview: Option<RECT>,
     /// The line numbers quick toggle button, left of the gear, when it shows and fits.
+    pub auto_complete: Option<RECT>,
     pub line_numbers: Option<RECT>,
     /// The Nanobot-style Columns2 split view button, left of the settings gear.
     pub split_view: Option<RECT>,
@@ -245,6 +249,8 @@ pub struct Chrome {
     pub show_default_btn: bool,
     /// Some(on) shows the line numbers toggle button (hidden during Markdown preview).
     pub line_numbers: Option<bool>,
+    /// The auto-complete button: None hidden, else its state.
+    pub auto_complete: Option<bool>,
     /// True when any split view layout is active.
     pub split_active: bool,
     /// The split view button shows (Settings › Toolbar buttons).
@@ -446,6 +452,7 @@ impl Chrome {
             preview: None,
             show_default_btn: false,
             line_numbers: None,
+            auto_complete: None,
             split_active: false,
             split_btn: true,
             pin: None,
@@ -601,26 +608,32 @@ impl Chrome {
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        let auto_complete = self.auto_complete.and_then(|_| {
+            let anchor = line_numbers.or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let right = anchor - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        });
         let preview = self.preview.and_then(|mode| {
             let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[mode as usize];
-            let anchor = line_numbers.or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = auto_complete.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         // Place Pin left of Preview so Preview stays in place and is never crowded out on narrow windows.
         let pin = self.pin.and_then(|_| {
-            let anchor = preview.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = preview.or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         let default_btn = self.show_default_btn.then(|| {
             let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
-            let anchor = pin.or(preview).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = pin.or(preview).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, tab_list, buttons, menus, preview, line_numbers, split_view, pin, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, auto_complete, line_numbers, split_view, pin, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -638,6 +651,7 @@ impl Chrome {
             Hit::TabClose(i) => l.tabs.iter().find(|(k, _)| *k == i).map(|(_, r)| self.tab_close_rect(r)),
             Hit::Menu(i) => l.menus.get(i).copied(),
             Hit::Preview => l.preview,
+            Hit::AutoComplete => l.auto_complete,
             Hit::LineNumbers => l.line_numbers,
             Hit::SplitView => l.split_view,
             Hit::Pin => l.pin,
@@ -670,6 +684,7 @@ impl Chrome {
                 ModeButton::ViewTable => s.tip_mode_table,
                 ModeButton::ViewRaw => s.tip_mode_raw,
             },
+            Hit::AutoComplete => s.tip_auto_complete,
             Hit::LineNumbers => s.tip_line_numbers,
             Hit::SplitView => s.tip_split_view,
             Hit::Pin => if self.pin == Some(true) { s.tip_unpin } else { s.tip_pin },
@@ -706,6 +721,9 @@ impl Chrome {
         }
         if l.preview.is_some_and(|r| contains(&r, x, y)) {
             return Hit::Preview;
+        }
+        if l.auto_complete.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::AutoComplete;
         }
         if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
             return Hit::LineNumbers;
@@ -819,6 +837,14 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 glyph(mem, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
+            }
+            if let (Some(r), Some(on)) = (l.auto_complete, self.auto_complete) {
+                if self.pressed == Hit::AutoComplete {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == Hit::AutoComplete || on {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                glyph(mem, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
             }
 
             if let Some(r) = l.split_view {
@@ -1007,6 +1033,14 @@ impl Chrome {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
             }
             glass_glyph(glass, self.glyph_16, GLYPH_LINE_NUMBERS, &r, if on { p.accent } else { p.text });
+        }
+        if let (Some(r), Some(on)) = (l.auto_complete, self.auto_complete) {
+            if self.pressed == Hit::AutoComplete {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == Hit::AutoComplete || on {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
         }
 
         if let Some(r) = l.split_view {
@@ -1627,6 +1661,7 @@ mod tests {
         use crate::i18n::{strings_for, Lang};
         let mut chrome = Chrome::new(96);
         chrome.pane = Some(false);
+        chrome.auto_complete = Some(true);
         chrome.line_numbers = Some(true);
         chrome.preview = Some(ModeButton::MarkdownPreview);
         chrome.pin = Some(false);
@@ -1643,6 +1678,7 @@ mod tests {
             Hit::Menu(2),
             Hit::Menu(SETTINGS_MENU),
             Hit::Preview,
+            Hit::AutoComplete,
             Hit::LineNumbers,
             Hit::SplitView,
             Hit::Pin,
@@ -1709,6 +1745,7 @@ mod tests {
             ("DefaultApp", "Set as default", "Make RE:Notepad open text files when you double-click them.", "设为默认应用", "双击文本文件时使用 RE:Notepad 打开。"),
             ("Pin", "Pin to jump list", "Keep this file in the taskbar jump list, so you can open it fast.", "固定到跳转列表", "将此文件保留在任务栏跳转列表中，方便快速打开。"),
             ("Unpin", "Unpin from jump list", "Remove this file from the taskbar jump list.", "从跳转列表取消固定", "将此文件从任务栏跳转列表中移除。"),
+            ("AutoComplete", "Auto-complete", "Show the rest of a word in gray while you type. Tab takes it.", "自动补全", "输入时以灰色显示单词的其余部分，按 Tab 键采用。"),
             ("LineNumbers", "Line numbers", "Show or hide the numbers at the left of each line.", "行号", "显示或隐藏每行左侧的编号。"),
             ("SplitView", "Split view", "Show panes side by side, to compare or edit two places at once.", "分屏视图", "并排显示多个窗格，可同时对比或编辑两处内容。"),
             ("Settings", "Settings", "Theme, language, font, toolbar buttons and more.", "设置", "主题、语言、字体、工具栏按钮等。"),
@@ -1746,6 +1783,7 @@ mod tests {
                 "View" => Hit::Menu(2),
                 "DefaultApp" => Hit::DefaultApp,
                 "Pin" | "Unpin" => Hit::Pin,
+                "AutoComplete" => Hit::AutoComplete,
                 "LineNumbers" => Hit::LineNumbers,
                 "SplitView" => Hit::SplitView,
                 "Settings" => Hit::Menu(SETTINGS_MENU),
@@ -1758,7 +1796,7 @@ mod tests {
         }
     }
 
-    /// Issue #125: a hidden Pin, Line numbers or Split view button leaves the
+    /// Issue #125: a hidden Pin, Auto-complete, Line numbers or Split view button leaves the
     /// layout and the hit test, and the other buttons move right into its place.
     #[test]
     fn hidden_toolbar_buttons_leave_the_layout_and_the_hit_test() {
@@ -1766,8 +1804,10 @@ mod tests {
         chrome.pane = Some(false);
         chrome.preview = Some(ModeButton::MarkdownPreview);
         chrome.line_numbers = Some(true);
+        chrome.auto_complete = Some(true);
         chrome.pin = Some(false);
         let all = chrome.layout(1200, 1, 0);
+        let ac = all.auto_complete.unwrap();
         let (pin, ln, sp, pr) = (all.pin.unwrap(), all.line_numbers.unwrap(), all.split_view.unwrap(), all.preview.unwrap());
 
         chrome.split_btn = false;
@@ -1779,8 +1819,14 @@ mod tests {
         chrome.line_numbers = None; // the app does this when the setting hides it
         let l = chrome.layout(1200, 1, 0);
         assert!(l.line_numbers.is_none());
-        assert_eq!(chrome.hit(&l, (ln.left + ln.right) / 2, (ln.top + ln.bottom) / 2), Hit::Preview);
+        assert_eq!(chrome.hit(&l, (ln.left + ln.right) / 2, (ln.top + ln.bottom) / 2), Hit::AutoComplete);
         chrome.line_numbers = Some(true);
+
+        chrome.auto_complete = None;
+        let l = chrome.layout(1200, 1, 0);
+        assert!(l.auto_complete.is_none());
+        assert_eq!(chrome.hit(&l, (ac.left + ac.right) / 2, (ac.top + ac.bottom) / 2), Hit::Preview);
+        chrome.auto_complete = Some(true);
 
         chrome.pin = None;
         let l = chrome.layout(1200, 1, 0);

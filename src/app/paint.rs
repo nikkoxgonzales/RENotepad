@@ -547,10 +547,10 @@ impl App {
         self.colors_on() || self.marks_for(self.edit())
     }
 
-    /// Editor `e` has whitespace marks or arrows to paint. This can read the
+    /// Editor `e` has whitespace marks, arrows or a gray hint to paint. This can read the
     /// visible text: ask only for a message that paints.
     pub(super) fn marks_for(&self, e: HWND) -> bool {
-        self.whitespace_for(e) || self.arrows_for(e)
+        hint::shown(e) || self.whitespace_for(e) || self.arrows_for(e)
     }
 
     /// View › Show arrows is on and the visible text of editor `e` has a typed
@@ -714,6 +714,7 @@ impl App {
             if self.arrows_for(e) {
                 self.paint_arrows(e, mdc, &p);
             }
+            self.paint_hint(e, mdc);
             RestoreDC(mdc, saved);
             self.paint_brackets(e, mdc);
             BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);

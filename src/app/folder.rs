@@ -73,7 +73,7 @@ impl App {
             let items = unsafe { crate::commands::read_menu(m, self.recent_menu) };
             tops.push((names.get(k).copied().unwrap_or_default().to_string(), items));
         }
-        let rename = [(IDM_TOOLBAR_SPLIT, tr.cmd_show_split_btn), (IDM_TOOLBAR_PIN, tr.cmd_show_pin_btn), (IDM_TOOLBAR_LINE_NUMBERS, tr.cmd_show_line_numbers_btn)];
+        let rename = [(IDM_TOOLBAR_SPLIT, tr.cmd_show_split_btn), (IDM_TOOLBAR_PIN, tr.cmd_show_pin_btn), (IDM_TOOLBAR_LINE_NUMBERS, tr.cmd_show_line_numbers_btn), (IDM_TOOLBAR_AUTO_COMPLETE, tr.cmd_show_auto_complete_btn)];
         // The gear (the last top) ranks below File, Edit and View on equal scores.
         let tweaks = crate::commands::Tweaks { skip: &[IDM_COMMAND_SEARCH], rename: &rename, secondary_from: crate::chrome::SETTINGS_MENU };
         crate::commands::build(&tops, &tweaks)

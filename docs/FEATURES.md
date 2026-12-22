@@ -27,7 +27,7 @@ The full list for version 0.27.0. *Settings* is the gear at the right of the men
 - **Dark and light:** dark is the default. *Settings › Dark mode* switches.
 - **Backdrop:** *Settings › Backdrop* is *None (Classic)*, *Mica* or *Acrylic*. The last two need Windows 11. The text stays on a solid color.
 - **Opacity:** *Settings › Opacity* makes the window see-through, from 100% (off) down to 40%.
-- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Pin, Line numbers and Split view buttons one by one. Their menu commands stay.
+- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Pin, Auto-complete, Line numbers and Split view buttons one by one. Their menu commands stay.
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
 - **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
@@ -60,6 +60,11 @@ The full list for version 0.27.0. *Settings* is the gear at the right of the men
 - **Indentation menu:** the status bar shows `Spaces: 4` or `Tab: 8`. Click it to indent with spaces or tabs, to set the tab width, or to convert the indentation of the whole file.
 - **Show whitespace:** *View › Show whitespace* draws a faint arrow for each tab and a faint dot for each space, in every pane and at any zoom. It does not change the text, what you copy, or what you save.
 - **Show arrows:** *View › Show arrows* draws typed arrows such as `->`, `=>` and `<->` as real arrows. It is on by default, and your text does not change.
+- **Auto-complete:** while you type a word at the end of a line, the rest of it shows in gray after the caret. `Tab` takes it, as one undo step. `Esc` hides it until the next word, and any other key works as always. With no gray text, `Tab` indents. It is on by default. The toolbar button or *View › Auto-complete* turns it off.
+  - The words come from your open tabs, and in plain text, Markdown and Org files also from a small list of common English words. A code file uses only words from itself and from tabs of the same language.
+  - No AI and no network. The gray text is never in your text, and the words are kept in memory only, never on disk.
+  - `.env`, key and certificate files are never read. A word with a digit or of more than 30 letters is never shown. A word from another tab shows only when it is a common word, a function that is called, or a word used three times or more in sentences, and never from a line that names a password, a key or a token. Words of settings files such as YAML and JSON stay in their own tab.
+  - It does not show in Chinese or Japanese text, in the command modes of Vim and Helix, or in read-only, hex and very large files.
 - **Trim on save:** *Settings › Trim trailing whitespace on save* removes spaces and tabs at line ends when you save, as one undo step. The caret stays on its line. In a Markdown file, two spaces at a line end stay, because they mean a line break. CSV, TSV and RTF files are never trimmed. `trim_trailing_whitespace` in `.editorconfig` wins over this setting.
 - **JSON:** `Shift+Alt+F` formats JSON with two spaces. A `.json` file on one long line opens formatted, and the tab does not count as changed. *Settings › Format minified JSON files on open* turns that off. A `.jsonl` file stays one record per line.
 - **Vim or Helix keys:** *Settings › Modal editing* has *Off* (the default), *Vim* and *Helix*. Vim has the normal, insert and visual modes, and Helix has normal, insert and select. Both have the basic motions and operators, and share undo and redo with the editor. The status bar shows the mode.

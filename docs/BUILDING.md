@@ -74,7 +74,7 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/quick_open.rs`, `src/commands.rs` | Quick open and Command search |
 | `src/syntax.rs` | Syntax colors for config and code files |
 | `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs` | Encodings, text rules, line commands, JSON, undo |
-| `src/editorconfig.rs`, `src/whitespace.rs`, `src/arrows.rs`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, Show arrows, bookmarks, Vim and Helix keys |
+| `src/editorconfig.rs`, `src/whitespace.rs`, `src/arrows.rs`, `src/complete.rs`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, Show arrows, auto-complete, bookmarks, Vim and Helix keys |
 | `src/session.rs`, `src/closed_tabs.rs` | Session restore, Reopen closed tab |
 | `src/pdf_view.rs`, `src/pdf_edit.rs` | PDF viewer and annotations |
 | `src/image_view.rs`, `src/image_view/`, `src/image_edit.rs`, `src/ribbon.rs` | Image and SVG viewer, image editor, ribbon |
@@ -82,7 +82,7 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/theme.rs`, `src/smooth_scroll.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/assoc.rs`, `src/jumplist.rs`, `src/ipc.rs` | Dark mode, scrolling, print, file dialogs, settings, file types, jump list, one window for all files |
 | `src/update.rs`, `src/setup.rs` | Updater, installer and uninstaller |
 | `src/invariants.rs`, `src/perf.rs` | Tests of rules on repeatable random input, and limits on memory use |
-| `assets/` | App icon and file icon (SVG masters and `.ico`), and emoji list, with the scripts that make them |
+| `assets/` | App icon and file icon (SVG masters and `.ico`), emoji list, and the English words for auto-complete, with the scripts that make them |
 | `scripts/` | Release packages, Scoop and Winget manifests, test files, README pictures |
 | `tests/ui/`, `tests/perf/` | UI tests and speed tests |
 | `docs/` | This page, the feature list, the measurements and the specification |

@@ -33,7 +33,7 @@ public static class Tips {
 '@
 $script:failed = $false
 $WM_CHROME_TIP = 0x8000 + 62
-$Names = 'NewTab', 'TabList', 'TabClose', 'Settings', 'Preview', 'LineNumbers', 'SplitView', 'Pin', 'DefaultApp', 'Pane', 'File', 'Edit', 'View'
+$Names = 'NewTab', 'TabList', 'TabClose', 'Settings', 'Preview', 'LineNumbers', 'SplitView', 'Pin', 'DefaultApp', 'Pane', 'File', 'Edit', 'View', 'AutoComplete'
 $Idx = @{}; for ($k = 0; $k -lt $Names.Count; $k++) { $Idx[$Names[$k]] = $k }
 $Dir = Join-Path $env:TEMP 'renotepad-toolbar'
 New-Item -ItemType Directory -Force $Dir | Out-Null
@@ -143,7 +143,7 @@ Check 'Escape closes the menu' ((OpenMenu) -eq [IntPtr]::Zero) $true
 [Q]::PostMessageW($main, 0x202, [IntPtr]::Zero, $lp) | Out-Null # WM_LBUTTONUP
 
 Cmd $main 79 # Settings > Language > Chinese
-foreach ($n in 'NewTab', 'Settings', 'LineNumbers', 'SplitView', 'Pin', 'File', 'Edit', 'View') {
+foreach ($n in 'NewTab', 'Settings', 'AutoComplete', 'LineNumbers', 'SplitView', 'Pin', 'File', 'Edit', 'View') {
   $lines = (Tip $main $n) -split $NL
   Check "$n has a two-line Chinese tooltip" ($lines.Count -eq 2 -and $lines[0] -match '[\u4e00-\u9fff]' -and $lines[1] -match '[\u4e00-\u9fff]') $true
 }
@@ -168,7 +168,7 @@ if ($ShotDir) {
 }
 
 # Issue #125: each toggle hides its button only; its menu command still works.
-foreach ($c in @(@(97, 'Pin'), @(98, 'LineNumbers'), @(99, 'SplitView'))) {
+foreach ($c in @(@(97, 'Pin'), @(171, 'AutoComplete'), @(98, 'LineNumbers'), @(99, 'SplitView'))) {
   Cmd $main $c[0]
   Check "Toolbar buttons hides $($c[1])" (Tip $main $c[1]) ''
   Check "and leaves Preview" ((Tip $main 'Preview') -ne '') $true

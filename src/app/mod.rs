@@ -6,6 +6,8 @@ mod files;
 mod find;
 use find::*;
 mod folder;
+mod hint;
+use hint::{HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
 mod reopen;
@@ -177,6 +179,9 @@ const IDM_REOPEN_TAB: u16 = 167;
 const IDM_COMMAND_SEARCH: u16 = 168;
 /// View › Show arrows.
 const IDM_SHOW_ARROWS: u16 = 169;
+/// View › Auto-complete, and Settings › Toolbar buttons › Auto-complete.
+const IDM_AUTO_COMPLETE: u16 = 170;
+const IDM_TOOLBAR_AUTO_COMPLETE: u16 = 171;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -251,7 +256,7 @@ const CHROME_TIP_ID: usize = 1;
 /// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
 const CHROME_TIP_TRACK_ID: usize = 2;
 /// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
-const TIP_BUTTONS: [Hit; 13] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2)];
+const TIP_BUTTONS: [Hit; 14] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete];
 /// The width at which line 2 of a chrome tooltip wraps, at 96 DPI.
 const CHROME_TIP_WIDTH: i32 = 320;
 
@@ -1149,6 +1154,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
         add(view, IDM_SHOW_ARROWS, tr.view_show_arrows);
+        add(view, IDM_AUTO_COMPLETE, tr.view_auto_complete);
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
@@ -1190,6 +1196,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
+        add(toolbar_menu, IDM_TOOLBAR_AUTO_COMPLETE, tr.toolbar_btn_auto_complete);
         add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
         let tw = wide(tr.settings_toolbar_buttons);
@@ -2541,6 +2548,7 @@ impl App {
         };
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
+        self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
         self.chrome.split_active = self.view_split.is_open();
         self.chrome.split_btn = self.settings.show_split_btn;
         self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
@@ -5209,6 +5217,7 @@ impl App {
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
             ck(IDM_SHOW_ARROWS, self.settings.show_arrows);
+            ck(IDM_AUTO_COMPLETE, self.settings.auto_complete);
             ck(IDM_TRIM_ON_SAVE, self.settings.trim_on_save);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
@@ -5237,6 +5246,7 @@ impl App {
             ck(IDM_TAB_WIDTH_4, self.settings.tab_width == 4);
             ck(IDM_TAB_WIDTH_8, self.settings.tab_width == 8);
             ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
+            ck(IDM_TOOLBAR_AUTO_COMPLETE, self.settings.show_auto_complete_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
@@ -5504,6 +5514,7 @@ impl App {
                     self.settings.show_whitespace = !self.settings.show_whitespace;
                     self.invalidate_editors();
                 }
+                IDM_AUTO_COMPLETE => self.toggle_auto_complete(),
                 IDM_SHOW_ARROWS => {
                     self.settings.show_arrows = !self.settings.show_arrows;
                     self.invalidate_editors();
@@ -5630,10 +5641,11 @@ impl App {
                         self.clear_own_session();
                     }
                 }
-                IDM_TOOLBAR_PIN | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
                     let s = &mut self.settings;
                     let flag = match id {
                         IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
+                        IDM_TOOLBAR_AUTO_COMPLETE => &mut s.show_auto_complete_btn,
                         IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
                         _ => &mut s.show_split_btn,
                     };
@@ -6277,7 +6289,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             a.split_header_move(x, y);
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -6362,7 +6374,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.switch_to(i);
                     a.maybe_drag_tab(i, x, y);
                 }
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -6446,6 +6458,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
+                    Hit::AutoComplete => a.command(IDM_AUTO_COMPLETE),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
                     Hit::Pin => a.command(IDM_PIN),
@@ -6620,6 +6633,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_TIMER if wparam == HINT_TIMER => {
+            a.hint_read();
+            0
+        }
+        WM_WORDS_READ => {
+            a.hint_words(Box::from_raw(lparam as *mut hint::Read));
+            0
+        }
+        WM_HINT_TEST => a.test_hint(wparam),
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
@@ -7319,6 +7341,17 @@ fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    hint::before(hwnd, msg, wparam);
+    let r = edit_layers(hwnd, msg, wparam, lparam);
+    if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
+        hint::after(hwnd);
+    }
+    r
+}
+
+/// The layers over the control's text (colors, marks, arrows, the gray hint):
+/// which paint a message takes.
+unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let mut watch_arrows = false;
     if let Some(a) = try_app() {
         if msg == WM_IME_ENDCOMPOSITION_ && a.composing == hwnd {
@@ -7334,6 +7367,10 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             // BitBlt, 1 to 7 ms later: a flash at a high refresh rate.
             if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.overpaint_on() {
                 return 1;
+            }
+            // A key while the gray hint is the only layer: without a paint of the view.
+            if msg == WM_CHAR && wparam >= 32 && QUIET.with(|q| q.get()) == 0 && hint::shown(hwnd) && IsWindowVisible(hwnd) != 0 && a.hint_alone(hwnd) {
+                return a.hint_key(hwnd, wparam, lparam);
             }
             // Only these messages ask whether the tab gets colors: the paint and
             // the typing path send many queries to the control.
@@ -7355,11 +7392,12 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     if a.arrows_for(hwnd) {
                         a.paint_arrows(hwnd, wparam as HDC, &rc);
                     }
+                    a.paint_hint(hwnd, wparam as HDC);
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
                 }
                 if QUIET.with(|q| q.get()) == 0 && draws_at_once(hwnd, msg, wparam) && IsWindowVisible(hwnd) != 0 {
-                    if msg == WM_CHAR && wparam >= 32 && a.types_beside_arrows(hwnd) {
+                    if msg == WM_CHAR && wparam >= 32 && !hint::shown(hwnd) && a.types_beside_arrows(hwnd) {
                         let before = view_state(hwnd).0;
                         let r = edit_messages(hwnd, msg, wparam, lparam);
                         if view_state(hwnd).0 != before {
@@ -7391,6 +7429,7 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 if a.arrows_for(hwnd) {
                     a.paint_arrows(hwnd, wparam as HDC, &rc);
                 }
+                a.paint_hint(hwnd, wparam as HDC);
                 return r;
             }
             if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
@@ -7437,6 +7476,13 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             && matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_KILLFOCUS)
         {
             a.vim.clear_pending();
+        }
+        // Tab takes the gray hint. Esc hides it, and also leaves Vim's insert mode.
+        if msg == WM_CHAR && wparam == 9 && GetKeyState(VK_SHIFT as i32) >= 0 && a.hint_take(hwnd) {
+            return 0;
+        }
+        if msg == WM_KEYDOWN && wparam == VK_ESCAPE as usize && a.hint_mute(hwnd) && !a.settings.modal_mode.is_enabled() {
+            return 0;
         }
         if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && a.preview().is_null() {
             if msg == WM_KEYDOWN {
@@ -7532,6 +7578,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     TYPED.with(|t| t.set(Some((s, e, GetWindowTextLengthW(hwnd).max(0) as usize, wparam as u16))));
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                     TYPED.with(|t| t.set(None));
+                    a.hint_typed(hwnd, wparam as u16);
                     return r;
                 }
                 _ => {}
@@ -7552,6 +7599,12 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+    if msg == WM_CHAR && wparam >= 32 {
+        // The editor beside its live preview.
+        if let Some(a) = try_app() {
+            a.hint_typed(hwnd, wparam as u16);
+        }
+    }
     if msg == WM_PAINT {
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
@@ -8058,7 +8111,7 @@ mod tooltip_tests {
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
         assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
-        for hit in [Hit::TabList, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
+        for hit in [Hit::TabList, Hit::AutoComplete, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
             assert_eq!(chrome::tip_shortcut(hit), None, "{hit:?} has no shortcut of its own");
         }
     }
