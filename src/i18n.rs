@@ -1234,7 +1234,7 @@ pub const ZH_CN: Strings = Strings {
     view_reveal_file: "在面板中定位当前文件(&R)",
     view_markdown_preview: "Markdown 预览(&M)\tCtrl+Shift+M",
     view_split_markdown: "Markdown 分屏实时预览(&K)\tCtrl+Alt+M",
-    view_split_tabs: "拆分视图（左右并排）(&B)\tCtrl+Alt+S",
+    view_split_tabs: "分屏视图（左右并排）(&B)\tCtrl+Alt+S",
 
     btn_preview: "预览",
     btn_edit: "编辑",

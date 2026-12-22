@@ -270,18 +270,269 @@ pub fn width_changed(h: HWND) -> bool {
 /// re-render). `dir` is the file's folder, for pictures; `open` are the
 /// `<details>` blocks that the user toggled.
 pub fn render(h: HWND, md: &str, dir: Option<&Path>, toggled: &[u32]) {
+    render_anchored(h, md, dir, toggled, None);
+}
+
+/// A preview block on the screen: its first source line and the y of its top
+/// in the control's client area (pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anchor {
+    pub line: u32,
+    pub y: i32,
+}
+
+/// `render`, then put the block of `anchor.line` at `anchor.y` again (None: keep
+/// the pixel scroll position). Gives the block map: (source line, character
+/// position) of each block, for `top_anchor` and `show_line`.
+pub fn render_anchored(h: HWND, md: &str, dir: Option<&Path>, toggled: &[u32], anchor: Option<Anchor>) -> Vec<(u32, i32)> {
     let (bg, c) = colors();
     let width = text_width(h);
     let picture = |url: &str| load_picture(url, dir);
     let opts = markdown::Options { width, toggled_details: toggled, picture: &picture, code_char: code_char(h) };
-    let rtf = markdown::to_rtf(md, &c, &opts);
+    let (rtf, blocks) = markdown::to_rtf_blocks(md, &c, &opts);
     unsafe {
         SetWindowLongPtrW(h, GWLP_USERDATA, width as isize);
         // Redraw off before the color, as load_rtf turns it on only after the new text.
         SendMessageW(h, WM_SETREDRAW, 0, 0);
     }
     set_background(h, bg);
-    load_rtf(h, rtf);
+    let (mut map, mut end) = (Vec::new(), 0);
+    load_rtf_then(h, rtf, &mut |h| {
+        let before: Vec<u32> = blocks.iter().map(|b| b.before).collect();
+        let text = text_of(h);
+        end = text.len().saturating_sub(1) as i32;
+        let cps = block_cps(&text, &before);
+        map = blocks.iter().zip(cps).map(|(b, cp)| (b.line, cp)).collect();
+        let Some((a, i)) = anchor.and_then(|a| Some((a, block_for_line(&map, a.line)?))) else { return false };
+        scroll_cp_to(h, map[i].1, a.y);
+        true
+    });
+    // The end of the text, so that a line inside the last block has a place too.
+    if let Some(&(last, _)) = map.last() {
+        let md: Vec<u16> = md.encode_utf16().collect();
+        let lines = line_ends(&md, md.len()) + !matches!(md.last(), Some(10 | 13)) as u32;
+        map.push((lines.max(last + 1), end));
+    }
+    map
+}
+
+/// The control's whole text as RichEdit holds it: one character for each
+/// character position, with the table marks (U+FFF9 row start, U+FFFB row end,
+/// 0x07 cell end) and \r paragraph ends.
+fn text_of(h: HWND) -> Vec<u16> {
+    const EM_GETTEXTLENGTHEX: u32 = WM_USER + 95;
+    const EM_GETTEXTEX: u32 = WM_USER + 94;
+    #[repr(C)]
+    struct GetTextLengthEx {
+        flags: u32,
+        codepage: u32,
+    }
+    #[repr(C)]
+    struct GetTextEx {
+        cb: u32,
+        flags: u32,
+        codepage: u32,
+        default_char: *const u8,
+        used_default: *mut i32,
+    }
+    unsafe {
+        // GTL_PRECISE | GTL_NUMCHARS, in UTF-16.
+        let gtl = GetTextLengthEx { flags: 2 | 8, codepage: 1200 };
+        let n = SendMessageW(h, EM_GETTEXTLENGTHEX, &gtl as *const GetTextLengthEx as usize, 0).max(0) as usize;
+        // Room for the table marks that the length may not count.
+        let cap = n * 2 + 64;
+        let mut buf = vec![0u16; cap];
+        // GT_RAWTEXT: as in memory, with the table marks (EM_GETTEXTRANGE turns
+        // them into tabs and line ends, and the positions no longer match).
+        let gt = GetTextEx { cb: (cap * 2) as u32, flags: 4, codepage: 1200, default_char: std::ptr::null(), used_default: std::ptr::null_mut() };
+        let got = SendMessageW(h, EM_GETTEXTEX, &gt as *const GetTextEx as usize, buf.as_mut_ptr() as isize).max(0) as usize;
+        buf.truncate(got.min(cap));
+        buf
+    }
+}
+
+/// The character position of each block from the content characters before it
+/// (`markdown::Block::before`, ascending): after that many in `text`, the start
+/// of the next paragraph, past row starts and empty paragraphs.
+pub(crate) fn block_cps(text: &[u16], before: &[u32]) -> Vec<i32> {
+    let mut out = Vec::with_capacity(before.len());
+    let (mut n, mut i) = (0u32, 0usize);
+    for &want in before {
+        while n < want && i < text.len() {
+            n += markdown::is_content(text[i]) as u32;
+            i += 1;
+        }
+        let mut at = i;
+        if want > 0 {
+            at += text[at..].iter().take_while(|&&c| c != 0x0D && c != 0x07).count();
+        }
+        at += text[at..].iter().take_while(|&&c| matches!(c, 0x0D | 0x07 | 0xFFF9 | 0xFFFB)).count();
+        out.push(at.min(text.len().saturating_sub(1)) as i32);
+    }
+    out
+}
+
+/// Where source `line` of `old` is in `new` after an edit. The edit is the
+/// part between the common start and the common end of the two texts. A line
+/// that starts before the edit keeps its number; a line that starts after it
+/// moves by the lines that the edit added or removed; a line inside it keeps
+/// its number, but goes no further than the edit's last line.
+pub fn remap_line(old: &[u16], new: &[u16], line: u32) -> u32 {
+    let (old_lines, new_lines) = (line_ends(old, old.len()), line_ends(new, new.len()));
+    // The offset where `line` starts in old.
+    let mut start = 0usize;
+    if line > 0 {
+        let mut n = 0u32;
+        match (0..old.len()).position(|i| {
+            n += is_line_end(old, i) as u32;
+            n == line
+        }) {
+            Some(p) => start = p + 1,
+            None => return line.saturating_add(new_lines).saturating_sub(old_lines),
+        }
+    }
+    // The line and all after it are unchanged: it moved with the end of the text.
+    let tail = &old[start..];
+    if new.ends_with(tail) {
+        return line_ends(new, new.len() - tail.len());
+    }
+    // An edit in the line or after it, or one (Replace all) that keeps the line count.
+    let prefix = common_start(old, new);
+    if start <= prefix || old_lines == new_lines {
+        return line;
+    }
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+    line.min(line_ends(new, new.len() - suffix))
+}
+
+fn is_line_end(t: &[u16], i: usize) -> bool {
+    t[i] == 10 || (t[i] == 13 && t.get(i + 1) != Some(&10))
+}
+
+/// The line ends (\n, \r\n or a lone \r) in `t` before offset `to`.
+fn line_ends(t: &[u16], to: usize) -> u32 {
+    (0..to).filter(|&i| is_line_end(t, i)).count() as u32
+}
+
+fn common_start(old: &[u16], new: &[u16]) -> usize {
+    old.iter().zip(new).take_while(|(a, b)| a == b).count()
+}
+
+/// The first line that an edit changed; None when the texts are the same.
+pub fn first_changed_line(old: &[u16], new: &[u16]) -> Option<u32> {
+    (old != new).then(|| line_ends(old, common_start(old, new)))
+}
+
+/// The block that starts on `line`, else the last block that starts before it
+/// (the line is inside it), else the first block.
+pub(crate) fn block_for_line(map: &[(u32, i32)], line: u32) -> Option<usize> {
+    if map.is_empty() {
+        return None;
+    }
+    let n = map.partition_point(|b| b.0 <= line);
+    Some(n.saturating_sub(1))
+}
+
+/// The y of the top of character `cp` in client pixels.
+fn y_of(h: HWND, cp: i32) -> i32 {
+    const EM_POSFROMCHAR: u32 = 0x00D6;
+    let mut pt = [0i32; 2];
+    unsafe { SendMessageW(h, EM_POSFROMCHAR, pt.as_mut_ptr() as usize, cp as isize) };
+    pt[1]
+}
+
+pub fn scroll_y(h: HWND) -> i32 {
+    let mut pos = [0i32; 2];
+    unsafe { SendMessageW(h, EM_GETSCROLLPOS, 0, pos.as_mut_ptr() as isize) };
+    pos[1]
+}
+
+fn set_scroll_y(h: HWND, y: i32) {
+    let mut pos = [0i32; 2];
+    unsafe { SendMessageW(h, EM_GETSCROLLPOS, 0, pos.as_mut_ptr() as isize) };
+    pos[1] = y.max(0);
+    unsafe { SendMessageW(h, EM_SETSCROLLPOS, 0, pos.as_ptr() as isize) };
+}
+
+/// Scroll so that character `cp` has its top at client y `want`. Zoom can make
+/// a scroll unit other than a pixel, so it measures and corrects, at most 3 times.
+/// The end of the document can stop it short.
+fn scroll_cp_to(h: HWND, cp: i32, want: i32) {
+    let mut ratio = 1.0f64;
+    for _ in 0..3 {
+        let off = y_of(h, cp) - want;
+        if off == 0 {
+            return;
+        }
+        let before = scroll_y(h);
+        set_scroll_y(h, before + (off as f64 * ratio).round() as i32);
+        let moved = y_of(h, cp) - want - off; // pixels the block moved (negative: up)
+        if moved == 0 {
+            return; // at an end
+        }
+        let units = (scroll_y(h) - before) as f64;
+        ratio = (units / -(moved as f64)).abs().clamp(0.1, 10.0);
+    }
+}
+
+/// The text rect in client pixels.
+fn text_rect(h: HWND) -> RECT {
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    unsafe { SendMessageW(h, EM_GETRECT, 0, &mut rc as *mut RECT as isize) };
+    rc
+}
+
+/// The block at the top of the view: the last block that starts at or above the
+/// text rect's top, and where it is now. The first block when none is above.
+pub fn top_anchor(h: HWND, map: &[(u32, i32)]) -> Option<Anchor> {
+    if map.is_empty() {
+        return None;
+    }
+    let top = text_rect(h).top;
+    // Block tops go down with their character positions: a binary search.
+    let n = map.partition_point(|b| y_of(h, b.1) <= top + 1);
+    let i = n.saturating_sub(1);
+    Some(Anchor { line: map[i].0, y: y_of(h, map[i].1) })
+}
+
+/// How far source `line` is into the block from `from` to `to` (its first line
+/// and the next block's), as pixels of the block's height.
+fn offset_in_block(from: u32, to: u32, line: u32, height: i32) -> i32 {
+    if to <= from {
+        return 0;
+    }
+    let part = f64::from(line.clamp(from, to) - from) / f64::from(to - from);
+    (f64::from(height.max(0)) * part).round() as i32
+}
+
+/// The block that source `line` is in, and the line's y in the client area and
+/// from the block's top. In a long block (code, a table) the y is in proportion.
+fn place_of_line(h: HWND, map: &[(u32, i32)], line: u32) -> Option<(usize, i32, i32)> {
+    let i = block_for_line(map, line)?;
+    let y = y_of(h, map[i].1);
+    let into = map.get(i + 1).map_or(0, |n| offset_in_block(map[i].0, n.0, line, y_of(h, n.1) - y));
+    Some((i, y + into, into))
+}
+
+/// Whether source `line` is in the view: not in the last line's height of it.
+pub fn line_shown(h: HWND, map: &[(u32, i32)], line: u32) -> bool {
+    let rc = text_rect(h);
+    let line_h = ((rc.bottom - rc.top) / 12).clamp(8, 64);
+    place_of_line(h, map, line).is_some_and(|(_, y, _)| y >= rc.top && y < rc.bottom - line_h)
+}
+
+/// Follow the editor: when source `line` is outside the view, scroll it to
+/// `at` (0 top, 1 bottom) of the view's height. Returns true when it scrolled.
+pub fn show_line(h: HWND, map: &[(u32, i32)], line: u32, at: f64) -> bool {
+    if line_shown(h, map, line) {
+        return false;
+    }
+    let Some((i, _, into)) = place_of_line(h, map, line) else { return false };
+    let rc = text_rect(h);
+    let before = scroll_y(h);
+    scroll_cp_to(h, map[i].1, rc.top + (f64::from(rc.bottom - rc.top) * at) as i32 - into);
+    scroll_y(h) != before
 }
 
 pub fn is_rtf(path: &str) -> bool {
@@ -383,6 +634,12 @@ pub fn render_docx(h: HWND, doc: &crate::docx_view::Document) {
 
 /// Replace the control's content with `rtf`, at the same scroll position.
 pub(crate) fn load_rtf(h: HWND, rtf: String) {
+    load_rtf_then(h, rtf, &mut |_| false);
+}
+
+/// `load_rtf`; `place` runs with the new text before the redraw and returns
+/// true when it set the scroll position itself.
+fn load_rtf_then(h: HWND, rtf: String, place: &mut dyn FnMut(HWND) -> bool) {
     let mut rtf = rtf.into_bytes();
     rtf.push(0);
     unsafe {
@@ -395,7 +652,9 @@ pub(crate) fn load_rtf(h: HWND, rtf: String) {
         SendMessageW(h, EM_SETREADONLY, 0, 0);
         SendMessageW(h, EM_SETTEXTEX, &st as *const SetTextEx as usize, rtf.as_ptr() as isize);
         SendMessageW(h, EM_SETREADONLY, 1, 0);
-        SendMessageW(h, EM_SETSCROLLPOS, 0, pos.as_ptr() as isize);
+        if !place(h) {
+            SendMessageW(h, EM_SETSCROLLPOS, 0, pos.as_ptr() as isize);
+        }
         SendMessageW(h, WM_SETREDRAW, 1, 0);
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 1);
     }
@@ -604,6 +863,148 @@ mod tests {
         forget(h);
         assert_eq!(unsafe { GetPropW(h, name.as_ptr()) } as usize, 0);
         unsafe { DestroyWindow(parent) };
+    }
+
+    /// The first word (letters and digits) at or after character `cp`.
+    fn word_at(text: &[u16], cp: i32) -> String {
+        let s = String::from_utf16_lossy(&text[cp.max(0) as usize..]);
+        s.chars().skip_while(|c| !c.is_alphanumeric()).take_while(|c| c.is_alphanumeric()).collect()
+    }
+
+    /// The block map from to_rtf_blocks lands each source line on its own
+    /// block's text in the real RichEdit: boxes, lists, quotes in quotes, code,
+    /// tables, rules, links and escapes (RichEdit keeps the content characters).
+    #[test]
+    fn each_block_maps_to_its_own_text_in_richedit() {
+        let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let class = wide("STATIC");
+        let null = std::ptr::null_mut();
+        let parent = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400, null, null, null, std::ptr::null()) };
+        let h = create(parent, 1);
+        unsafe { SetWindowPos(h, null, 0, 0, 600, 400, SWP_NOZORDER) };
+        let md = "# Title\n\nFirst para\n\n- item one\n- item two\n\n> quoted\n>\n> > nested deep\n\n```rust\nfn main() {}\n```\n\n| Ahead | Bhead |\n|---|---|\n| c1 | c2 |\n\nAfter table\n\n---\n\nLast para\n\n> [!NOTE]\n> Alert body\n\nEnd\n\n- tight\n  ```\n  code\n  ```\n\ntail\n\n[link](https://example.com/a?b=c)\n\nEmoji 🎉 {x} \\\\ é中\n\nLast2\n";
+        let map = render_anchored(h, md, None, &[], None);
+        let text = text_of(h);
+        let shown: String = String::from_utf16_lossy(&text).escape_debug().to_string();
+        let want = [(0, "Title"), (2, "First"), (4, "item"), (5, "item"), (7, "quoted"), (9, "nested"), (11, "fn"), (15, "Ahead"), (19, "After"), (23, "Last"), (25, "ℹ"), (28, "End"), (30, "tight"), (31, "code"), (35, "tail"), (37, "HYPERLINK"), (39, "Emoji"), (41, "Last2")];
+        // Each of them maps past the space above it: y is its text's top.
+        for (line, word) in want {
+            let i = map.iter().position(|b| b.0 == line).unwrap_or_else(|| panic!("no block for line {line}: {map:?}"));
+            assert_eq!(word_at(&text, map[i].1), word, "line {line}, map {map:?}, text {shown}");
+        }
+        // Block tops go down the page.
+        let ys: Vec<i32> = map.iter().map(|b| y_of(h, b.1)).collect();
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]), "{ys:?} {map:?}");
+        unsafe { DestroyWindow(parent) };
+    }
+
+    /// A re-render with an anchor puts the anchor's block back at the same y,
+    /// also when lines were added above it; without one the pixel position stays.
+    #[test]
+    fn an_anchored_render_keeps_the_top_block_in_place() {
+        let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let class = wide("STATIC");
+        let null = std::ptr::null_mut();
+        let parent = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400, null, null, null, std::ptr::null()) };
+        let h = create(parent, 1);
+        unsafe { SetWindowPos(h, null, 0, 0, 600, 400, SWP_NOZORDER) };
+        let md: String = (0..120).map(|i| format!("Block {i}\n\n")).collect();
+        let map = render_anchored(h, &md, None, &[], None);
+        set_scroll_y(h, 1500);
+        let a = top_anchor(h, &map).unwrap();
+        assert!(a.line > 0, "{a:?}");
+        // Three new paragraphs above: the anchor's block is 6 lines further down.
+        let more = format!("New a\n\nNew b\n\nNew c\n\n{md}");
+        let map2 = render_anchored(h, &more, None, &[], Some(Anchor { line: a.line + 6, y: a.y }));
+        let b = top_anchor(h, &map2).unwrap();
+        assert_eq!((b.line, b.y), (a.line + 6, a.y));
+        let text = text_of(h);
+        let i = block_for_line(&map2, b.line).unwrap();
+        assert_eq!(word_at(&text, map2[i].1), "Block");
+        // show_line scrolls an off-screen block into view and leaves a shown one.
+        assert!(show_line(h, &map2, 200, 0.25));
+        let i = block_for_line(&map2, 200).unwrap();
+        let y = y_of(h, map2[i].1);
+        assert!((0..400).contains(&y), "{y}");
+        assert!(!show_line(h, &map2, 200, 0.25));
+        // The last line of the text: the end.
+        assert!(!line_shown(h, &map2, 245));
+        assert!(show_line(h, &map2, 245, 0.25));
+        assert!(line_shown(h, &map2, 245));
+        // A line deep in a long code block: that part of the block, not its start.
+        let code: String = (0..200).map(|i| format!("code {i}\n")).collect();
+        let map3 = render_anchored(h, &format!("Top\n\n```\n{code}```\n\nEnd\n"), None, &[], Some(Anchor { line: 0, y: 32 }));
+        assert!(show_line(h, &map3, 150, 0.25));
+        assert!(y_of(h, map3[1].1) < -500, "{}", y_of(h, map3[1].1));
+        assert!(line_shown(h, &map3, 150) && !line_shown(h, &map3, 3));
+        unsafe { DestroyWindow(parent) };
+    }
+
+    fn w(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// The anchor's source line after an edit: same above the edit, moved by
+    /// the added or removed lines below it, the edit's line inside it.
+    #[test]
+    fn remap_line_follows_lines_added_and_removed_above() {
+        let old = w("a\r\nb\r\nc\r\nd\r\n");
+        // Two lines typed above line 2 (c).
+        let new = w("a\r\nx\r\ny\r\nb\r\nc\r\nd\r\n");
+        assert_eq!(remap_line(&old, &new, 0), 0);
+        assert_eq!(remap_line(&old, &new, 2), 4);
+        assert_eq!(remap_line(&old, &new, 3), 5);
+        // A line removed above.
+        let new = w("a\r\nc\r\nd\r\n");
+        assert_eq!(remap_line(&old, &new, 2), 1);
+        assert_eq!(remap_line(&old, &new, 3), 2);
+        // Typing in the anchor line itself, or under it: it stays.
+        let new = w("a\r\nb\r\ncc\r\nd\r\n");
+        assert_eq!(remap_line(&old, &new, 2), 2);
+        assert_eq!(remap_line(&old, &new, 1), 1);
+        // A character typed at the start of the anchor line: the line starts in
+        // the common start, so it keeps its number.
+        let new = w("a\r\nb\r\nXc\r\nd\r\n");
+        assert_eq!(remap_line(&old, &new, 2), 2);
+        // The anchor line deleted: the edit's line.
+        let new = w("a\r\nd\r\n");
+        assert_eq!(remap_line(&old, &new, 2), 1);
+        // Enter at the start of the anchor line, and a paragraph above it that
+        // starts with the same letters: the line's own text moves down.
+        assert_eq!(remap_line(&old, &w("a\r\nb\r\n\r\nc\r\nd\r\n"), 2), 3);
+        assert_eq!(remap_line(&w("a\nThe bar\nz\n"), &w("a\nThe foo\n\nThe bar\nz\n"), 1), 3);
+        // Replace all above and below: the line count is the same, so is the line.
+        assert_eq!(remap_line(&w("x\nx\nx\nx\n"), &w("yy\nyy\nyy\nyy\n"), 2), 2);
+        // Lone \r line ends.
+        assert_eq!(remap_line(&w("a\rb\rc\r"), &w("a\rx\rb\rc\r"), 2), 3);
+        assert_eq!(first_changed_line(&old, &w("a\r\nb\r\ncc\r\nd\r\n")), Some(2));
+        assert_eq!(first_changed_line(&old, &old), None);
+        // Same text, empty texts, a line past the end.
+        assert_eq!(remap_line(&old, &old, 3), 3);
+        assert_eq!(remap_line(&[], &[], 0), 0);
+        assert_eq!(remap_line(&old, &w("q\n"), 9), 6);
+    }
+
+    #[test]
+    fn a_line_in_a_block_is_in_proportion() {
+        assert_eq!(offset_in_block(10, 20, 10, 400), 0);
+        assert_eq!(offset_in_block(10, 20, 15, 400), 200);
+        assert_eq!(offset_in_block(10, 20, 99, 400), 400);
+        assert_eq!(offset_in_block(10, 10, 12, 400), 0);
+        assert_eq!(offset_in_block(10, 12, 11, -5), 0);
+    }
+
+    #[test]
+    fn block_cps_count_content_and_skip_table_marks() {
+        // "ab", an empty paragraph, a row (cells "c", "d"), a bullet and "e", "f".
+        let t: Vec<u16> = "ab\r\r\u{FFF9}\r\rc\u{7}d\u{7}\u{FFFB}\r\t•\te\u{a0}\rf".encode_utf16().collect();
+        // Before: nothing, ab, abcd, abcd•e.
+        assert_eq!(block_cps(&t, &[0, 2, 4, 6]), vec![0, 7, 13, 19]);
+        assert_eq!(block_cps(&t, &[2, 2, 99]), vec![7, 7, 19]);
+        assert_eq!(block_cps(&[], &[0, 3]), vec![0, 0]);
+        assert_eq!(block_for_line(&[(0, 0), (4, 10), (9, 20)], 5), Some(1));
+        assert_eq!(block_for_line(&[(3, 0)], 1), Some(0));
+        assert_eq!(block_for_line(&[], 1), None);
     }
 
     #[test]
