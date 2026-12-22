@@ -4213,8 +4213,7 @@ impl App {
         if !d.preview.is_null() {
             match d.kind {
                 DocKind::Rtf => {
-                    let raw = String::from_utf16_lossy(&get_edit_text(d.edit));
-                    preview::render_rtf_stream(d.preview, raw.as_bytes());
+                    preview::render_rtf_stream(d.preview, &preview::rtf_bytes(&get_edit_text(d.edit), d.encoding));
                 }
                 DocKind::Docx => {
                     if let Some(ref doc) = d.docx_doc {
