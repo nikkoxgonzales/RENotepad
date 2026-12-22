@@ -25,7 +25,9 @@ public static class Guard {
     try {
       Marshal.Copy(buf, 0, ptr, buf.Length);
       var cds = new COPYDATASTRUCT { dwData = (IntPtr)0x52454E50, cbData = (uint)buf.Length, lpData = ptr };
-      return (int)SendMessageW(target, 0x004A, IntPtr.Zero, ref cds);
+      var ack = (int)SendMessageW(target, 0x004A, IntPtr.Zero, ref cds);
+      var none = new COPYDATASTRUCT(); SendMessageW(target, 0, IntPtr.Zero, ref none); // the app answers first and opens then: wait for that
+      return ack;
     } finally { Marshal.FreeHGlobal(ptr); }
   }
 }

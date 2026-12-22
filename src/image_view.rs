@@ -135,8 +135,109 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
             info.cast::<IWICPixelFormatInfo>()?.GetBitsPerPixel()
         })()
         .unwrap_or(0);
-        Ok(DecodedImage { width: w, height: h, pbgra, bpp })
+        // A camera stores the turn of the picture beside the pixels (EXIF, tag 274). WIC reads
+        // it for no one: show the picture upright. Save writes upright pixels and no tag.
+        let orientation = frame
+            .GetMetadataQueryReader()
+            .ok()
+            .and_then(|q| {
+                [windows::core::w!("/app1/ifd/{ushort=274}"), windows::core::w!("/ifd/{ushort=274}")].into_iter().find_map(|name| {
+                    let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+                    q.GetMetadataByName(name, &mut v).ok()?;
+                    u16::try_from(&v).ok()
+                })
+            })
+            .unwrap_or(1);
+        if !(2..=8).contains(&orientation) {
+            return Ok(DecodedImage { width: w, height: h, pbgra, bpp });
+        }
+        let c = image_edit::Canvas::from_pbgra(w as i32, h as i32, pbgra).ok_or("Image size overflow")?;
+        let c = match orientation {
+            2 => c.flipped_h(),
+            3 => c.rotated_180(),
+            4 => c.flipped_v(),
+            5 => c.rotated_cw().flipped_h(),
+            6 => c.rotated_cw(),
+            7 => c.rotated_cw().flipped_v(),
+            _ => c.rotated_ccw(),
+        };
+        Ok(DecodedImage { width: c.w as u32, height: c.h as u32, pbgra: c.px, bpp })
     }
+}
+
+/// Writes hsl(), hsla() and rgba() colors as #rrggbb: Direct2D draws them black.
+/// Ceiling: of the alpha only 0 counts ("none"); a half clear color shows solid.
+fn svg_colors_to_hex(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(open) = rest.find('(') {
+        let name = ["hsla", "hsl", "rgba"].into_iter().find(|n| rest[..open].ends_with(n));
+        let color = name.and_then(|n| {
+            let len = rest[open..].find(')')?;
+            Some((n, open + len + 1, color_to_hex(n, &rest[open + 1..open + len])?))
+        });
+        if let Some((n, end, hex)) = color {
+            out.push_str(&rest[..open - n.len()]);
+            out.push_str(&hex);
+            rest = &rest[end..];
+        } else {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn color_to_hex(name: &str, args: &str) -> Option<String> {
+    let v: Vec<&str> = args.split([',', ' ', '/']).filter(|s| !s.is_empty()).collect();
+    // A percent is a part of 1; a plain number is a part of `full`.
+    let part = |s: &str, full: f64| match s.strip_suffix('%') {
+        Some(p) => p.parse::<f64>().ok().map(|n| (n / 100.0).clamp(0.0, 1.0)),
+        None => s.parse::<f64>().ok().map(|n| (n / full).clamp(0.0, 1.0)),
+    };
+    if !(3..=4).contains(&v.len()) {
+        return None;
+    }
+    if v.get(3).is_some_and(|a| part(a, 1.0) == Some(0.0)) {
+        return Some("none".into());
+    }
+    let rgb = if name == "rgba" {
+        [part(v[0], 255.0)?, part(v[1], 255.0)?, part(v[2], 255.0)?]
+    } else {
+        let h = v[0].trim_end_matches("deg").parse::<f64>().ok()?.rem_euclid(360.0) / 30.0;
+        let (s, l) = (part(v[1], 100.0)?, part(v[2], 100.0)?);
+        [0.0, 8.0, 4.0].map(|n: f64| {
+            let k = (n + h) % 12.0;
+            l - s * l.min(1.0 - l) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+        })
+    };
+    let [r, g, b] = rgb.map(|c| (c * 255.0).round() as u8);
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// Drops @import and @charset, and the blocks of @media, @font-face and the like:
+/// their rules hold only for a print, a dark page and so on.
+/// Ceiling: `@media screen` is dropped too.
+fn strip_css_at_rules(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let (mut depth, mut at_rule) = (0usize, false);
+    for c in css.chars() {
+        at_rule |= depth == 0 && c == '@';
+        if !at_rule {
+            out.push(c);
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                at_rule &= depth > 0;
+            }
+            ';' => at_rule &= depth > 0,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Strip CSS `/* ... */` comments from a `<style>` block body.
@@ -247,7 +348,7 @@ pub fn inline_svg_styles(svg: &str) -> String {
         let Some(open_rel) = after_tag.find('>') else { break };
         let body_start = s_start + 6 + open_rel + 1;
         let Some(end_rel) = scan[body_start..].find("</style>") else { break };
-        let css = strip_css_comments(&scan[body_start..body_start + end_rel]);
+        let css = strip_css_at_rules(&strip_css_comments(&scan[body_start..body_start + end_rel]).replace("<![CDATA[", "").replace("]]>", ""));
         for block in css.split('}') {
             let Some((sel, body)) = block.split_once('{') else { continue };
             let decls = body.trim().replace("!important", "");
@@ -274,8 +375,9 @@ pub fn inline_svg_styles(svg: &str) -> String {
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let after_lt = &rest[lt..];
-        if after_lt.starts_with("<!--") {
-            let end = after_lt.find("-->").map_or(after_lt.len(), |n| n + 3);
+        let section = [("<!--", "-->"), ("<![CDATA[", "]]>")].into_iter().find(|(open, _)| after_lt.starts_with(open));
+        if let Some((_, close)) = section {
+            let end = after_lt.find(close).map_or(after_lt.len(), |n| n + 3);
             out.push_str(&after_lt[..end]);
             rest = &after_lt[end..];
             continue;
@@ -526,7 +628,7 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, String> {
     let (processed, (raw_w, raw_h)) = if !is_gzip {
         if let Ok(text) = std::str::from_utf8(bytes) {
             let sz = parse_svg_size(text);
-            let inlined = inline_svg_styles(text);
+            let inlined = svg_colors_to_hex(&inline_svg_styles(text));
             (inlined.into_bytes(), sz)
         } else {
             (bytes.to_vec(), (512.0, 512.0))
@@ -602,7 +704,7 @@ pub fn format_hex_with_total(bytes: &[u8], total_len: u64, max_bytes: usize) -> 
             "\r\n-- Showing first {} of {} ({} bytes total) --\r\n",
             gate::format_size(show as u64),
             gate::format_size(total_len),
-            bytes.len()
+            total_len
         );
     }
     out
@@ -1212,7 +1314,20 @@ pub fn clear_canvas(hwnd: HWND) -> bool {
 
 /// True when the image has edits that are not saved.
 pub fn is_modified(hwnd: HWND) -> bool {
-    unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified()) }
+    unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified() || editor::pending(e)) }
+}
+
+/// The picture is not what is on disk (another program changed the file and the
+/// user keeps this one): it counts as an edit until the next Save.
+pub fn mark_unsaved(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd) {
+            if let Some(es) = st.ed.as_deref_mut() {
+                es.editor.mark_unsaved();
+            }
+            notify(hwnd, st);
+        }
+    }
 }
 
 /// Can the Edit menu command run now?
@@ -1508,8 +1623,10 @@ pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<()
         };
         if st.ed.is_some() {
             editor::settle(hwnd, st);
-            let es = st.ed.as_deref_mut().expect("editor");
-            let flat = es.editor.flatten();
+            // Stamp a floating selection on the screen bitmap too, as Save does.
+            st.ed.as_deref_mut().expect("editor").editor.commit_selection();
+            sync(st, None);
+            let flat = st.ed.as_deref_mut().expect("editor").editor.flatten();
             return crate::print::print_bgra_image(owner, title, flat.w, flat.h, &flat.px, ask);
         }
         if st.bitmap.is_null() || st.img_w <= 0 || st.img_h <= 0 {
@@ -1640,6 +1757,54 @@ mod tests {
         let svg = r#"<svg viewBox="0 0 10 10"><style>.a{fill:#ff0000}</style><rect class="a" width="10" height="10"/></svg>"#;
         let out = inline_svg_styles(svg);
         assert!(out.contains(r#"class="a" style="fill:#ff0000""#));
+    }
+
+    #[test]
+    fn format_hex_footer_counts_the_whole_file() {
+        assert!(format_hex_with_total(&[0u8; 32], 5000, 16).contains("(5000 bytes total)"));
+    }
+
+    #[test]
+    fn svg_colors_become_hex() {
+        let show = |c: &str| svg_colors_to_hex(&format!("<g fill=\"{c}\" transform=\"rotate(5)\"/>")).split('"').nth(1).unwrap().to_string();
+        assert_eq!(show("hsl(120,100%,50%)"), "#00ff00");
+        assert_eq!(show("hsl(210deg 50% 40% / 0.5)"), "#336699");
+        assert_eq!(show("hsla(0, 0%, 100%, 1)"), "#ffffff");
+        assert_eq!(show("rgba(255, 128, 0, .5)"), "#ff8000");
+        assert_eq!(show("rgba(0,0,0,0)"), "none");
+        assert_eq!(show("rgb(1,2,3)"), "rgb(1,2,3)");
+        assert_eq!(show("hsl(var(--a))"), "hsl(var(--a))");
+    }
+
+    #[test]
+    fn inline_svg_styles_leaves_out_media_rules() {
+        let out = inline_svg_styles("<svg><style>.a{fill:red}@media print{.a{fill:#fff}.b{fill:#fff}}.c{fill:blue}</style><g class=\"a\"/><g class=\"b\"/><g class=\"c\"/></svg>");
+        assert!(out.ends_with("<g class=\"a\" style=\"fill:red\"/><g class=\"b\"/><g class=\"c\" style=\"fill:blue\"/></svg>"), "{out}");
+    }
+
+    #[test]
+    fn inline_svg_styles_reads_a_cdata_section() {
+        let out = inline_svg_styles("<svg><style><![CDATA[ @import url(x.css); .a{fill:red} /* it's */ ]]></style><rect class=\"a\"/></svg>");
+        assert!(out.contains("<rect class=\"a\" style=\"fill:red\"/>"), "{out}");
+    }
+
+    #[test]
+    fn a_photo_with_an_exif_turn_shows_upright() {
+        // 32 x 16, red at the left. Orientation 6: the left side is the top.
+        let mut c = image_edit::Canvas::new(32, 16, [255, 0, 0, 255]);
+        c.fill_rect(image_edit::Rect::new(0, 0, 16, 16), [0, 0, 255, 255]);
+        let path = std::env::temp_dir().join(format!("renotepad-exif-{}.jpg", std::process::id()));
+        let p = path.to_string_lossy().into_owned();
+        image_edit::save_atomic(&c, &p, image_edit::SaveFormat::Jpeg).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut app1 = vec![0xFF, 0xE1, 0, 34];
+        app1.extend(b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        bytes.splice(2..2, app1);
+        let d = decode_raster(&bytes).unwrap();
+        assert_eq!((d.width, d.height), (16, 32));
+        let red_at = |x: usize, y: usize| d.pbgra[(y * 16 + x) * 4 + 2] > 200;
+        assert!(red_at(8, 4) && !red_at(8, 28));
     }
 
     #[test]

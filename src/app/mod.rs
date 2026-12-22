@@ -328,6 +328,15 @@ pub(crate) fn route_doc_kind(path: &str) -> DocKind {
     DocKind::Text
 }
 
+impl Doc {
+    /// The session keeps this tab's unsaved text. A hex dump, a decoded binary
+    /// or the empty editor behind a gate is not kept: it would come back as
+    /// editable text of that file.
+    fn session_keeps(&self) -> bool {
+        matches!(self.kind, DocKind::Text | DocKind::Markdown | DocKind::Csv | DocKind::Rtf) && !self.binary_readonly && !self.image_hex_readonly && self.gate.is_null()
+    }
+}
+
 /// What the last Markdown render of a tab's preview showed.
 #[derive(Default)]
 struct PreviewMap {
@@ -467,7 +476,7 @@ thread_local! {
     /// `fit_scrollbars` is running. Out of App for the same reason as NAV: it is
     /// read by a re-entrant call while the outer one holds `&mut self`.
     static FITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// `confirm_close_all` is prompting. A second close request (taskbar, a queued
+    /// `confirm_close` is prompting. A second close request (taskbar, a queued
     /// Ctrl+Shift+W) reaches us through the prompt's message loop.
     static CLOSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A method that holds `&mut self` changes the editor text and captures the
@@ -945,7 +954,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             };
             a.starting_up = true;
             for f in &args.files {
-                a.open_from_command_line(f, forced);
+                if !a.open_from_command_line(f, forced) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
             }
             a.starting_up = false;
         }
@@ -1889,13 +1900,38 @@ impl App {
         self.update_status();
     }
 
+    /// The live preview split can show tab `i`: its editor holds the text.
+    fn live_preview_fits(&self, i: usize) -> bool {
+        self.docs[i].gate.is_null() && matches!(self.docs[i].kind, DocKind::Text | DocKind::Markdown | DocKind::Rtf)
+    }
+
+    /// The live preview split ends for tab `i`: its preview pane goes. An RTF
+    /// tab keeps it, as its viewer.
+    fn drop_live_preview(&mut self, i: usize) {
+        unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+        if self.docs[i].kind == DocKind::Rtf {
+            return;
+        }
+        let p = std::mem::replace(&mut self.docs[i].preview, std::ptr::null_mut());
+        if !p.is_null() {
+            unsafe { DestroyWindow(p) };
+        }
+    }
+
+    /// The live preview split ends: each tab loses the preview pane that it gave
+    /// it. Only a Word tab's is its viewer.
+    /// Ceiling: a full preview that the user opened in another tab before the split goes too.
+    fn drop_live_previews(&mut self) {
+        for k in 0..self.docs.len() {
+            if self.docs[k].kind != DocKind::Docx {
+                self.drop_live_preview(k);
+            }
+        }
+    }
+
     fn turn_off_split(&mut self) {
         if self.view_split.is_markdown_live() {
-            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
-            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
-            if !p.is_null() {
-                unsafe { DestroyWindow(p) };
-            }
+            self.drop_live_previews();
         }
         self.view_split.close();
         self.apply_split_visibility();
@@ -1904,11 +1940,7 @@ impl App {
 
     fn set_split_layout(&mut self, layout: split::SplitLayout) {
         if self.view_split.is_markdown_live() {
-            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
-            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
-            if !p.is_null() {
-                unsafe { DestroyWindow(p) };
-            }
+            self.drop_live_previews();
         }
         self.destroy_split_clone_edit();
         let mut panes = if self.view_split.is_multi() {
@@ -2197,11 +2229,7 @@ impl App {
             return;
         }
         if self.view_split.is_markdown_live() {
-            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
-            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
-            if !p.is_null() {
-                unsafe { DestroyWindow(p) };
-            }
+            self.drop_live_previews();
         }
         self.destroy_split_clone_edit();
         let start = if was_multi {
@@ -2317,6 +2345,7 @@ impl App {
             if !SUPPRESS.with(|f| f.get()) {
                 self.capture(Route::Record);
             }
+            self.schedule_autosave();
             self.update_title();
             self.update_status();
             self.update_brackets();
@@ -2325,6 +2354,9 @@ impl App {
     }
 
     fn toggle_markdown_live_split(&mut self) {
+        if !self.view_split.is_markdown_live() && (self.view_only() || !self.live_preview_fits(self.cur)) {
+            return;
+        }
         self.destroy_split_clone_edit();
         let turning_on = self.view_split.toggle_markdown_live();
         if turning_on {
@@ -2349,14 +2381,9 @@ impl App {
             self.render_preview(self.cur);
             unsafe { SetFocus(self.edit()) };
         } else {
-            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
-            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
-            if !p.is_null() {
-                unsafe { DestroyWindow(p) };
-            }
-            unsafe { ShowWindow(self.edit(), SW_SHOW) };
-            self.layout();
-            unsafe { SetFocus(self.edit()) };
+            self.drop_live_previews();
+            self.apply_split_visibility();
+            unsafe { SetFocus(self.view()) };
         }
         self.fit_scrollbars();
         self.invalidate_chrome();
@@ -2364,39 +2391,14 @@ impl App {
     }
 
     fn toggle_tab_split(&mut self) {
-        let was_md = self.view_split.is_markdown_live();
-        if was_md {
-            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
-            let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
-            if !p.is_null() {
-                unsafe { DestroyWindow(p) };
-            }
+        if self.view_split.is_markdown_live() {
+            self.drop_live_previews();
         }
-        let on = self.view_split.toggle_tab_split(self.cur, self.docs.len());
-        let sec = self.view_split.secondary_tab();
-        unsafe {
-            for (k, d) in self.docs.iter().enumerate() {
-                if k != self.cur && Some(k) != sec {
-                    ShowWindow(d.edit, SW_HIDE);
-                }
-            }
-            if on {
-                if let Some(s) = sec {
-                    self.destroy_split_clone_edit();
-                    if s < self.docs.len() {
-                        ShowWindow(self.docs[s].edit, SW_SHOW);
-                    }
-                } else if self.view_split.is_same_doc() {
-                    self.ensure_split_clone_edit();
-                }
-            } else {
-                self.destroy_split_clone_edit();
-            }
-            ShowWindow(self.edit(), SW_SHOW);
+        self.view_split.toggle_tab_split(self.cur, self.docs.len());
+        if self.view_split.is_same_doc() {
+            self.ensure_split_clone_edit();
         }
-        self.layout();
-        self.fit_scrollbars();
-        self.invalidate_chrome();
+        self.apply_split_visibility();
     }
 
     fn splitter_rect(&self) -> RECT {
@@ -2509,7 +2511,8 @@ impl App {
             None
         } else if let Some(kind) = self.docs.get(self.cur).and_then(|d| d.image_kind) {
             if !self.image_view().is_null() {
-                Some(if kind.is_svg() { ModeButton::ViewCode } else { ModeButton::ViewHex })
+                let packed = self.doc().path.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".svgz"));
+                Some(if kind.is_svg() && !packed { ModeButton::ViewCode } else { ModeButton::ViewHex })
             } else {
                 Some(ModeButton::ViewImage)
             }
@@ -3262,7 +3265,7 @@ impl App {
                     &[(tr.dlg_update_now, IDOK), (tr.dlg_later, IDCANCEL)],
                 ) == IDOK
                 {
-                    if !self.confirm_close_all() {
+                    if !self.confirm_close(true) {
                         return;
                     }
                     if update::launch_updater(self.hwnd, &tag, &version, &url) {
@@ -3558,10 +3561,7 @@ impl App {
         let mut pending: Vec<(usize, u64)> = Vec::new();
         for (idx, d) in self.docs.iter_mut().enumerate() {
             let modified = unsafe { SendMessageW(d.edit, EM_GETMODIFY, 0, 0) != 0 };
-            // A hex dump, a decoded binary or the empty editor behind a gate is not
-            // kept: it would come back as editable text of that file.
-            let has_unsaved = (d.kind == DocKind::Text || d.kind == DocKind::Markdown) && !d.binary_readonly && !d.image_hex_readonly && d.gate.is_null();
-            let needs_buf = has_unsaved && (modified || (d.path.is_none() && !d.shadow.is_empty()));
+            let needs_buf = d.session_keeps() && (modified || (d.path.is_none() && !d.shadow.is_empty()));
             let mut sel_start: u32 = 0;
             let mut sel_end: u32 = 0;
             unsafe {
@@ -3588,6 +3588,7 @@ impl App {
                     sel_end: sel_end as usize,
                     first_visible_line,
                     buffer_file,
+                    stamp: d.disk_stamp,
                 });
             }
             let _ = idx;
@@ -3642,7 +3643,9 @@ impl App {
         let Some(snap) = session::load_snapshot_from(&dir) else { return };
         let mut restored = 0usize;
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
-        for t in &snap.tabs {
+        // The tab to show. A tab that does not come back moves the numbers of the next ones.
+        let mut active = 0usize;
+        for (k, t) in snap.tabs.iter().enumerate() {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
                     if restored > 0 || !self.is_pristine(self.cur) {
@@ -3665,12 +3668,10 @@ impl App {
                     let d = self.doc_mut();
                     d.session_id = t.id;
                     d.path = t.path.clone();
-                    // Stamp the file as it is now, so an external edit after
-                    // this restore is detected (and a save never replaces one
-                    // silently). The stamp is not stored in the session, so
-                    // an edit made while RENotepad was closed stays unseen
-                    // until the next save asks about it by its own check.
-                    d.disk_stamp = t.path.as_deref().and_then(file_stamp);
+                    // The stamp of the draft's own file: an edit that another program
+                    // made while RENotepad was closed asks before a save replaces it.
+                    // A session of an older version has none: the file as it is now.
+                    d.disk_stamp = t.stamp.or_else(|| t.path.as_deref().and_then(file_stamp));
                     d.encoding = t.encoding;
                     d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
                     d.shadow = utf16;
@@ -3688,12 +3689,22 @@ impl App {
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
+                    if k <= snap.active_tab {
+                        active = self.cur;
+                    }
                     continue;
                 }
             }
             if let Some(ref p) = t.path {
                 if std::path::Path::new(p).exists() {
                     self.open_path(p, None);
+                    if !self.doc().path.as_deref().is_some_and(|q| q.eq_ignore_ascii_case(p)) {
+                        continue; // it did not open: the active tab is another file
+                    }
+                    // The user opened the same bytes in another encoding than the detected one.
+                    if self.doc().encoding != t.encoding && t.stamp.is_some() && t.stamp == self.doc().disk_stamp && !self.view_only() && !self.overlay_active() {
+                        self.load(p, Some(t.encoding));
+                    }
                     let len = self.doc().shadow.len();
                     let s = t.caret.min(len);
                     let end = t.sel_end.min(len).max(s);
@@ -3707,12 +3718,14 @@ impl App {
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
+                    if k <= snap.active_tab {
+                        active = self.cur;
+                    }
                 }
             }
         }
         if restored > 0 {
-            let target = snap.active_tab.min(self.docs.len().saturating_sub(1));
-            self.switch_to(target);
+            self.switch_to(active);
             for (tab_idx, first_line) in restored_scrolls {
                 if first_line > 0 && tab_idx < self.docs.len() {
                     let e = self.docs[tab_idx].edit;
@@ -3920,6 +3933,12 @@ impl App {
         }
         let prev_cur = self.cur;
         self.cur = i;
+        if self.view_split.is_markdown_live() && !self.live_preview_fits(i) {
+            // A viewer takes the whole place: the split ends.
+            unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
+            self.view_split.close();
+            self.drop_live_previews();
+        }
         self.view_split.on_active_tab_changed(prev_cur, i, self.docs.len());
         if self.view_split.is_same_doc() { self.ensure_split_clone_edit(); }
         if self.view_split.is_markdown_live() && self.docs[i].preview.is_null() {
@@ -4067,14 +4086,15 @@ impl App {
         true
     }
 
-    /// Ask about every modified tab; false = cancelled, or already asking.
-    fn confirm_close_all(&mut self) -> bool {
+    /// Ask about every modified tab, or (`all` false) only about those that the
+    /// session does not keep; false = cancelled, or already asking.
+    fn confirm_close(&mut self, all: bool) -> bool {
         if CLOSING.with(|c| c.replace(true)) {
             return false;
         }
         let mut ok = true;
         for i in 0..self.docs.len() {
-            if self.doc_modified(i) {
+            if self.doc_modified(i) && (all || !self.docs[i].session_keeps()) {
                 self.switch_to(i);
                 if !self.check_save() {
                     ok = false;
@@ -4084,19 +4104,6 @@ impl App {
         }
         CLOSING.with(|c| c.set(false));
         ok
-    }
-
-    /// Ask about every image tab with unsaved edits; false = cancelled.
-    fn confirm_close_images(&mut self) -> bool {
-        for i in 0..self.docs.len() {
-            if !self.docs[i].image_view.is_null() && self.doc_modified(i) {
-                self.switch_to(i);
-                if !self.check_save() {
-                    return false;
-                }
-            }
-        }
-        true
     }
 
     fn quit(&mut self) {
@@ -4214,8 +4221,7 @@ impl App {
         if !d.preview.is_null() {
             match d.kind {
                 DocKind::Rtf => {
-                    let raw = String::from_utf16_lossy(&get_edit_text(d.edit));
-                    preview::render_rtf_stream(d.preview, raw.as_bytes());
+                    preview::render_rtf_stream(d.preview, &preview::rtf_bytes(&get_edit_text(d.edit), d.encoding));
                 }
                 DocKind::Docx => {
                     if let Some(ref doc) = d.docx_doc {
@@ -4481,15 +4487,14 @@ impl App {
     }
 
     fn toggle_image_view(&mut self) {
-        let Some(kind) = self.doc().image_kind else { return };
-        let Some(path) = self.doc().path.clone() else { return };
+        // The other view reads the file, so unsaved edits of this one would be
+        // lost: ask. Save can give the tab another path and kind.
+        if self.doc().image_kind.is_none() || self.doc().path.is_none() || (self.modified() && !self.check_save()) {
+            return;
+        }
+        let (Some(kind), Some(path)) = (self.doc().image_kind, self.doc().path.clone()) else { return };
         if !self.image_view().is_null() {
-            // The hex or code view reads the file: unsaved edits would be lost.
-            if self.modified() && !self.check_save() {
-                return;
-            }
-            let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
-            unsafe { DestroyWindow(iv) };
+            // Read first: a tab with no view and an empty editor could save it.
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {
@@ -4497,7 +4502,10 @@ impl App {
                     return;
                 }
             };
-            let (content, readonly) = if kind.is_svg() {
+            let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
+            unsafe { DestroyWindow(iv) };
+            // An .svgz is compressed: its bytes are not code to read or to edit.
+            let (content, readonly) = if kind.is_svg() && !bytes.starts_with(&[0x1F, 0x8B]) {
                 let enc = encoding::detect(&bytes);
                 let mut c = encoding::decode(&bytes, enc);
                 nul_to_space(&mut c);
@@ -4526,18 +4534,17 @@ impl App {
             self.doc_mut().image_hex_readonly = readonly;
             self.switch_to(self.cur);
         } else {
-            let bytes = if kind.is_svg() {
-                String::from_utf16_lossy(&get_edit_text(self.edit())).into_bytes()
-            } else {
-                match std::fs::read(&path) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.error(&format!("{path}\n{e}"));
-                        return;
-                    }
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.error(&format!("{path}\n{e}"));
+                    return;
                 }
             };
-            unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
+            unsafe {
+                SendMessageW(self.edit(), EM_SETREADONLY, 0, 0);
+                SendMessageW(self.edit(), EM_SETMODIFY, 0, 0);
+            }
             self.doc_mut().image_hex_readonly = false;
             self.doc_mut().image_view = image_view::create(self.hwnd, kind, &bytes, &path);
             self.switch_to(self.cur);
@@ -5501,6 +5508,7 @@ impl App {
                     } else if self.view_split.is_markdown_live() {
                         self.view_split.close();
                         self.set_preview(false);
+                        self.drop_live_previews();
                     } else {
                         self.set_preview(self.preview().is_null());
                     }
@@ -6660,7 +6668,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_COPYDATA => {
             if lparam != 0 {
                 let cds = &*(lparam as *const COPYDATASTRUCT);
-                if cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                // During a dialog the answer belongs to the tab that asked, so no other tab may
+                // come to the front: the sender opens a window of its own.
+                if windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(payload) = ipc::decode_payload(bytes) {
                         let forced = if payload.force_ansi {
@@ -6670,6 +6680,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         } else {
                             None
                         };
+                        // The sender waits 3 s for the answer: a question or a slow file takes longer,
+                        // and it would open the same files again.
+                        ReplyMessage(1);
                         for p in &payload.paths {
                             let path = std::path::Path::new(p);
                             if path.is_dir() {
@@ -6677,7 +6690,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             } else if path.exists() {
                                 a.open_path(p, forced);
                             } else {
-                                a.open_from_command_line(p, forced);
+                                a.open_from_command_line(p, forced); // Cancel: this window stays
                             }
                         }
                         if IsIconic(hwnd) != 0 {
@@ -6740,19 +6753,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_CLOSE => {
             if a.settings.autosave {
-                // The session keeps text, not pixels: unsaved image edits still ask.
-                if !a.confirm_close_images() {
+                // The session keeps text, not pixels: unsaved edits of an image,
+                // a PDF or an SVG's code still ask.
+                if !a.confirm_close(false) {
                     return 0;
                 }
                 KillTimer(hwnd, AUTOSAVE_TIMER);
                 a.flush_session();
+                // The session could not be written (disk full, no access): ask about the texts too.
+                if a.session_dirty && !a.confirm_close(true) {
+                    return 0;
+                }
                 a.quit();
-            } else if a.confirm_close_all() {
+            } else if a.confirm_close(true) {
                 a.quit();
             }
             0
         }
-        WM_QUERYENDSESSION => a.confirm_close_all() as isize,
+        WM_QUERYENDSESSION => a.confirm_close(true) as isize,
         WM_ENDSESSION => {
             if wparam != 0 {
                 if a.settings.autosave {
