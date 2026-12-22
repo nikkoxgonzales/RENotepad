@@ -5,6 +5,9 @@
 # Save in a split view, the Save button of the close question, a session
 # restore, the "open anyway?" card, /A and /W, and a file that its viewer
 # cannot read. Then: real edits of text, CSV and RTF still save.
+# Then the features that can reach a file or an editor another way: Command
+# search, Reopen closed tab, trim on save with .editorconfig, Convert indentation
+# and Tab, the pane headers, a tab or a file shown in a split pane.
 # (PDF and image edits: pdf_ribbon.ps1 and image_edit.ps1. Reload: viewer_reload.ps1.)
 # Usage: pwsh tests/ui/viewer_save.ps1 [-Exe target\release\RENotepad.exe] [-Only XLSX]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$Only = '*')
@@ -32,7 +35,74 @@ function Make-Ods($out) {
   $z.Dispose()
 }
 
-$script:src = $null; $script:file = $null
+# One feature, on a new window: `$do` runs it, then the hidden editor, the view and the file are as before.
+function Hidden($main) { Text ([T.VR]::Find($main, 'Edit', $false)) }
+function Feature($name, $do) {
+  $script:m = Open $script:file $script:switches; Show-Ghost $m; if ($script:hex) { Cmd $m 54 }
+  $v = $script:view; Check "$($script:kind): ${name}: starts in its view" (Wait-View $m $v) $v; $t = Hidden $m
+  & $do; Cancel-All
+  $want = if ($name -like 'reopen*') { $k.V } else { $v } # a reopened tab opens as the file does
+  Check "$($script:kind): ${name}: the view stays" (Wait-View $m $want) $want
+  if ($name -notmatch 'pane|reopen') { Check "$($script:kind): ${name}: the text behind the view stays" ((Hidden $m) -ceq $t) $true }
+  [T.VR]::Modified($m, $true); Send $m 4; Same "$name, then Save" $script:switches
+  Close-App
+}
+function Tab-Hook($what, $tab = 0) { [Q]::PostMessageW($m, 0x8000 + 71, [IntPtr]$what, [IntPtr]$tab) | Out-Null; Start-Sleep -Milliseconds 500 }
+function Header($pane, $op) { [int64][Q]::SendMessageW($m, 0x8000 + 64, [IntPtr]$pane, [IntPtr]$op) }
+function Click($at) { foreach ($msg in 0x201, 0x202) { [Q]::PostMessageW($m, $msg, [IntPtr]0, [IntPtr]$at) | Out-Null }; Start-Sleep -Milliseconds 400 }
+# View > Command search, the query, Enter on the first row.
+function Search-Run($query) {
+  [Q]::PostMessageW($m, $WM_COMMAND, [IntPtr]168, [IntPtr]::Zero) | Out-Null
+  $box = Wait-Top $script:p.Id 'RENotepadQuickOpen' ([NullString]::Value); Start-Sleep -Milliseconds 300
+  $q = [Q]::GetDlgItem($box, 201); [Q]::SendMessageW($q, 0x0C, [IntPtr]::Zero, $query) | Out-Null; Start-Sleep -Milliseconds 200
+  $l = [Q]::GetDlgItem($box, 202); $n = [int][Q]::SendMessageW($l, 0x18A, [IntPtr]0, [IntPtr]::Zero); $sb = New-Object Text.StringBuilder ([math]::Max($n, 0) + 1)
+  [Q]::SendMessageW($l, 0x189, [IntPtr]0, $sb) | Out-Null; $script:row = ($sb.ToString() -split "`t")[0]
+  [Q]::PostMessageW($q, 0x100, [IntPtr]13, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 500
+  if ([Q]::Top($script:p.Id, 'RENotepadQuickOpen', [NullString]::Value) -ne [IntPtr]::Zero) { [Q]::PostMessageW($q, 0x100, [IntPtr]27, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 300 }
+}
+function Features {
+  Settings 0
+  Feature 'Command search' {
+    foreach ($c in 'Duplicate line', 'Time/Date', 'Convert indentation to tabs') { Search-Run ">$c" }
+    Search-Run '>Save'; Check "$($script:kind): Command search found Save" $script:row 'Save'
+  }
+  Feature 'reopen a closed tab' { Cmd $m 1; Tab-Hook 1 0; Cmd $m 167; Cancel-All }
+  Feature 'convert indentation and Tab' {
+    foreach ($id in 164, 163, 158) { Cmd $m $id }
+    $e = [T.VR]::Find($m, 'Edit', $false); [Q]::SendMessageW($e, 0xB1, [IntPtr]0, [IntPtr](-1)) | Out-Null
+    if ($script:view -eq 'text') { [Q]::PostMessageW($e, 0x102, [IntPtr]9, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 300 }
+    foreach ($id in 161, 160) { Cmd $m $id }
+  }
+  Feature 'pane headers' {
+    Cmd $m 1; Cmd $m 83; Check "$($script:kind): two panes" ((Header 1 0) -ne 0) $true
+    Click (Header 0 5); Click (Header 1 5) # each title takes the focus
+    $at = 0; foreach ($i in 0, 1) { Click (Header $i 5); if ((Title $m) -like "*$([IO.Path]::GetFileName($script:file))*") { $at = 1 - $i } }
+    Click (Header $at 0) # close the pane of the other tab
+  }
+  Feature 'a tab dropped on a pane' {
+    Cmd $m 1; Cmd $m 83; $h = Header 1 5; $x = $h -band 0xFFFF; $y = ($h -shr 16) + 80
+    [Q]::SendMessageW($m, 0x8000 + 63, [IntPtr](($y -shl 16) -bor $x), [IntPtr]0x100) | Out-Null; Start-Sleep -Milliseconds 400
+    Cmd $m 82
+  }
+  if (-not $script:switches -and -not $script:hex) {
+    # What a file drop on a pane does, by the folder pane's Display in split view.
+    Feature 'a file opened in a pane' {
+      Close-App; Settings 0; $d2 = Join-Path $Dir 'one'; Remove-Item $d2 -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $d2 | Out-Null
+      $script:keep = $script:file; $script:file = Join-Path $d2 ([IO.Path]::GetFileName($keep)); Copy-Item $script:src $script:file
+      $script:m = Open $d2; Show-Ghost $m; $tree = [T.VR]::Find($m, 'SysTreeView32', $true)
+      $it = [Q]::SendMessageW($tree, 0x110A, [IntPtr]0, [IntPtr]::Zero); [Q]::SendMessageW($tree, 0x110B, [IntPtr]9, $it) | Out-Null
+      Cmd $m 217
+    }
+    $script:file = $script:keep
+  }
+  # Trim on save by the setting and by .editorconfig, with a last line break asked for.
+  Set-ItemProperty $TestKey fTrimOnSave 1 -Type DWord
+  $ec = Join-Path (Split-Path $script:file) '.editorconfig'; [IO.File]::WriteAllText($ec, "root = true`n[*]`ntrim_trailing_whitespace = true`ninsert_final_newline = true`nend_of_line = lf`ncharset = utf-16le`n")
+  Feature 'trim on save' { Send $m 4; Same 'trim on save' $script:switches }
+  Remove-Item $ec
+}
+
+$script:src = $null; $script:file = $null; $script:switches = $null; $script:hex = $false; $script:view = $null
 # Each check compares with the original bytes. After damage it puts them back and
 # starts again: the app asks before it saves over a file that changed under it,
 # and that question would hide damage by the next way to save.
@@ -75,11 +145,15 @@ try {
   Make-Ods (Join-Path $Fix 'made.ods')
   Copy-Item (Join-Path $PSScriptRoot '..\..\assets\RENotepad.ico') (Join-Path $Fix 'app.ico')
   [IO.File]::WriteAllText((Join-Path $Fix 'broken.png'), 'not an image')
+  # Spaces and tabs at the line ends are data in these two.
+  [IO.File]::WriteAllText((Join-Path $Fix 'spaces.tsv'), "a`tb`tc`r`n1`t`t`r`n2`tx  `t`r`n   `t`t")
+  [IO.File]::WriteAllText((Join-Path $Fix 'spaces.rtf'), "{\rtf1\ansi one `r`ntwo\par`r`n`tthree }")
   [IO.File]::WriteAllBytes((Join-Path $Fix 'data.bin'), [byte[]](0..255 + 0..255))
   $kinds = @(
     @{ N = 'XLSX'; F = 'xlsx-small.xlsx'; V = 'table'; Bin = 1 }, @{ N = 'XLS'; F = 'packed.xls'; V = 'table'; Bin = 1 }, @{ N = 'ODS'; F = 'made.ods'; V = 'table'; Bin = 1 }
     @{ N = 'DOCX'; F = 'docx-small.docx'; V = 'preview'; Bin = 1 }, @{ N = 'ZIP'; F = 'zip-small.zip'; V = 'table'; Bin = 1 }
     @{ N = 'CSV'; F = 'csv-small.csv'; V = 'table' }, @{ N = 'RTF'; F = 'rtf-small.rtf'; V = 'preview' }, @{ N = 'PDF'; F = 'pdf-small.pdf'; V = 'pdf' }
+    @{ N = 'TSV'; F = 'spaces.tsv'; V = 'table'; Text = 1 }, @{ N = 'RTF spaces'; F = 'spaces.rtf'; V = 'preview'; Text = 1 }
     @{ N = 'SVG'; F = 'svg-small.svg'; V = 'image' }, @{ N = 'GIF'; F = 'image-small.gif'; V = 'image'; Bin = 1 }, @{ N = 'WEBP'; F = 'packed.webp'; V = 'image'; Bin = 1 }
     @{ N = 'TIFF'; F = 'packed.tif'; V = 'image'; Bin = 1 }, @{ N = 'ICO'; F = 'app.ico'; V = 'image'; Bin = 1 }, @{ N = 'HEIC'; F = 'packed.heic'; V = 'image'; Bin = 1 }
     @{ N = 'broken image'; F = 'broken.png'; V = 'image' }
@@ -88,7 +162,7 @@ try {
   foreach ($k in $kinds | ? { $_.N -like $Only }) {
     $script:kind = $k.N; $script:src = Join-Path $Fix $k.F
     $script:file = Join-Path $Dir "t$([IO.Path]::GetExtension($k.F))"; Copy-Item $src $file -Force
-    $ownsText = $k.N -in 'CSV', 'RTF' # the editor behind the viewer holds the file's text
+    $ownsText = $k.N -in 'CSV', 'RTF' -or $k.Text # the editor behind the viewer holds the file's text
 
     Settings 0
     $m = Open $file
@@ -148,6 +222,9 @@ try {
       }
     }
     $env:RENOTEPAD_LARGE_FILE_BYTES = $null
+    $script:view = $k.V; Features
+    if ($k.N -eq 'XLSX') { $script:kind = 'XLSX /A'; $script:switches = '/A'; $script:view = 'text'; Features; $script:kind = $k.N; $script:switches = $null }
+    if ($k.N -eq 'GIF') { $script:kind = 'GIF hex'; $script:hex = $true; $script:view = 'text'; Features; $script:kind = $k.N; $script:hex = $false }
     if ($k.N -eq 'binary') {
       $m = Open $file; $g = [T.VR]::Find($m, 'RENotepadGate', $true)
       [Q]::PostMessageW($m, 0x800B, $g, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 700

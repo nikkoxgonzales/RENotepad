@@ -184,6 +184,12 @@ impl App {
             || !d.gate.is_null()
     }
 
+    /// Nothing in this tab's editor may change: it is hidden and empty, or a
+    /// hex dump or a decoded binary to look at.
+    pub(super) fn view_only(&self) -> bool {
+        self.no_text() || self.doc().binary_readonly || self.doc().image_hex_readonly
+    }
+
     pub(super) fn load_image(&mut self, path: &str, kind: image_view::ImageKind) -> bool {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
@@ -728,7 +734,12 @@ impl App {
     /// and column where it can.
     fn apply_save_fixups(&mut self, path: &str) {
         let d = self.doc();
-        if d.large_mode || d.binary_readonly || d.image_hex_readonly || self.edit().is_null() {
+        if d.large_mode || self.view_only() || self.edit().is_null() {
+            return;
+        }
+        // Spaces and tabs at a line end are data here: the last cells of a CSV
+        // or TSV row, a space between two words of an RTF text.
+        if matches!(route_doc_kind(path), DocKind::Csv | DocKind::Rtf) {
             return;
         }
         let same = d.path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path));

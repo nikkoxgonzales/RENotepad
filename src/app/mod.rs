@@ -2280,7 +2280,10 @@ impl App {
         let zoom = self.doc().zoom;
         let clone = self.make_edit(&text, (0, 0), false, zoom);
         self.split_clone_edit = clone;
-        unsafe { ShowWindow(clone, SW_SHOW) };
+        unsafe {
+            SendMessageW(clone, EM_SETREADONLY, self.view_only() as usize, 0);
+            ShowWindow(clone, SW_SHOW);
+        }
     }
 
     fn sync_split_edit(&mut self, from_right: bool) {
@@ -3301,6 +3304,11 @@ impl App {
     /// to the history by `route`. Undo and redo put back the exact text, so
     /// for them the control does not convert line breaks.
     fn put_text(&mut self, range: Option<(usize, usize)>, with: &[u16], route: Route) {
+        // Each edit command ends here. EM_REPLACESEL ignores ES_READONLY, and
+        // a menu, Command search or Tab can reach a tab that is not text.
+        if self.view_only() {
+            return;
+        }
         let e = self.edit();
         let mut t = with.to_vec();
         t.push(0);
