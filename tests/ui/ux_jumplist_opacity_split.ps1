@@ -353,7 +353,8 @@ try {
   Check 'undo via ctx menu clears modified flag at save point' ((Title $main3).StartsWith('*')) $false
   # Seed the pane, then exercise Delete/Cut from its context menu.
   Type-Text $rp 'CTX_SEED_55'
-  [Q]::SendMessageW($rp, 0xB1, [IntPtr]0, [IntPtr]4) | Out-Null
+  $at = (Text $rp).IndexOf('CTX_') # the pane holds its file's text before the seed
+  [Q]::SendMessageW($rp, 0xB1, [IntPtr]$at, [IntPtr]($at + 4)) | Out-Null
   CtxCmd $p3 $rp 3 | Out-Null # Delete
   Check 'delete via ctx menu removes selection' ((Text $rp) -notmatch 'CTX_') $true
   CtxCmd $p3 $rp 7 | Out-Null # Undo
