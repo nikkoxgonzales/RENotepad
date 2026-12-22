@@ -275,8 +275,10 @@ mod tests {
         ]);
         let zh = split_menus(&ZH_CN);
         assert!(zh.iter().any(|c| c.name == "显示分屏视图按钮"));
-        // zh-CN names the menu item "拆分视图（左右并排）" (the submenu and the button: "分屏视图").
-        let first = filter(&zh, "拆分视图", 10)[0];
+        // zh-CN names the menu item, the submenu and the button all "分屏视图".
+        assert!(zh.iter().any(|c| c.name == "分屏视图（左右并排）"), "zh-CN: the View item says 分屏视图");
+        assert!(!zh.iter().any(|c| c.name.contains("拆分视图")), "zh-CN: no second name for the split");
+        let first = filter(&zh, "分屏视图（左右并排）", 10)[0];
         assert_eq!(zh[first].id, 81, "zh-CN: the split view item first");
     }
 

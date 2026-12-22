@@ -199,7 +199,6 @@ const TAIL_TIMER: usize = 8;
 const AUTOSAVE_TIMER: usize = 9;
 const LIVE_PREVIEW_TIMER: usize = 10;
 const STARTUP_DEFER_TIMER: usize = 11;
-const SMOOTH_SCROLL_TIMER: usize = 12;
 /// The folder pane filter waits this long after the last key before it filters.
 const FILTER_TIMER: usize = 13;
 const FILTER_DEBOUNCE_MS: u32 = 100;
@@ -241,6 +240,10 @@ const WM_CHECK_EXTERNAL: u32 = WM_APP + 7;
 /// tooltip under the button at once (a tracking tool, for screenshots): no real
 /// cursor is over the window, so the hover delay never ends. The next hover change hides it.
 const WM_CHROME_TIP: u32 = WM_APP + 62;
+/// One display frame of smooth scrolling, from `smooth_scroll::FrameClock`.
+const WM_SMOOTH_FRAME: u32 = WM_APP + 73;
+/// Test probe of the live split preview (`test_preview`), for tests/ui/scroll_pacing.ps1.
+const WM_PREVIEW_TEST: u32 = WM_APP + 74;
 /// The id of the one tool of the chrome tooltip.
 const CHROME_TIP_ID: usize = 1;
 /// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
@@ -325,6 +328,17 @@ pub(crate) fn route_doc_kind(path: &str) -> DocKind {
     DocKind::Text
 }
 
+/// What the last Markdown render of a tab's preview showed.
+#[derive(Default)]
+struct PreviewMap {
+    /// The editor text that it rendered.
+    src: Vec<u16>,
+    /// (source line, character position) of each block.
+    blocks: Vec<(u32, i32)>,
+    /// (rev, caret line) at the last caret event, for `preview_follow_caret`.
+    follow: Option<(u64, u32)>,
+}
+
 struct Doc {
     edit: HWND,
     kind: DocKind,
@@ -359,6 +373,8 @@ struct Doc {
     follow_tail: bool,
     /// Monotonic edit revision; invalidates the viewport span cache.
     rev: u64,
+    /// The block map of the last Markdown preview render, for scroll anchoring.
+    pmap: PreviewMap,
     /// Stable per-tab ID used for session recovery buffer filenames.
     session_id: u64,
     /// Last edit revision flushed to the session recovery buffer.
@@ -589,6 +605,7 @@ pub struct App {
     pending_startup_root: Option<std::path::PathBuf>,
     pending_shell_recent: Vec<String>,
     smooth_scroll: smooth_scroll::SmoothScroller,
+    frame_clock: smooth_scroll::FrameClock,
     /// The tooltip of the chrome buttons (issue #124): one tool that follows the hovered button.
     chrome_tip: HWND,
     /// The text that the tooltip shows now, kept alive for TTN_GETDISPINFOW.
@@ -694,6 +711,7 @@ impl App {
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            frame_clock: smooth_scroll::FrameClock::default(),
             chrome_tip: std::ptr::null_mut(),
             chrome_tip_text: Vec::new(),
             chrome_tip_title: String::new(),
@@ -817,6 +835,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             pending_startup_root: None,
             pending_shell_recent: Vec::new(),
             smooth_scroll: smooth_scroll::SmoothScroller::default(),
+            frame_clock: smooth_scroll::FrameClock::default(),
             chrome_tip: std::ptr::null_mut(),
             chrome_tip_text: Vec::new(),
             chrome_tip_title: String::new(),
@@ -3699,7 +3718,7 @@ impl App {
         hist.reset();
         let session_id = self.alloc_session_id();
         let indent = self.default_indent();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default() });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -3747,10 +3766,8 @@ impl App {
     }
 
     fn cancel_smooth_scroll(&mut self) {
-        if self.smooth_scroll.is_active() {
-            unsafe { KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER) };
-            self.smooth_scroll.cancel();
-        }
+        self.frame_clock.stop();
+        self.smooth_scroll.cancel();
     }
 
     fn start_smooth_wheel(&mut self, hwnd: HWND, wheel_delta: i16, is_pixel_mode: bool) -> bool {
@@ -3800,7 +3817,7 @@ impl App {
             let pixels_per_line = (20.0 * (self.dpi as f64) / 96.0).max(16.0);
             let delta = smooth_scroll::wheel_delta_to_steps(wheel_delta, lines_per_notch, pixels_per_line, is_pixel_mode);
             if self.smooth_scroll.start_or_accumulate(hwnd, is_pixel_mode, current, delta, min_pos, max_pos) {
-                SetTimer(self.hwnd, SMOOTH_SCROLL_TIMER, smooth_scroll::SMOOTH_SCROLL_INTERVAL_MS, None);
+                self.frame_clock.start(self.hwnd, WM_SMOOTH_FRAME);
             }
             true
         }
@@ -3810,7 +3827,7 @@ impl App {
         const EM_GETSCROLLPOS: u32 = WM_USER + 221;
         const EM_SETSCROLLPOS: u32 = WM_USER + 222;
         let Some((hwnd, is_pixel_mode, new_pos, still_active)) = self.smooth_scroll.step_now() else {
-            unsafe { KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER) };
+            self.frame_clock.stop();
             return;
         };
         unsafe {
@@ -3821,11 +3838,11 @@ impl App {
             if is_pixel_mode {
                 let mut pt = POINT { x: 0, y: 0 };
                 SendMessageW(hwnd, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
-                pt.y = new_pos.round().max(0.0) as i32;
+                pt.y = smooth_scroll::shown_and_rest(new_pos).0.max(0);
                 SendMessageW(hwnd, EM_SETSCROLLPOS, 0, &pt as *const POINT as isize);
             } else {
                 let cur = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
-                let want = new_pos.round().max(0.0) as i32;
+                let want = smooth_scroll::shown_and_rest(new_pos).0.max(0);
                 let diff = want - cur;
                 if diff != 0 {
                     SendMessageW(hwnd, EM_LINESCROLL, 0, diff as isize);
@@ -3833,7 +3850,7 @@ impl App {
                 }
             }
             if !still_active {
-                KillTimer(self.hwnd, SMOOTH_SCROLL_TIMER);
+                self.frame_clock.stop();
             }
         }
     }
@@ -4153,9 +4170,12 @@ impl App {
         self.switch_to(self.cur);
     }
 
-    /// Show tab `i`'s text in its preview, at the preview's width.
-    fn render_preview(&self, i: usize) {
-        let d = &self.docs[i];
+    /// Show tab `i`'s text in its preview, at the preview's width. A Markdown
+    /// re-render keeps the block at the top of the view at the same y: the
+    /// block's source line, moved by the lines that the edit added or removed
+    /// above it, finds it in the new render (`preview::remap_line`).
+    fn render_preview(&mut self, i: usize) {
+        let d = &mut self.docs[i];
         if !d.preview.is_null() {
             match d.kind {
                 DocKind::Rtf => {
@@ -4169,15 +4189,58 @@ impl App {
                 }
                 _ => {
                     let dir = d.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
-                    let raw = String::from_utf16_lossy(&get_edit_text(d.edit));
-                    let text = if d.path.as_deref().is_some_and(org::is_org) {
-                        org::to_markdown(&raw)
+                    let src = get_edit_text(d.edit);
+                    let raw = String::from_utf16_lossy(&src);
+                    if d.path.as_deref().is_some_and(org::is_org) {
+                        // Org's Markdown has other lines than the file: no anchor.
+                        preview::render(d.preview, &org::to_markdown(&raw), dir, &d.details);
+                        d.pmap = PreviewMap::default();
                     } else {
-                        raw
-                    };
-                    preview::render(d.preview, &text, dir, &d.details);
+                        let anchor = preview::top_anchor(d.preview, &d.pmap.blocks).map(|a| preview::Anchor { line: preview::remap_line(&d.pmap.src, &src, a.line), y: a.y });
+                        d.pmap.blocks = preview::render_anchored(d.preview, &raw, dir, &d.details, anchor);
+                        d.pmap.src = src;
+                    }
                 }
             }
+        }
+    }
+
+    /// Follow the editor in the live split: when the caret moved to another line
+    /// without an edit (arrows, a click, Go to, Find) and that line's block is
+    /// outside the preview's view, scroll the preview to it. Typing never
+    /// scrolls the preview: there the anchor keeps its top block in place.
+    fn preview_follow_caret(&mut self, force: bool) -> bool {
+        if !self.view_split.is_markdown_live() || self.docs.is_empty() {
+            return false;
+        }
+        let line = unsafe {
+            let e = self.edit();
+            let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
+            SendMessageW(e, EM_FILELINEFROMCHAR, idx, 0).max(0) as u32
+        };
+        let d = &mut self.docs[self.cur];
+        let prev = d.pmap.follow.replace((d.rev, line));
+        if d.preview.is_null() || d.pmap.blocks.is_empty() {
+            return false;
+        }
+        let moved = matches!(prev, Some((rev, l)) if rev == d.rev && l != line);
+        if !(moved || force) {
+            return false;
+        }
+        preview::show_line(d.preview, &d.pmap.blocks, line)
+    }
+
+    /// WM_PREVIEW_TEST: 0 the source line of the live preview's top block, 1 its
+    /// y; 2 runs the caret follow as after a caret move (1 when it scrolled);
+    /// -1 when there is no block map.
+    fn test_preview(&mut self, what: usize) -> LRESULT {
+        let d = &self.docs[self.cur];
+        let top = if d.preview.is_null() { None } else { preview::top_anchor(d.preview, &d.pmap.blocks) };
+        match (what, top) {
+            (0, Some(a)) => a.line as LRESULT,
+            (1, Some(a)) => a.y as LRESULT,
+            (2, _) => self.preview_follow_caret(true) as LRESULT,
+            _ => -1,
         }
     }
 
@@ -4536,13 +4599,15 @@ impl App {
         }
         self.explorer.apply_theme();
         self.style_chrome_tip();
-        for (i, d) in self.docs.iter().enumerate() {
-            theme::apply_control(d.edit, "DarkMode_Explorer");
-            if !d.preview.is_null() {
-                theme::apply_control(d.preview, "DarkMode_Explorer");
-                self.pad_edit(d.preview);
+        for i in 0..self.docs.len() {
+            let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
+            theme::apply_control(edit, "DarkMode_Explorer");
+            if !preview.is_null() {
+                theme::apply_control(preview, "DarkMode_Explorer");
+                self.pad_edit(preview);
                 self.render_preview(i);
             }
+            let d = &self.docs[i];
             if !d.table_view.is_null() {
                 table_view::retheme(d.table_view);
             }
@@ -6268,10 +6333,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
-        WM_TIMER if wparam == SMOOTH_SCROLL_TIMER => {
+        WM_SMOOTH_FRAME => {
+            a.frame_clock.frame_taken();
             a.tick_smooth_scroll();
             0
         }
+        WM_PREVIEW_TEST => a.test_preview(wparam),
         WM_TIMER if wparam == FILTER_TIMER => {
             KillTimer(hwnd, FILTER_TIMER);
             a.explorer.start_filter();
@@ -6713,6 +6780,7 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
                 a.update_status();
+                a.preview_follow_caret(false);
                 let caret = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
                 a.doc_mut().hist.caret_moved(caret);
                 a.update_brackets();
@@ -7475,7 +7543,7 @@ mod tests {
         assert!(!e.is_null());
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default() };
+        let doc = super::Doc { edit: e, kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: "unsaved draft".encode_utf16().collect(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 7, session_id: 424242, saved_session_rev: 3, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() };
         super::set_edit_text(e, &"unsaved draft".encode_utf16().collect::<Vec<u16>>());
         unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
@@ -7505,7 +7573,7 @@ mod tests {
     fn pin_toggle_and_focus_sync_update_the_pinned_set() {
         let mut hist = super::undo::History::default();
         hist.reset();
-        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default() };
+        let doc = super::Doc { edit: std::ptr::null_mut(), kind: super::DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: super::Encoding::Utf8, path: Some(r"C:\Notes\Todo.txt".into()), zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: super::bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id: 1, saved_session_rev: 0, saved_top_line: None, indent: crate::lines::IndentStyle::TABS, indent_source: super::IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
         use super::jumplist::PinToggle;
         assert!(!app.active_pinned());

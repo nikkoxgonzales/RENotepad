@@ -15,7 +15,7 @@
 use crate::frontmatter::{self, Value};
 use crate::highlight;
 use crate::mdhtml::{self, Token};
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options as ParseOptions, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options as ParseOptions, Parser, Tag, TagEnd, TextMergeWithOffset};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -360,6 +360,9 @@ struct Writer<'a> {
     /// line by line stays linear instead of rescanning to EOF each line.
     html_pending: usize,
     note_saved: Option<NoteSaved>,
+    /// The block map for scroll anchoring: (source line, byte offset in `out`)
+    /// at the start of each block. None when the caller does not want it.
+    marks: Option<Vec<(u32, usize)>>,
 }
 
 impl<'a> Writer<'a> {
@@ -396,6 +399,29 @@ impl<'a> Writer<'a> {
             note_ref_index: HashMap::new(),
             html_pending: 0,
             note_saved: None,
+            marks: None,
+        }
+    }
+
+    /// Record that the block on source `line` starts here. Inside a footnote or
+    /// a table cell `out` is another buffer: no mark. A mark past the end (the
+    /// text of a closed `<details>` was cut off) moves back to the end, so the
+    /// marks stay in order. Two blocks on one line keep the inner (later) one.
+    fn mark(&mut self, line: u32) {
+        if self.note_saved.is_some() || self.cell.is_some() {
+            return;
+        }
+        let at = self.out.len();
+        let Some(m) = &mut self.marks else { return };
+        for x in m.iter_mut().rev() {
+            if x.1 <= at {
+                break;
+            }
+            x.1 = at;
+        }
+        match m.last_mut() {
+            Some(last) if last.0 == line => last.1 = at,
+            _ => m.push((line, at)),
         }
     }
 
@@ -1735,7 +1761,88 @@ fn alpha(mut n: u64) -> String {
 
 /// RTF for a Markdown document. Pure ASCII: everything else is a \u escape.
 pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
+    write_rtf(md, c, opts, false).0
+}
+
+/// A block of the preview for scroll anchoring: its first source line (0-based)
+/// and the number of paragraph, cell and row ends that RichEdit has before it
+/// (`preview::block_cps` turns that into a character position).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub line: u32,
+    pub units: u32,
+}
+
+/// `to_rtf`, and the block map: one entry for each block start, in source order.
+pub fn to_rtf_blocks(md: &str, c: &Colors, opts: &Options) -> (String, Vec<Block>) {
+    write_rtf(md, c, opts, true)
+}
+
+/// Counts the 0-based line of byte offsets that only go forward.
+struct LineCounter<'a> {
+    text: &'a [u8],
+    at: usize,
+    line: u32,
+}
+
+impl LineCounter<'_> {
+    fn line_of(&mut self, offset: usize) -> u32 {
+        let offset = offset.min(self.text.len());
+        if offset < self.at {
+            self.at = 0;
+            self.line = 0;
+        }
+        self.line += self.text[self.at..offset].iter().filter(|&&b| b == b'\n').count() as u32;
+        self.at = offset;
+        self.line
+    }
+}
+
+/// The paragraph, cell and row ends (`\par`, `\cell`, `\nestcell`, `\row`,
+/// `\nestrow`) in `rtf` before each byte offset of `at` (ascending). Each one is
+/// one end character in RichEdit's text. `{\nonesttables\par}` is for readers
+/// that have no nested tables: RichEdit skips it.
+fn rtf_units(rtf: &str, at: &[usize]) -> Vec<u32> {
+    let b = rtf.as_bytes();
+    let mut out = Vec::with_capacity(at.len());
+    let (mut i, mut units, mut k) = (0usize, 0u32, 0usize);
+    while i < b.len() && k < at.len() {
+        while k < at.len() && at[k] <= i {
+            out.push(units);
+            k += 1;
+        }
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let j = i + 1 + b[i + 1..].iter().take_while(|c| c.is_ascii_lowercase()).count();
+        if j == i + 1 {
+            i += 2; // \\, \{, \}, \' and the other control symbols
+            continue;
+        }
+        let word = &b[i + 1..j];
+        let end = match word {
+            b"cell" | b"nestcell" | b"row" | b"nestrow" => true,
+            b"par" => !rtf[..i].ends_with("\\nonesttables"),
+            _ => false,
+        };
+        if end && !b.get(j).is_some_and(u8::is_ascii_lowercase) {
+            units += 1;
+        }
+        i = j;
+    }
+    while out.len() < at.len() {
+        out.push(units);
+    }
+    out
+}
+
+fn write_rtf(md: &str, c: &Colors, opts: &Options, want_blocks: bool) -> (String, Vec<Block>) {
     let mut w = Writer::new(opts);
+    if want_blocks {
+        w.marks = Some(Vec::new());
+    }
+    let mut lines = LineCounter { text: md.as_bytes(), at: 0, line: 0 };
     let rgb = |v: u32| format!("\\red{}\\green{}\\blue{};", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF);
     let mut table = String::from(";");
     for v in [c.text, c.muted, c.link, c.code_bg, c.pre_bg, c.border, c.border_muted, c.mark] {
@@ -1753,7 +1860,10 @@ pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
     w.out.push_str("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}{\\f1\\fmodern Consolas;}}");
     w.out.push_str(&format!("{{\\colortbl{table}}}\n"));
     let (meta, body) = front_matter(md);
+    // The body is a slice of md: its offsets plus this are offsets in md.
+    let body_at = (body.as_ptr() as usize).saturating_sub(md.as_ptr() as usize).min(md.len());
     if let Some((text, yaml)) = meta.filter(|(t, _)| !t.is_empty()) {
+        w.mark(0);
         match yaml.then(|| frontmatter::parse(text)).flatten() {
             Some(v) => w.front_matter(&v),
             // TOML, or YAML that the subset cannot read: its text.
@@ -1761,7 +1871,31 @@ pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
         }
     }
     let po = ParseOptions::ENABLE_TABLES | ParseOptions::ENABLE_TASKLISTS | ParseOptions::ENABLE_STRIKETHROUGH | ParseOptions::ENABLE_FOOTNOTES | ParseOptions::ENABLE_GFM;
-    for ev in TextMergeStream::new(Parser::new_ext(body, po)) {
+    // Table and footnote depth: a block in them gets no mark (a table is
+    // written at its end, footnotes at the end of the document).
+    let (mut tables, mut notes) = (0u32, 0u32);
+    for (ev, range) in TextMergeWithOffset::new(Parser::new_ext(body, po).into_offset_iter()) {
+        let mark = w.marks.is_some()
+            && tables == 0
+            && notes == 0
+            && matches!(ev, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::List(_) | Tag::Item | Tag::Table(_) | Tag::HtmlBlock) | Event::Rule);
+        match &ev {
+            Event::Start(Tag::Table(_)) => tables += 1,
+            Event::End(TagEnd::Table) => tables = tables.saturating_sub(1),
+            Event::Start(Tag::FootnoteDefinition(_)) => notes += 1,
+            Event::End(TagEnd::FootnoteDefinition) => notes = notes.saturating_sub(1),
+            _ => {}
+        }
+        if mark {
+            let line = lines.line_of(body_at + range.start);
+            // Before the block's own output (an alert writes its title at its
+            // start), after the end of the paragraph before a rule. The space
+            // owed above a block is written by the block: the mark is above it.
+            if matches!(ev, Event::Rule) {
+                w.end();
+            }
+            w.mark(line);
+        }
         match ev {
             Event::Start(tag) => w.start(tag),
             Event::End(tag) => w.finish(tag),
@@ -1801,7 +1935,15 @@ pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
     }
     w.footnotes();
     w.out.push('}');
-    w.out
+    let blocks = match w.marks.take() {
+        Some(marks) => {
+            let at: Vec<usize> = marks.iter().map(|m| m.1.min(w.out.len())).collect();
+            let units = rtf_units(&w.out, &at);
+            marks.iter().zip(units).map(|(m, units)| Block { line: m.0, units }).collect()
+        }
+        None => Vec::new(),
+    };
+    (w.out, blocks)
 }
 
 /// Split YAML (`---` … `---` or `...`) or TOML (`+++` … `+++`) front matter off
