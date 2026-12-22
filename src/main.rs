@@ -6,6 +6,7 @@
 #![warn(clippy::large_stack_arrays)]
 
 mod app;
+mod arrows;
 mod assoc;
 mod bookmarks;
 mod chrome;

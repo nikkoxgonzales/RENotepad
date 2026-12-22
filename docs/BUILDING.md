@@ -74,7 +74,7 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/quick_open.rs`, `src/commands.rs` | Quick open and Command search |
 | `src/syntax.rs` | Syntax colors for config and code files |
 | `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs` | Encodings, text rules, line commands, JSON, undo |
-| `src/editorconfig.rs`, `src/whitespace.rs`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, bookmarks, Vim and Helix keys |
+| `src/editorconfig.rs`, `src/whitespace.rs`, `src/arrows.rs`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, Show arrows, bookmarks, Vim and Helix keys |
 | `src/session.rs`, `src/closed_tabs.rs` | Session restore, Reopen closed tab |
 | `src/pdf_view.rs`, `src/pdf_edit.rs` | PDF viewer and annotations |
 | `src/image_view.rs`, `src/image_view/`, `src/image_edit.rs`, `src/ribbon.rs` | Image and SVG viewer, image editor, ribbon |

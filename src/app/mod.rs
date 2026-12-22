@@ -175,6 +175,8 @@ const IDM_TRIM_ON_SAVE: u16 = 166;
 const IDM_REOPEN_TAB: u16 = 167;
 /// View › Command search...: Quick open with ">" typed.
 const IDM_COMMAND_SEARCH: u16 = 168;
+/// View › Show arrows.
+const IDM_SHOW_ARROWS: u16 = 169;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -579,6 +581,9 @@ pub struct App {
     /// what it was made for (base font, zoom numerator, denominator).
     syn_font: HFONT,
     syn_key: (usize, i32, i32),
+    /// Segoe UI Symbol at the size of `syn_font`, for the arrows that the editor
+    /// font does not have. Null until one shows.
+    arrow_font: HFONT,
     /// The memory bitmap of the colored paint: DC, bitmap, restored handle, width, height.
     paint_buf: paint::PaintBuf,
     /// Reusable gutter back buffer (kept across paints; released in WM_DESTROY).
@@ -704,6 +709,7 @@ impl App {
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
+            arrow_font: std::ptr::null_mut(),
             paint_buf: paint::PaintBuf::empty(),
             gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
@@ -828,6 +834,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             tree_had_focus: false,
             syn_font: std::ptr::null_mut(),
             syn_key: (0, 0, 0),
+            arrow_font: std::ptr::null_mut(),
             paint_buf: paint::PaintBuf::empty(),
             gutter_buf: chrome::GdiBackBuffer::empty(),
             word_hl_surf: paint::WordHlSurface::empty(),
@@ -1135,6 +1142,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_WRAP, tr.view_word_wrap);
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
+        add(view, IDM_SHOW_ARROWS, tr.view_show_arrows);
         add(view, IDM_FOLLOW_TAIL, tr.view_follow_tail);
         add(view, IDM_LINE_NUMBERS, tr.view_line_numbers);
         add(view, IDM_OUTLINE, tr.view_outline);
@@ -2737,6 +2745,10 @@ impl App {
             self.shown_title = t;
             self.invalidate_chrome();
             self.invalidate_split_panes();
+            // Save as or a rename to HTML, XML or Markdown: `-->` is no arrow there.
+            if self.arrows_for(self.edit()) {
+                unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
+            }
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
@@ -5106,6 +5118,7 @@ impl App {
             ck(IDM_WRAP, self.settings.wrap);
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
+            ck(IDM_SHOW_ARROWS, self.settings.show_arrows);
             ck(IDM_TRIM_ON_SAVE, self.settings.trim_on_save);
             en(IDM_FOLLOW_TAIL, self.doc().path.is_some());
             ck(IDM_FOLLOW_TAIL, self.doc().follow_tail);
@@ -5399,6 +5412,10 @@ impl App {
                 }
                 IDM_SHOW_WHITESPACE => {
                     self.settings.show_whitespace = !self.settings.show_whitespace;
+                    self.invalidate_editors();
+                }
+                IDM_SHOW_ARROWS => {
+                    self.settings.show_arrows = !self.settings.show_arrows;
                     self.invalidate_editors();
                 }
                 IDM_TRIM_ON_SAVE => self.settings.trim_on_save = !self.settings.trim_on_save,
@@ -6873,6 +6890,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 DeleteObject(a.syn_font);
                 a.syn_font = std::ptr::null_mut();
             }
+            if !a.arrow_font.is_null() {
+                DeleteObject(a.arrow_font);
+                a.arrow_font = std::ptr::null_mut();
+            }
             if !a.font.is_null() {
                 DeleteObject(a.font);
                 a.font = std::ptr::null_mut();
@@ -7143,7 +7164,8 @@ unsafe fn scroll_bits(hwnd: HWND, before: &ViewState, now: &ViewState) -> bool {
 /// word wrap on, to the end of its paragraph (a word can move down in it),
 /// and to the bottom when the line count changed. A selection change
 /// repaints the lines where it grew or shrank. A caret move with no selection
-/// changes no text pixels: only the bracket outline (`update_brackets`).
+/// changes no text pixels: only the bracket outline (`update_brackets`) and
+/// an arrow that the caret left or reached (`arrow_at`).
 unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, edited: bool) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
@@ -7184,6 +7206,15 @@ unsafe fn invalidate_changes(hwnd: HWND, before: &ViewState, after: &ViewState, 
             }
         }
     }
+    if !edited && a != b {
+        // The row of the arrow, not of the caret: at a wrap point they differ.
+        for c in [b.0, b.1, a.0, a.1] {
+            if let Some(s) = try_app().and_then(|app| app.arrow_at(hwnd, c as usize)) {
+                let y = y_of(line(s as u32));
+                band(y, y + lh);
+            }
+        }
+    }
 }
 
 /// F2 with Ctrl toggles a bookmark, plain F2 jumps to the next and Shift+F2
@@ -7198,6 +7229,7 @@ fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    let mut watch_arrows = false;
     if let Some(a) = try_app() {
         if msg == WM_IME_ENDCOMPOSITION_ && a.composing == hwnd {
             a.composing = std::ptr::null_mut();
@@ -7230,6 +7262,9 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     if a.whitespace_for(hwnd) {
                         a.paint_whitespace(hwnd, wparam as HDC, &rc);
                     }
+                    if a.arrows_for(hwnd) {
+                        a.paint_arrows(hwnd, wparam as HDC, &rc);
+                    }
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
                 }
@@ -7237,9 +7272,9 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }
-        } else if a.whitespace_for(hwnd) {
+        } else if (matches!(msg, WM_ERASEBKGND | WM_PAINT | WM_PRINTCLIENT) || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
-            // whitespace marks, double-buffered. A message that makes the
+            // whitespace marks and arrows, double-buffered. A message that makes the
             // control draw at once (typing in the clone) repaints it after.
             if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd {
                 return 1;
@@ -7251,7 +7286,12 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
-                a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                if a.whitespace_for(hwnd) {
+                    a.paint_whitespace(hwnd, wparam as HDC, &rc);
+                }
+                if a.arrows_for(hwnd) {
+                    a.paint_arrows(hwnd, wparam as HDC, &rc);
+                }
                 return r;
             }
             if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
@@ -7261,8 +7301,18 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 return r;
             }
         }
+        watch_arrows = a.settings.show_arrows && draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0;
     }
-    edit_messages(hwnd, msg, wparam, lparam)
+    let r = edit_messages(hwnd, msg, wparam, lparam);
+    // The control drew this message itself, because no arrow was in view. A
+    // paste, a load or a scroll to the caret can bring one in.
+    if watch_arrows && IsWindowVisible(hwnd) != 0 && try_app().is_some_and(|a| a.arrows_for(hwnd)) {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        if !SUPPRESS.with(|f| f.get()) && !matches!(msg, EM_REPLACESEL | EM_SETSEL | WM_SETTEXT) {
+            UpdateWindow(hwnd);
+        }
+    }
+    r
 }
 
 /// The editor's own message handling, with or without colors.

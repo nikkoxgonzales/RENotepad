@@ -1,4 +1,5 @@
 use super::*;
+use crate::arrows;
 
 /// Offscreen memory DC + bitmap pair for double-buffered syntax painting.
 /// Restores the original stock bitmap before deleting the bitmap and DC.
@@ -200,6 +201,10 @@ pub(super) struct WordHlKey {
     tab: usize,
     view: (i32, i32, i32, i32),
 }
+
+/// How `arrow_fit` draws one arrow: the font, the glyph's width, its y offset
+/// from the line top, and the width of the characters that it covers.
+type ArrowFit = (HFONT, i32, i32, i32);
 
 impl App {
     // ------------------------------------------------------------ brackets
@@ -521,21 +526,87 @@ impl App {
     /// file or a hex view). The active editor also needs no IME composition
     /// and no viewer over it.
     pub(super) fn whitespace_for(&self, e: HWND) -> bool {
-        if !self.settings.show_whitespace || e.is_null() {
-            return false;
-        }
-        let active = e == self.edit() || e == self.split_clone_edit;
-        let doc = if active { self.docs.get(self.cur) } else { self.docs.iter().find(|d| d.edit == e) };
-        let Some(d) = doc else { return false };
-        if d.large_mode || d.image_hex_readonly || d.binary_readonly || self.composing == e {
-            return false;
-        }
-        e != self.edit() || !self.overlay_active()
+        self.settings.show_whitespace && self.marked_doc(e).is_some()
     }
 
-    /// The active editor paints through `paint_colored`: colors or whitespace marks.
+    /// The tab of editor `e`, when marks can go over its text (`whitespace_for`).
+    fn marked_doc(&self, e: HWND) -> Option<&Doc> {
+        if e.is_null() {
+            return None;
+        }
+        let active = e == self.edit() || e == self.split_clone_edit;
+        let d = if active { self.docs.get(self.cur) } else { self.docs.iter().find(|d| d.edit == e) }?;
+        if d.large_mode || d.image_hex_readonly || d.binary_readonly || self.composing == e {
+            return None;
+        }
+        (e != self.edit() || !self.overlay_active()).then_some(d)
+    }
+
+    /// The active editor paints through `paint_colored`: colors, whitespace marks or arrows.
     pub(super) fn overpaint_on(&self) -> bool {
-        self.colors_on() || self.whitespace_for(self.edit())
+        self.colors_on() || self.marks_for(self.edit())
+    }
+
+    /// Editor `e` has whitespace marks or arrows to paint. This can read the
+    /// visible text: ask only for a message that paints.
+    pub(super) fn marks_for(&self, e: HWND) -> bool {
+        self.whitespace_for(e) || self.arrows_for(e)
+    }
+
+    /// View › Show arrows is on and the visible text of editor `e` has a typed
+    /// arrow (`crate::arrows`). An editor with none keeps the control's own paint.
+    pub(super) fn arrows_for(&self, e: HWND) -> bool {
+        if !self.settings.show_arrows {
+            return false;
+        }
+        let Some(d) = self.marked_doc(e) else { return false };
+        let comment_end = d.path.as_deref().is_some_and(arrows::has_comment_end);
+        unsafe {
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let (mut num, mut den) = (0i32, 0i32);
+            SendMessageW(e, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize);
+            if num <= 0 || den <= 0 {
+                (num, den) = (1, 1);
+            }
+            let mut lf: LOGFONTW = std::mem::zeroed();
+            GetObjectW(self.font, std::mem::size_of::<LOGFONTW>() as i32, &mut lf as *mut LOGFONTW as *mut _);
+            // A line is at least as high as the font: at least the rows that show.
+            let rows = (view.bottom - view.top).max(0) / scaled_height(lf.lfHeight, num, den).abs().max(1) + 2;
+            let line_index = |l: usize| -> Option<usize> {
+                let r = SendMessageW(e, EM_LINEINDEX, l, 0) as i32;
+                (r >= 0).then_some(r as usize)
+            };
+            let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+            let Some(from) = line_index(first) else { return false };
+            let end = line_index(first + rows as usize);
+            with_edit_text(e, |t| {
+                let to = end.unwrap_or(t.len());
+                if to.saturating_sub(from) <= syntax::MAX_LINE {
+                    return arrows::next(t, from, to, comment_end).is_some();
+                }
+                // A very long line is in view: row by row, without it.
+                let mut ls = from;
+                for k in 1..=rows as usize {
+                    let le = line_index(first + k).unwrap_or(t.len());
+                    if le.saturating_sub(ls) <= syntax::MAX_LINE && arrows::next(t, ls, le, comment_end).is_some() {
+                        return true;
+                    }
+                    ls = le;
+                }
+                false
+            })
+        }
+    }
+
+    /// The start of the arrow of editor `e` that the caret position `c` touches:
+    /// it shows as typed while the caret is there.
+    pub(super) fn arrow_at(&self, e: HWND, c: usize) -> Option<usize> {
+        if !self.settings.show_arrows {
+            return None;
+        }
+        let comment_end = self.marked_doc(e)?.path.as_deref().is_some_and(arrows::has_comment_end);
+        with_edit_text(e, |t| arrows::touching(t, c, comment_end)).map(|a| a.start)
     }
 
     /// Repaint every editor and the split clone (a setting of their paint changed).
@@ -570,6 +641,11 @@ impl App {
                 GetObjectW(self.font, std::mem::size_of::<LOGFONTW>() as i32, &mut lf as *mut LOGFONTW as *mut _);
                 lf.lfHeight = scaled_height(lf.lfHeight, num, den);
                 self.syn_font = CreateFontIndirectW(&lf);
+                // The arrow font has the same size: `arrow_fit` makes it again.
+                if !self.arrow_font.is_null() {
+                    DeleteObject(self.arrow_font);
+                    self.arrow_font = std::ptr::null_mut();
+                }
             }
             self.syn_key = key;
         }
@@ -612,6 +688,9 @@ impl App {
             }
             if self.whitespace_for(e) {
                 self.paint_whitespace(e, mdc, &p);
+            }
+            if self.arrows_for(e) {
+                self.paint_arrows(e, mdc, &p);
             }
             RestoreDC(mdc, saved);
             self.paint_brackets(e, mdc);
@@ -767,6 +846,167 @@ impl App {
             DeleteObject(brush as _);
             SelectObject(dc, old);
         }
+    }
+
+    /// View › Show arrows: each typed arrow of the lines in `clip` as one glyph,
+    /// centered in the cells of its characters, over the control's paint in `dc`.
+    /// An arrow that the caret or the selection touches stays as typed, and so
+    /// does one that no font can draw in its width, and one in a line of more
+    /// than `syntax::MAX_LINE` characters or with right-to-left letters.
+    pub(super) fn paint_arrows(&mut self, e: HWND, dc: HDC, clip: &RECT) {
+        let Some(d) = self.marked_doc(e) else { return };
+        let comment_end = d.path.as_deref().is_some_and(arrows::has_comment_end);
+        let rev = d.rev;
+        let kind = if e == self.edit() && self.colors_on() { self.syntax_kind() } else { None };
+        let colors = theme::syntax_colors().1;
+        let font = self.syntax_font(e);
+        unsafe {
+            // The control's own colors for its text, in this theme.
+            SendMessageW(GetParent(e), WM_CTLCOLOREDIT, dc as usize, e as isize);
+            let plain = GetTextColor(dc);
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let (mut ss, mut se) = (0u32, 0u32);
+            SendMessageW(e, EM_GETSEL, &mut ss as *mut u32 as usize, &mut se as *mut u32 as isize);
+            let sel = (ss as usize, se as usize);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            let pos = |i: usize| -> Option<(i32, i32)> {
+                let r = SendMessageW(e, EM_POSFROMCHAR, i, 0);
+                (r as i32 != -1).then_some(((r & 0xFFFF) as u16 as i16 as i32, ((r >> 16) & 0xFFFF) as u16 as i16 as i32))
+            };
+            let line_index = |l: usize| -> Option<usize> {
+                let r = SendMessageW(e, EM_LINEINDEX, l, 0) as i32;
+                (r >= 0).then_some(r as usize)
+            };
+            let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+            let Some(p0) = line_index(first).and_then(pos) else {
+                SelectObject(dc, old);
+                return;
+            };
+            let lh = match line_index(first + 1).and_then(pos) {
+                Some(b) if b.1 > p0.1 => b.1 - p0.1,
+                _ => tm.tmHeight.max(1),
+            };
+            let top = p0.1;
+            if e == self.edit() {
+                self.paint_line = (lh, top);
+            }
+            with_edit_text(e, |t| {
+                let k_lo = ((clip.top.max(view.top) - top) / lh).max(0) as usize;
+                let k_hi = ((clip.bottom.min(view.bottom) - 1 - top) / lh).max(0) as usize;
+                let row_at = |k: usize| line_index(first + k).filter(|&li| li <= t.len());
+                let Some(from) = row_at(k_lo) else { return };
+                let mut cache = std::mem::take(&mut self.span_cache);
+                // For each arrow: (font, glyph width, y offset, width of the typed text).
+                let mut fits: [Option<Option<ArrowFit>>; arrows::COUNT] = [None; arrows::COUNT];
+                let mut ls = from;
+                for k in k_lo..=k_hi {
+                    let end = row_at(k + 1);
+                    let le = end.unwrap_or(t.len()).max(ls);
+                    let y = top + k as i32 * lh;
+                    let (mut i, mut stop) = (ls, le);
+                    if le - ls > syntax::MAX_LINE || arrows::next(t, ls, le, comment_end).is_none() || arrows::has_rtl(&t[ls..le]) {
+                        i = le;
+                    } else if le - ls > 256 {
+                        // Only the part in view: EM_POSFROMCHAR gives 16 bits of x.
+                        i = char_at(e, view.left, y + lh / 2, ls).min(le).saturating_sub(4).max(ls);
+                        stop = (char_at(e, view.right - 1, y + lh / 2, ls).min(le) + 5).min(le);
+                    }
+                    let mut known: Option<(usize, i32)> = None;
+                    while let Some(a) = arrows::next(t, i, stop, comment_end) {
+                        i = a.end;
+                        if sel.0 <= a.end && sel.1 >= a.start {
+                            continue;
+                        }
+                        let fit = match fits[a.index] {
+                            Some(f) => f,
+                            None => {
+                                let f = self.arrow_fit(dc, font, tm.tmAscent, a.glyph, &t[a.start..a.end]);
+                                fits[a.index] = Some(f);
+                                f
+                            }
+                        };
+                        let Some((glyph_font, gw, dy, w)) = fit else { continue };
+                        // One EM_POSFROMCHAR for the row, then GDI extents (see `paint_colors`).
+                        let x = match known {
+                            Some((p, px)) if t[p..a.start].iter().all(|&c| c != 9 && c < 0x300) => {
+                                let mut sz = SIZE::default();
+                                GetTextExtentPoint32W(dc, t[p..].as_ptr(), (a.start - p) as i32, &mut sz);
+                                px + sz.cx
+                            }
+                            _ => match pos(a.start) {
+                                Some((x, _)) => x,
+                                None => continue,
+                            },
+                        };
+                        known = Some((a.start, x));
+                        let cell = RECT { left: x.max(view.left), top: y.max(view.top), right: (x + w).min(view.right), bottom: (y + lh).min(view.bottom) };
+                        if cell.right <= cell.left || cell.bottom <= cell.top {
+                            continue;
+                        }
+                        let role = kind.and_then(|kind| {
+                            // The range of `paint_colors`: its spans are still in the cache.
+                            let spans = cache.get(rev, kind, t, from, row_at(k_hi + 1).unwrap_or(t.len()));
+                            let n = spans.partition_point(|s| s.1 <= a.start);
+                            spans.get(n).filter(|s| s.0 <= a.start).map(|s| s.2)
+                        });
+                        SetTextColor(dc, role.map_or(plain, |r| colors[r as usize]));
+                        SelectObject(dc, glyph_font);
+                        ExtTextOutW(dc, x + (w - gw) / 2, y + dy, ETO_OPAQUE | ETO_CLIPPED, &cell, &a.glyph, 1, std::ptr::null());
+                        SelectObject(dc, font);
+                    }
+                    match end {
+                        Some(li) => ls = li,
+                        None => break,
+                    }
+                }
+                self.span_cache = cache;
+            });
+            SelectObject(dc, old);
+        }
+    }
+
+    /// How to draw `glyph` over the characters `typed`: with the editor font
+    /// (selected in `dc`), else with Segoe UI Symbol at its size, on the same
+    /// baseline. None: neither has the glyph in a width that fits.
+    unsafe fn arrow_fit(&mut self, dc: HDC, font: HFONT, ascent: i32, glyph: u16, typed: &[u16]) -> Option<ArrowFit> {
+        let extent = |s: &[u16]| {
+            let mut sz = SIZE::default();
+            GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32, &mut sz);
+            sz.cx
+        };
+        let has_glyph = || {
+            let mut g = 0xFFFFu16;
+            GetGlyphIndicesW(dc, &glyph, 1, &mut g, GGI_MARK_NONEXISTING_GLYPHS);
+            g != 0xFFFF
+        };
+        let w = extent(typed);
+        if has_glyph() {
+            let gw = extent(&[glyph]);
+            if gw <= w {
+                return Some((font, gw, 0, w));
+            }
+        }
+        if self.arrow_font.is_null() {
+            let mut lf: LOGFONTW = std::mem::zeroed();
+            GetObjectW(font, std::mem::size_of::<LOGFONTW>() as i32, &mut lf as *mut LOGFONTW as *mut _);
+            lf.lfCharSet = DEFAULT_CHARSET;
+            lf.lfPitchAndFamily = 0;
+            lf.lfFaceName = [0; 32];
+            for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI Symbol".encode_utf16()) {
+                *d = s;
+            }
+            self.arrow_font = CreateFontIndirectW(&lf);
+        }
+        SelectObject(dc, self.arrow_font);
+        let mut tm: TEXTMETRICW = std::mem::zeroed();
+        GetTextMetricsW(dc, &mut tm);
+        let gw = extent(&[glyph]);
+        let fits = has_glyph() && gw <= w;
+        SelectObject(dc, font);
+        fits.then_some((self.arrow_font, gw, ascent - tm.tmAscent, w))
     }
 
     /// The colored spans of the lines in `clip`, over the control's paint in
