@@ -88,3 +88,80 @@ pub fn has_comment_end(path: &str) -> bool {
 pub fn has_rtl(t: &[u16]) -> bool {
     t.iter().any(|&c| matches!(c, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// The text as it shows: each arrow as its glyph.
+    fn shown(s: &str, comment_end: bool) -> String {
+        let t = w(s);
+        let (mut out, mut i) = (Vec::new(), 0);
+        while let Some(a) = next(&t, i, t.len(), comment_end) {
+            out.extend_from_slice(&t[i..a.start]);
+            out.push(a.glyph);
+            i = a.end;
+        }
+        out.extend_from_slice(&t[i..]);
+        String::from_utf16(&out).unwrap()
+    }
+
+    #[test]
+    fn each_typed_arrow_has_its_glyph() {
+        assert_eq!(shown("-> <- => <-> <=> --> <-- ==> <==>", false), "→ ← ⇒ ↔ ⇔ ⟶ ⟵ ⟹ ⟺");
+        // Letters and other punctuation are no neighbors that matter.
+        assert_eq!(shown("p->x|a=>(b)", false), "p→x|a⇒(b)");
+    }
+
+    #[test]
+    fn only_a_full_run_is_an_arrow() {
+        for s in ["---->", "--->", "<!--", ">=>", "<=", ">=", "<=<", "<-->", "->>", "=->", "==", "--", "<>", "-", "a <= b >= c", "-----", "====>"] {
+            assert_eq!(shown(s, false), s);
+        }
+    }
+
+    #[test]
+    fn a_comment_end_stays_typed_and_the_other_arrows_do_not() {
+        assert_eq!(shown("<!-- a --> b -> c <-- d", true), "<!-- a --> b → c ⟵ d");
+        for p in ["a.md", "a.markdown", "A.HTML", "a.htm", "a.xml", "a.svg", "a.xhtml", "a.vue"] {
+            assert!(has_comment_end(p), "{p}");
+        }
+        for p in ["a.txt", "a.rs", "a", "md"] {
+            assert!(!has_comment_end(p), "{p}");
+        }
+    }
+
+    /// A row can end inside a run (word wrap in a long word): no half arrow.
+    #[test]
+    fn a_range_that_cuts_a_run_has_no_arrow() {
+        let t = w("a-->b");
+        for (from, to) in [(0, 2), (0, 3), (2, 5), (3, 5)] {
+            assert_eq!(next(&t, from, to, false), None, "{from}..{to}");
+        }
+        assert_eq!(next(&t, 1, 4, false).map(|a| (a.start, a.end)), Some((1, 4)));
+        assert_eq!(next(&t, 0, 99, false).map(|a| (a.start, a.end)), Some((1, 4)));
+        assert_eq!(next(&w("-->"), 1, 3, false), None);
+    }
+
+    #[test]
+    fn the_caret_touches_an_arrow_inside_and_at_both_edges() {
+        let t = w("ab --> cd");
+        let at: Vec<bool> = (0..=t.len() + 1).map(|c| touching(&t, c, false).is_some()).collect();
+        assert_eq!(at, [false, false, false, true, true, true, true, false, false, false, false]);
+        assert_eq!(touching(&t, 4, false).map(|a| a.start), Some(3));
+        let long = w("---->");
+        assert!((0..=5).all(|c| touching(&long, c, false).is_none()));
+        assert_eq!(touching(&w("<==>"), 4, false).map(|a| a.start), Some(0));
+        assert_eq!(touching(&[], 0, false), None);
+    }
+
+    #[test]
+    fn right_to_left_letters_are_found() {
+        assert!(has_rtl(&w("a א -> b")) && has_rtl(&w("ا")));
+        assert!(!has_rtl(&w("a -> 中文 é")));
+    }
+}

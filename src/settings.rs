@@ -617,6 +617,19 @@ mod tests {
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
     }
 
+    /// View › Show arrows is on by default, also for a key of an older version, and off is kept.
+    #[test]
+    fn show_arrows_setting_defaults_on_and_roundtrips() {
+        let subkey = format!(r"Software\RENotepad.Test.ShowArrows.{}", std::process::id());
+        let w = wide(&subkey);
+        assert!(Settings::default().show_arrows && Settings::load_from(&subkey).show_arrows);
+        for on in [false, true] {
+            Settings { show_arrows: on, ..Default::default() }.save_to(&subkey);
+            assert_eq!(Settings::load_from(&subkey).show_arrows, on);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
     /// Issue #125: the 3 toolbar buttons show by default, and each hide is kept on its own.
     #[test]
     fn toolbar_button_settings_default_on_and_roundtrip() {
