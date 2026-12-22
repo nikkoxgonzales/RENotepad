@@ -335,8 +335,12 @@ struct PreviewMap {
     src: Vec<u16>,
     /// (source line, character position) of each block.
     blocks: Vec<(u32, i32)>,
+    /// The revision of `src`.
+    rev: u64,
     /// (rev, caret line) at the last caret event, for `preview_follow_caret`.
     follow: Option<(u64, u32)>,
+    /// The caret moved while `src` was old: follow it after the next render.
+    follow_later: bool,
 }
 
 struct Doc {
@@ -3780,13 +3784,16 @@ impl App {
                 &mut lines_per_notch as *mut u32 as *mut _,
                 0,
             );
-            if lines_per_notch == u32::MAX {
+            // A page for each notch: the control does whole notches itself.
+            let by_page = lines_per_notch == u32::MAX;
+            if by_page && wheel_delta % 120 == 0 {
                 return false;
             }
             if lines_per_notch == 0 {
                 return true;
             }
-            let (min_pos, max_pos, current) = if is_pixel_mode {
+            let pixels_per_line = (20.0 * (self.dpi as f64) / 96.0).max(16.0);
+            let (min_pos, max_pos, current, page_lines) = if is_pixel_mode {
                 let mut si: SCROLLINFO = std::mem::zeroed();
                 si.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
                 si.fMask = SIF_RANGE | SIF_PAGE;
@@ -3796,7 +3803,7 @@ impl App {
                 let max_p = (si.nMax - (si.nPage as i32) + 1).max(si.nMin) as f64;
                 let mut pt = POINT { x: 0, y: 0 };
                 SendMessageW(hwnd, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
-                (si.nMin as f64, max_p, pt.y as f64)
+                (si.nMin as f64, max_p, pt.y as f64, (f64::from(si.nPage) / pixels_per_line) as u32)
             } else {
                 let total_lines = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0).max(1) as i32;
                 let mut si: SCROLLINFO = std::mem::zeroed();
@@ -3809,49 +3816,59 @@ impl App {
                 };
                 let max_p = (total_lines - page).max(0) as f64;
                 let cur = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as f64;
-                (0.0, max_p, cur)
+                (0.0, max_p, cur, page as u32)
             };
             if max_pos <= min_pos {
                 return true;
             }
-            let pixels_per_line = (20.0 * (self.dpi as f64) / 96.0).max(16.0);
+            if by_page {
+                lines_per_notch = page_lines.max(1);
+            }
             let delta = smooth_scroll::wheel_delta_to_steps(wheel_delta, lines_per_notch, pixels_per_line, is_pixel_mode);
             if self.smooth_scroll.start_or_accumulate(hwnd, is_pixel_mode, current, delta, min_pos, max_pos) {
-                self.frame_clock.start(self.hwnd, WM_SMOOTH_FRAME);
+                if self.settings.smooth_scroll {
+                    self.frame_clock.start(self.hwnd, WM_SMOOTH_FRAME);
+                } else if let Some((hwnd, is_pixel_mode, pos)) = self.smooth_scroll.finish_now() {
+                    self.scroll_view_to(hwnd, is_pixel_mode, pos);
+                }
             }
             true
         }
     }
 
-    fn tick_smooth_scroll(&mut self) {
+    /// Scroll an editor to line `pos`, or a preview (pixel mode) to pixel `pos`.
+    fn scroll_view_to(&mut self, hwnd: HWND, is_pixel_mode: bool, pos: f64) {
         const EM_GETSCROLLPOS: u32 = WM_USER + 221;
         const EM_SETSCROLLPOS: u32 = WM_USER + 222;
-        let Some((hwnd, is_pixel_mode, new_pos, still_active)) = self.smooth_scroll.step_now() else {
-            self.frame_clock.stop();
-            return;
-        };
+        let want = smooth_scroll::shown_and_rest(pos).0.max(0);
         unsafe {
-            if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
-                self.cancel_smooth_scroll();
-                return;
-            }
             if is_pixel_mode {
                 let mut pt = POINT { x: 0, y: 0 };
                 SendMessageW(hwnd, EM_GETSCROLLPOS, 0, &mut pt as *mut POINT as isize);
-                pt.y = smooth_scroll::shown_and_rest(new_pos).0.max(0);
+                pt.y = want;
                 SendMessageW(hwnd, EM_SETSCROLLPOS, 0, &pt as *const POINT as isize);
             } else {
-                let cur = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
-                let want = smooth_scroll::shown_and_rest(new_pos).0.max(0);
-                let diff = want - cur;
+                let diff = want - SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
                 if diff != 0 {
                     SendMessageW(hwnd, EM_LINESCROLL, 0, diff as isize);
                     self.sync_gutter();
                 }
             }
-            if !still_active {
-                self.frame_clock.stop();
-            }
+        }
+    }
+
+    fn tick_smooth_scroll(&mut self) {
+        let Some((hwnd, is_pixel_mode, new_pos, still_active)) = self.smooth_scroll.step_now() else {
+            self.frame_clock.stop();
+            return;
+        };
+        if unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 } {
+            self.cancel_smooth_scroll();
+            return;
+        }
+        self.scroll_view_to(hwnd, is_pixel_mode, new_pos);
+        if !still_active {
+            self.frame_clock.stop();
         }
     }
 
@@ -4173,8 +4190,11 @@ impl App {
     /// Show tab `i`'s text in its preview, at the preview's width. A Markdown
     /// re-render keeps the block at the top of the view at the same y: the
     /// block's source line, moved by the lines that the edit added or removed
-    /// above it, finds it in the new render (`preview::remap_line`).
+    /// above it, finds it in the new render (`preview::remap_line`). When the
+    /// edit was in view and the caret's line no longer is (typing at the end),
+    /// the live preview follows it.
     fn render_preview(&mut self, i: usize) {
+        let caret = (i == self.cur && self.view_split.is_markdown_live()).then(|| self.caret_file_line());
         let d = &mut self.docs[i];
         if !d.preview.is_null() {
             match d.kind {
@@ -4196,50 +4216,89 @@ impl App {
                         preview::render(d.preview, &org::to_markdown(&raw), dir, &d.details);
                         d.pmap = PreviewMap::default();
                     } else {
-                        let anchor = preview::top_anchor(d.preview, &d.pmap.blocks).map(|a| preview::Anchor { line: preview::remap_line(&d.pmap.src, &src, a.line), y: a.y });
-                        d.pmap.blocks = preview::render_anchored(d.preview, &raw, dir, &d.details, anchor);
-                        d.pmap.src = src;
+                        let p = d.preview;
+                        let m = &mut d.pmap;
+                        // A new control has no text yet, and the map is of the last one.
+                        if unsafe { GetWindowTextLengthW(p) } == 0 {
+                            *m = PreviewMap { follow: m.follow, ..Default::default() };
+                        }
+                        let anchor = preview::top_anchor(p, &m.blocks).map(|a| preview::Anchor { line: preview::remap_line(&m.src, &src, a.line), y: a.y });
+                        let edit_was_shown = preview::first_changed_line(&m.src, &src).is_some_and(|l| preview::line_shown(p, &m.blocks, l));
+                        let before = preview::scroll_y(p);
+                        m.blocks = preview::render_anchored(p, &raw, dir, &d.details, anchor);
+                        m.src = src;
+                        m.rev = d.rev;
+                        self.smooth_scroll.view_moved(p, preview::scroll_y(p) - before);
+                        let later = std::mem::take(&mut m.follow_later);
+                        if let Some(line) = caret.filter(|_| later || edit_was_shown) {
+                            // Typing goes on under the line: leave room there.
+                            if preview::show_line(p, &m.blocks, line, if later { 0.25 } else { 0.67 }) {
+                                self.cancel_smooth_scroll();
+                            }
+                        }
                     }
                 }
             }
         }
+        self.keep_editor_caret();
     }
 
-    /// Follow the editor in the live split: when the caret moved to another line
-    /// without an edit (arrows, a click, Go to, Find) and that line's block is
-    /// outside the preview's view, scroll the preview to it. Typing never
-    /// scrolls the preview: there the anchor keeps its top block in place.
-    fn preview_follow_caret(&mut self, force: bool) -> bool {
-        if !self.view_split.is_markdown_live() || self.docs.is_empty() {
-            return false;
+    /// A new preview (RichEdit) makes a caret of its own when it gets its first
+    /// text, and a thread has only one: the focused editor then has none, and no
+    /// caret events. Give it back.
+    fn keep_editor_caret(&self) {
+        let e = self.edit();
+        unsafe {
+            let mut g: GUITHREADINFO = std::mem::zeroed();
+            g.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            if GetFocus() == e && GetGUIThreadInfo(GetCurrentThreadId(), &mut g) != 0 && !g.hwndCaret.is_null() && g.hwndCaret != e {
+                SendMessageW(e, WM_KILLFOCUS, 0, 0);
+                SendMessageW(e, WM_SETFOCUS, 0, 0);
+            }
         }
-        let line = unsafe {
+    }
+
+    /// The caret's line in the file (0-based), also with word wrap on.
+    fn caret_file_line(&self) -> u32 {
+        unsafe {
             let e = self.edit();
             let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
             SendMessageW(e, EM_FILELINEFROMCHAR, idx, 0).max(0) as u32
-        };
+        }
+    }
+
+    /// Follow the editor in the live split: when the caret moved to another line
+    /// without an edit (arrows, a click, Go to, Find) and that line is outside
+    /// the preview's view, scroll the preview to it. A caret move by typing is
+    /// for `render_preview`.
+    fn preview_follow_caret(&mut self) {
+        if !self.view_split.is_markdown_live() || self.docs.is_empty() {
+            return;
+        }
+        let line = self.caret_file_line();
         let d = &mut self.docs[self.cur];
         let prev = d.pmap.follow.replace((d.rev, line));
-        if d.preview.is_null() || d.pmap.blocks.is_empty() {
-            return false;
+        if d.preview.is_null() || d.pmap.blocks.is_empty() || !matches!(prev, Some((rev, l)) if rev == d.rev && l != line) {
+            return;
         }
-        let moved = matches!(prev, Some((rev, l)) if rev == d.rev && l != line);
-        if !(moved || force) {
-            return false;
+        if d.pmap.rev != d.rev {
+            d.pmap.follow_later = true; // the block map is of the old text
+        } else if preview::show_line(d.preview, &d.pmap.blocks, line, 0.25) {
+            self.cancel_smooth_scroll();
         }
-        preview::show_line(d.preview, &d.pmap.blocks, line)
     }
 
     /// WM_PREVIEW_TEST: 0 the source line of the live preview's top block, 1 its
-    /// y; 2 runs the caret follow as after a caret move (1 when it scrolled);
-    /// -1 when there is no block map.
-    fn test_preview(&mut self, what: usize) -> LRESULT {
-        let d = &self.docs[self.cur];
-        let top = if d.preview.is_null() { None } else { preview::top_anchor(d.preview, &d.pmap.blocks) };
-        match (what, top) {
-            (0, Some(a)) => a.line as LRESULT,
-            (1, Some(a)) => a.y as LRESULT,
-            (2, _) => self.preview_follow_caret(true) as LRESULT,
+    /// y; 2 whether source line `arg` is in the preview's view; 3 the preview's
+    /// scroll position; -1 when there is no block map.
+    fn test_preview(&self, what: usize, arg: isize) -> LRESULT {
+        let Some(d) = self.docs.get(self.cur).filter(|d| !d.preview.is_null()) else { return -1 };
+        let Some(top) = preview::top_anchor(d.preview, &d.pmap.blocks) else { return -1 };
+        match what {
+            0 => top.line as LRESULT,
+            1 => top.y as LRESULT,
+            2 => preview::line_shown(d.preview, &d.pmap.blocks, arg.max(0) as u32) as LRESULT,
+            3 => preview::scroll_y(d.preview) as LRESULT,
             _ => -1,
         }
     }
@@ -6338,7 +6397,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.tick_smooth_scroll();
             0
         }
-        WM_PREVIEW_TEST => a.test_preview(wparam),
+        WM_PREVIEW_TEST => a.test_preview(wparam, lparam),
         WM_TIMER if wparam == FILTER_TIMER => {
             KillTimer(hwnd, FILTER_TIMER);
             a.explorer.start_filter();
@@ -6780,7 +6839,7 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
         if let Some(a) = try_app() {
             if hwnd == a.edit() {
                 a.update_status();
-                a.preview_follow_caret(false);
+                a.preview_follow_caret();
                 let caret = SendMessageW(hwnd, EM_GETCARETINDEX, 0, 0) as usize;
                 a.doc_mut().hist.caret_moved(caret);
                 a.update_brackets();
@@ -7206,14 +7265,14 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 _ => {}
             }
         }
-        if msg == WM_MOUSEWHEEL && (wparam & 0x0008) == 0 && a.settings.smooth_scroll {
+        let wheel_delta = ((wparam >> 16) as u16) as i16;
+        // A part of a notch (a precision touchpad) also with smooth scrolling
+        // off: the controls themselves wait for a whole notch.
+        if msg == WM_MOUSEWHEEL && (wparam & 0x0008) == 0 && (a.settings.smooth_scroll || wheel_delta % 120 != 0) {
             let is_preview = !a.preview().is_null() && hwnd == a.preview();
             let is_editor = hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit);
-            if is_preview || is_editor {
-                let wheel_delta = ((wparam >> 16) as u16) as i16;
-                if a.start_smooth_wheel(hwnd, wheel_delta, is_preview) {
-                    return 0;
-                }
+            if (is_preview || is_editor) && a.start_smooth_wheel(hwnd, wheel_delta, is_preview) {
+                return 0;
             }
         }
         if (msg == WM_VSCROLL || msg == WM_KEYDOWN) && a.smooth_scroll.is_active() {

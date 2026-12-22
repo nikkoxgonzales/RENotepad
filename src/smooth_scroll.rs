@@ -134,6 +134,15 @@ impl ScrollAnim {
         Some(self.current_pos)
     }
 
+    /// The content moved by `by` under the animation: go on from there.
+    fn shift(&mut self, by: f64) {
+        self.start_pos += by;
+        self.current_pos += by;
+        self.target_pos += by;
+        self.min_pos = self.min_pos.min(self.target_pos);
+        self.max_pos = self.max_pos.max(self.target_pos);
+    }
+
     /// Immediately stop any active animation.
     pub fn cancel(&mut self) {
         self.active = false;
@@ -213,6 +222,25 @@ impl SmoothScroller {
             self.rest = shown_and_rest(self.anim.target_pos()).1;
         }
         Some((self.hwnd, self.is_pixel_mode, pos, still_active))
+    }
+
+    /// Go to the target at once, for small wheel deltas with smooth scrolling off.
+    pub fn finish_now(&mut self) -> Option<(HWND, bool, f64)> {
+        if !self.is_active() {
+            return None;
+        }
+        let pos = self.anim.step(f64::INFINITY)?;
+        self.last_tick = None;
+        self.rest = shown_and_rest(pos).1;
+        Some((self.hwnd, self.is_pixel_mode, pos))
+    }
+
+    /// The view `hwnd` scrolled by `by` for another reason (a re-render of the
+    /// preview): an animation in progress goes on from the new position.
+    pub fn view_moved(&mut self, hwnd: HWND, by: i32) {
+        if self.hwnd == hwnd && self.is_active() {
+            self.anim.shift(f64::from(by));
+        }
     }
 
     pub fn cancel(&mut self) {
@@ -441,6 +469,20 @@ mod tests {
             }
         }
         assert_eq!(px, 60);
+        // The same with smooth scrolling off: each step lands at once.
+        let mut s = SmoothScroller::default();
+        let mut seen = Vec::new();
+        let mut line = 0i32;
+        for _ in 0..8 {
+            let d = wheel_delta_to_steps(-15, 3, 20.0, false);
+            if s.start_or_accumulate(h, false, line as f64, d, 0.0, 100.0) {
+                line = shown_and_rest(s.finish_now().unwrap().2).0;
+            }
+            assert!(!s.is_active());
+            seen.push(line);
+        }
+        assert_eq!(line, 3, "{seen:?}");
+        assert!(seen.windows(2).all(|w| (0..=1).contains(&(w[1] - w[0]))), "one line at a time: {seen:?}");
         // A delta too small to start is kept, not lost.
         let mut s = SmoothScroller::default();
         assert!(!s.start_or_accumulate(h, false, 0.0, 0.004, 0.0, 100.0));
@@ -492,6 +534,18 @@ mod tests {
             anim.step(16.0);
         }
         assert!((anim.current_pos() - 0.0).abs() < 1e-9);
+    }
+
+    /// A re-render moves the preview's content: the rest of the scroll is the same.
+    #[test]
+    fn an_animation_goes_on_after_the_view_moved() {
+        let h = 1usize as HWND;
+        let mut s = SmoothScroller::default();
+        assert!(s.start_or_accumulate(h, true, 100.0, 60.0, 0.0, 200.0));
+        s.view_moved(h, 300);
+        s.view_moved(2usize as HWND, 1000);
+        assert_eq!(s.finish_now(), Some((h, true, 460.0)));
+        assert_eq!(s.finish_now(), None);
     }
 
     #[test]

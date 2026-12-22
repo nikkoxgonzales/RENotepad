@@ -1765,12 +1765,12 @@ pub fn to_rtf(md: &str, c: &Colors, opts: &Options) -> String {
 }
 
 /// A block of the preview for scroll anchoring: its first source line (0-based)
-/// and the number of paragraph, cell and row ends that RichEdit has before it
+/// and the number of content characters (`is_content`) before it
 /// (`preview::block_cps` turns that into a character position).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
     pub line: u32,
-    pub units: u32,
+    pub before: u32,
 }
 
 /// `to_rtf`, and the block map: one entry for each block start, in source order.
@@ -1792,48 +1792,61 @@ impl LineCounter<'_> {
             self.at = 0;
             self.line = 0;
         }
-        self.line += self.text[self.at..offset].iter().filter(|&&b| b == b'\n').count() as u32;
+        // \n, \r\n or a lone \r ends a line, as in the editor.
+        let t = self.text;
+        self.line += (self.at..offset).filter(|&i| t[i] == b'\n' || (t[i] == b'\r' && t.get(i + 1) != Some(&b'\n'))).count() as u32;
         self.at = offset;
         self.line
     }
 }
 
-/// The paragraph, cell and row ends (`\par`, `\cell`, `\nestcell`, `\row`,
-/// `\nestrow`) in `rtf` before each byte offset of `at` (ascending). Each one is
-/// one end character in RichEdit's text. `{\nonesttables\par}` is for readers
-/// that have no nested tables: RichEdit skips it.
-fn rtf_units(rtf: &str, at: &[usize]) -> Vec<u32> {
+/// A character that shows: not a space, a table mark, or RichEdit's hidden
+/// field start. RichEdit keeps each of these from the RTF, in order, but it can
+/// drop an empty paragraph, so block positions count these and not `\par`s.
+pub(crate) fn is_content(c: u16) -> bool {
+    c > 0x20 && !matches!(c, 0x7F..=0xA0 | 0xFDDF | 0xFFF9..=0xFFFB)
+}
+
+/// The content characters (`is_content`) in `rtf` from byte `from` to each byte
+/// offset of `at` (ascending). A picture counts as one (U+FFFC in RichEdit).
+fn rtf_content(rtf: &str, from: usize, at: &[usize]) -> Vec<u32> {
     let b = rtf.as_bytes();
     let mut out = Vec::with_capacity(at.len());
-    let (mut i, mut units, mut k) = (0usize, 0u32, 0usize);
-    while i < b.len() && k < at.len() {
-        while k < at.len() && at[k] <= i {
-            out.push(units);
-            k += 1;
+    let (mut i, mut n) = (from, 0u32);
+    while i < b.len() && out.len() < at.len() {
+        while out.len() < at.len() && at[out.len()] <= i {
+            out.push(n);
         }
         if b[i] != b'\\' {
+            n += (b[i] > b' ' && !matches!(b[i], b'{' | b'}')) as u32;
             i += 1;
             continue;
         }
-        let j = i + 1 + b[i + 1..].iter().take_while(|c| c.is_ascii_lowercase()).count();
-        if j == i + 1 {
-            i += 2; // \\, \{, \}, \' and the other control symbols
+        let word = i + 1;
+        let mut j = word + b[word..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        if j == word {
+            // An escaped \\, \{ or \}, or a control symbol like \*.
+            n += matches!(b.get(word), Some(b'\\' | b'{' | b'}')) as u32;
+            i += 2;
             continue;
         }
-        let word = &b[i + 1..j];
-        let end = match word {
-            b"cell" | b"nestcell" | b"row" | b"nestrow" => true,
-            b"par" => !rtf[..i].ends_with("\\nonesttables"),
-            _ => false,
-        };
-        if end && !b.get(j).is_some_and(u8::is_ascii_lowercase) {
-            units += 1;
+        let name = &b[word..j];
+        let digits = j;
+        j += b[j..].iter().take_while(|c| c.is_ascii_digit() || **c == b'-').count();
+        match name {
+            b"u" => {
+                let v = rtf[digits..j].parse::<i32>().unwrap_or(0);
+                n += is_content(v as u16) as u32;
+                i = j + 1; // the '?' for readers without Unicode
+            }
+            b"pict" => {
+                n += 1;
+                i = j + b[j..].iter().take_while(|c| **c != b'}').count();
+            }
+            _ => i = j + (b.get(j) == Some(&b' ')) as usize,
         }
-        i = j;
     }
-    while out.len() < at.len() {
-        out.push(units);
-    }
+    out.resize(at.len(), n);
     out
 }
 
@@ -1859,6 +1872,7 @@ fn write_rtf(md: &str, c: &Colors, opts: &Options, want_blocks: bool) -> (String
     }
     w.out.push_str("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}{\\f1\\fmodern Consolas;}}");
     w.out.push_str(&format!("{{\\colortbl{table}}}\n"));
+    let head = w.out.len();
     let (meta, body) = front_matter(md);
     // The body is a slice of md: its offsets plus this are offsets in md.
     let body_at = (body.as_ptr() as usize).saturating_sub(md.as_ptr() as usize).min(md.len());
@@ -1887,14 +1901,8 @@ fn write_rtf(md: &str, c: &Colors, opts: &Options, want_blocks: bool) -> (String
             _ => {}
         }
         if mark {
-            let line = lines.line_of(body_at + range.start);
-            // Before the block's own output (an alert writes its title at its
-            // start), after the end of the paragraph before a rule. The space
-            // owed above a block is written by the block: the mark is above it.
-            if matches!(ev, Event::Rule) {
-                w.end();
-            }
-            w.mark(line);
+            // Before the block's own output: an alert writes its title at its start.
+            w.mark(lines.line_of(body_at + range.start));
         }
         match ev {
             Event::Start(tag) => w.start(tag),
@@ -1938,8 +1946,8 @@ fn write_rtf(md: &str, c: &Colors, opts: &Options, want_blocks: bool) -> (String
     let blocks = match w.marks.take() {
         Some(marks) => {
             let at: Vec<usize> = marks.iter().map(|m| m.1.min(w.out.len())).collect();
-            let units = rtf_units(&w.out, &at);
-            marks.iter().zip(units).map(|(m, units)| Block { line: m.0, units }).collect()
+            let before = rtf_content(&w.out, head, &at);
+            marks.iter().zip(before).map(|(m, before)| Block { line: m.0, before }).collect()
         }
         None => Vec::new(),
     };
