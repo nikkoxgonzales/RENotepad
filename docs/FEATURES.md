@@ -31,7 +31,10 @@ The full list for version 0.25.0. *Settings* is the gear at the right of the men
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
 - **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
-- **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default. It cannot keep unsaved changes to an image, so closing the window asks about those.
+- **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default.
+  - Closing the window then keeps the unsaved text of text, Markdown, CSV and RTF files with no question. It asks about unsaved changes to an image, a PDF or the code of an SVG, because the session cannot keep those. If the session cannot be written, for example on a full disk, it asks about the texts too. So does a shutdown of Windows.
+  - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.
+  - With this setting off, closing the window asks about each tab with unsaved changes.
 - **Smooth scrolling:** *Settings › Smooth scrolling* moves the editor and the preview one step for each frame of your display. It is off by default. Small touchpad movements scroll in proportion with it on or off.
 - **Language:** English and Simplified Chinese, for menus, dialogs, the status bar and messages. *Settings › Language* follows Windows or sets one.
 - **Status bar:** line and column, characters (and how many are selected), indentation, zoom, line endings and encoding. Click the indentation, the line endings or the encoding to change it. An image, a PDF or a table shows its own details there, for example the page or the size.
@@ -103,7 +106,7 @@ Code blocks in the Markdown preview use the same colors. Only the lines on the s
 - **Encodings:** ANSI, UTF-8, UTF-8 with BOM, and UTF-16 LE and BE. They are detected with the rules of Windows 10 Notepad ([details](BUILDING.md#architecture)).
 - **Line endings:** Windows (CRLF), Unix (LF) and classic Mac (CR) stay as they are in the file, also when a file mixes them.
 - **`.LOG`:** a file that starts with `.LOG` gets the time and date at its end each time you open it.
-- **Changes from outside:** when you come back to the window and another program changed the file, RE:Notepad asks if you want to load it again or keep your text. Save asks too, before it writes over such a change.
+- **Changes from outside:** when you come back to the window and another program changed the file, RE:Notepad asks if you want to load it again or keep your text. Save asks too, before it writes over such a change, also for an image or a PDF.
 - **Follow tail:** *View › Follow tail* looks for new lines every 500 ms and shows them. Use it for log files.
 - **Print:** text, images, SVG and PDF, with the printer dialog of Windows. For a PDF you can choose the pages.
 - **Large and binary files:** a file over 10 MB, or a binary file with no viewer, first shows a card in its tab. You can open it as text (a binary file is then read-only), see the bytes in hex, or close it. In a large file, syntax colors and JSON formatting are off.
@@ -173,12 +176,26 @@ There is no Electron, WebView2 or other PDF program inside. AVIF, HEIC and some 
 - An image can be a signature with a transparent background. Drag it to move it, and drag a corner to resize it. It stays transparent in the saved file.
 - Undo and redo work for each step until you save.
 - A PDF with a password asks for it.
+- Saving an annotation rewrites the file, so a digital signature in it is no longer valid. *Save as* with no changes makes an exact copy, and the signature stays valid.
 - `windows.data.pdf.dll` loads only when you open a PDF, so RE:Notepad also starts on Windows 10 22H2 and LTSC.
 
 **Tables** (CSV, TSV, spreadsheets, ZIP)
 - The separator (comma, semicolon or tab) is found for you. Numbers are at the right.
 - Click a column header to sort. `Ctrl+F` shows only the rows that match. `Ctrl+C` copies the row.
+- Sorting goes by value, not by letters: numbers with a currency, a percent sign or a decimal comma, durations, and the sizes in a ZIP file.
+- A time shows as `10:30:00`, a duration as `36:00:00`, and an error as in Excel, for example `#DIV/0!`. A sheet that cannot be read shows the reason.
 - The tabs at the bottom switch the sheets of a spreadsheet. A sheet loads when you open it.
+
+**Word**
+- The page shows headings, bold, italic and underlined text, lists, tables and the page header. Tables stand in their place in the text.
+- Lists have their numbers, and each level counts on its own.
+- A cell that is merged across columns keeps its width. A table inside a table shows as text in its cell, one line for each row.
+- Footnotes and endnotes are listed at the end.
+- Tracked changes show as if you accepted them: new text shows, and deleted or moved-away text does not.
+
+**Images and SVG**
+- A photo from a phone or a camera shows upright (EXIF). Save writes it upright too.
+- SVG colors can be names, `#rrggbb`, `rgb()`, `rgba()`, `hsl()` and `hsla()`.
 
 **Save** never writes over a spreadsheet, a Word file, a ZIP file or a hex view.
 
@@ -263,6 +280,6 @@ An image opens in its viewer with a ribbon like the one in Windows 11 Paint.
 - **Syntax colors:** selected text, lines over 65,535 characters, lines with tabs over 4,096 characters, and characters above `U+0300` have the plain text color. High contrast mode and print have no colors.
 - **Markdown preview:** in a table with many columns, long words break to fit the width.
 - **PDF:** a PDF that needs a password cannot be saved with changes. Text that you add can use English and Western European letters only. In both cases Save stops with a message, and the file stays as it is.
-- **Word:** tables show after the text, not in their place.
-- **SVG:** text in the drawing does not show, because Direct2D does not draw it.
+- **Word:** list numbers always show as 1, 2, 3, also where Word shows letters or Roman numbers. Lists inside a table have no marks. A cell that is merged down shows as separate cells. The text has no mark where a note belongs. Pictures and page footers do not show.
+- **SVG:** text in the drawing does not show, because Direct2D does not draw it. A half-clear `rgba()`, `hsl()` or `hsla()` color shows solid, and `@media` rules are ignored.
 - **Folder pane:** it lists up to 2,000 items for each folder, and the filter searches up to 4,000 files and shows up to 200. A linked folder (junction or symlink) does not open in the tree. Use *Set as root* on it.

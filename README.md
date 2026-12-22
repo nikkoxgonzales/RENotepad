@@ -93,7 +93,7 @@ The full list, with every setting and file type, is in [docs/FEATURES.md](docs/F
 **Windows and tabs**
 - Tabs with a list of all open tabs. `Ctrl+Shift+T` brings back a closed tab, with its unsaved text.
 - Light mode, Mica or Acrylic backdrop, and window opacity.
-- Optional session restore with autosave, and optional smooth scrolling.
+- Optional session restore with autosave, which keeps unsaved text when you close the window, and optional smooth scrolling.
 
 <a id="folder-pane--quick-open"></a>
 
@@ -235,8 +235,8 @@ The numbers for the viewers, typing and memory are in [docs/PERFORMANCE.md](docs
 
 - No spell check and no formatting toolbar.
 - In split view, only the active pane shows syntax colors and line numbers.
-- The Word viewer shows tables after the text, not in their place. The SVG viewer does not draw text.
-- A PDF that needs a password opens, but cannot be saved with changes.
+- The SVG viewer does not draw text.
+- A PDF that needs a password opens, but cannot be saved with changes. Text that you add to a PDF can use English and Western European letters only. Saving an annotation breaks a digital signature.
 - Screen readers do not see the buttons of the custom dialogs. The keyboard works everywhere.
 
 [The full list](docs/FEATURES.md#known-limits)
