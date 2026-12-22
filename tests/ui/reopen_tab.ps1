@@ -22,6 +22,7 @@ public static class Ipc {
     var bytes = ms.ToArray(); var mem = Marshal.AllocHGlobal(bytes.Length); Marshal.Copy(bytes, 0, mem, bytes.Length);
     var c = new CDS { dwData = (IntPtr)0x52454E50, cbData = bytes.Length, lpData = mem };
     SendMessageW(h, 0x4A, IntPtr.Zero, ref c); Marshal.FreeHGlobal(mem);
+    var n = new CDS(); SendMessageW(h, 0, IntPtr.Zero, ref n); // the app answers first and opens then: wait for that
   }
 }
 '@

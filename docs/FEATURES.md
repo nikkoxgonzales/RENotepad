@@ -190,7 +190,7 @@ There is no Electron, WebView2 or other PDF program inside. AVIF, HEIC and some 
 - The page shows headings, bold, italic and underlined text, lists, tables and the page header. Tables stand in their place in the text.
 - Lists have their numbers, and each level counts on its own.
 - A cell that is merged across columns keeps its width. A table inside a table shows as text in its cell, one line for each row.
-- Footnotes and endnotes are listed at the end.
+- Footnotes and endnotes are listed at the end. A mark such as `[1]` in the text, also inside a table, shows which note belongs there. Both kinds share one count, in the order of the text, so a number can differ from the one in Word.
 - Tracked changes show as if you accepted them: new text shows, and deleted or moved-away text does not.
 
 **Images and SVG**
@@ -280,6 +280,6 @@ An image opens in its viewer with a ribbon like the one in Windows 11 Paint.
 - **Syntax colors:** selected text, lines over 65,535 characters, lines with tabs over 4,096 characters, and characters above `U+0300` have the plain text color. High contrast mode and print have no colors.
 - **Markdown preview:** in a table with many columns, long words break to fit the width.
 - **PDF:** a PDF that needs a password cannot be saved with changes. Text that you add can use English and Western European letters only. In both cases Save stops with a message, and the file stays as it is.
-- **Word:** list numbers always show as 1, 2, 3, also where Word shows letters or Roman numbers. Lists inside a table have no marks. A cell that is merged down shows as separate cells. The text has no mark where a note belongs. Pictures and page footers do not show.
+- **Word:** list numbers always show as 1, 2, 3, also where Word shows letters or Roman numbers. Lists inside a table have no marks. A cell that is merged down shows as separate cells. Pictures and page footers do not show.
 - **SVG:** text in the drawing does not show, because Direct2D does not draw it. A half-clear `rgba()`, `hsl()` or `hsla()` color shows solid, and `@media` rules are ignored.
 - **Folder pane:** it lists up to 2,000 items for each folder, and the filter searches up to 4,000 files and shows up to 200. A linked folder (junction or symlink) does not open in the tree. Use *Set as root* on it.

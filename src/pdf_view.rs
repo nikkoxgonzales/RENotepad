@@ -2584,14 +2584,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
 
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96);
-        let mut lf: LOGFONTW = std::mem::zeroed();
-        lf.lfHeight = -muldiv(90, dpi as i32, 720);
-        lf.lfWeight = 400;
-        lf.lfQuality = CLEARTYPE_QUALITY;
-        for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-            *d = s;
-        }
-        let font = CreateFontIndirectW(&lf);
+        let font = view_font(dpi);
         let state = Box::new(PdfState {
             path: path.to_string(),
             file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
@@ -2657,6 +2650,17 @@ pub fn create(parent: HWND, path: &str) -> HWND {
     }
 }
 
+unsafe fn view_font(dpi: u32) -> HFONT {
+    let mut lf: LOGFONTW = std::mem::zeroed();
+    lf.lfHeight = -muldiv(90, dpi as i32, 720);
+    lf.lfWeight = 400;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+        *d = s;
+    }
+    CreateFontIndirectW(&lf)
+}
+
 pub fn retheme(hwnd: HWND) {
     unsafe {
         theme::apply_control(hwnd, "DarkMode_Explorer");
@@ -2669,6 +2673,11 @@ pub fn set_dpi(hwnd: HWND, dpi: u32) {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
         if let Some(st) = ptr.as_mut() {
             st.dpi = dpi.max(96);
+            let old = std::mem::replace(&mut st.font, view_font(st.dpi));
+            if let Some(pt) = &st.pending_text {
+                SendMessageW(pt.hwnd, WM_SETFONT, st.font as WPARAM, 1);
+            }
+            DeleteObject(old);
             st.cache.clear();
             st.cache_bytes = 0;
             st.sync_scrollbars(hwnd);
@@ -2759,7 +2768,6 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         if st.annotations.is_empty() && st.path.eq_ignore_ascii_case(dst_path) {
             return Ok(());
         }
-        // Release WinRT PdfDocument handle before replacing the file on disk.
         let src_path = st.path.clone();
         if st.annotations.is_empty() {
             // Save As with no edits is a copy: a rewrite would break a signature.
@@ -2769,8 +2777,11 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         }
         let sizes = st.page_sizes.clone();
         let anns = st.annotations.clone();
+        // A refused Save keeps the document: to load it again asks for its password.
+        let loaded = pdf_edit::load_for_save(&src_path, &anns)?;
+        // Release WinRT PdfDocument handle before replacing the file on disk.
         st.doc = None;
-        let res = pdf_edit::save_annotations_to_pdf(&src_path, dst_path, &sizes, &anns);
+        let res = pdf_edit::write_annotations(loaded, dst_path, &sizes, &anns);
         // Reload PdfDocument from dst_path (or src_path if save failed).
         let reload_path = if res.is_ok() { dst_path } else { &src_path };
         if let Ok(new_doc) = load_pdf_document(GetParent(hwnd), reload_path) {

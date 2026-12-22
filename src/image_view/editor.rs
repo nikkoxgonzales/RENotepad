@@ -952,8 +952,8 @@ unsafe fn ribbon_click(hwnd: HWND, st: &mut State, hit: Hit, at: RECT, right: bo
             if es(st).editor.crop_to_selection() {
                 st.pan_x = 0.0;
                 st.pan_y = 0.0;
-                changed(hwnd, st, None);
             }
+            changed(hwnd, st, None); // also with no crop: the selection is stamped
         }
         Hit::Resize => resize_with_dialog(hwnd, st),
         Hit::Rotate => {
@@ -1112,6 +1112,7 @@ pub unsafe fn command(hwnd: HWND, st: &mut State, cmd: EditCmd) -> bool {
             e.curve = None;
             e.poly = None;
             e.drag = Drag::None;
+            // The first press began the operation, so undo drops only the curve or polygon.
             e.editor.undo()
         }
         EditCmd::Redo => es(st).editor.redo(),
@@ -1160,6 +1161,11 @@ pub fn can(st: &mut State, cmd: EditCmd) -> bool {
         EditCmd::Cut | EditCmd::Delete => e.editor.selection().is_some(),
         EditCmd::Paste => ie::clipboard_has_image(),
     }
+}
+
+/// Text, a curve, a polygon or a stroke is not finished: Save would write it.
+pub fn pending(es: &EditState) -> bool {
+    es.curve.is_some() || es.poly.is_some() || es.editor.in_op() || (!es.text_box.is_null() && !dialogs::get_text(es.text_box).trim().is_empty())
 }
 
 /// Before Save, zoom or a tab switch: stamp text and pending shapes.
@@ -1282,6 +1288,8 @@ unsafe fn commit_text(hwnd: HWND, st: &mut State, keep: bool) {
     if keep && !text.trim().is_empty() {
         let d = e.editor.draw_text(r, &text, px, color);
         changed(hwnd, st, Some(d));
+    } else {
+        notify(hwnd, st); // the unsaved mark goes with the text
     }
     SetFocus(hwnd);
 }
@@ -1335,6 +1343,10 @@ unsafe fn preview_poly(st: &mut State) -> Rect {
 
 unsafe fn button_down(hwnd: HWND, st: &mut State, x: i32, y: i32, right: bool, dbl: bool) {
     SetFocus(hwnd);
+    // A second button during a drag: the drag goes on, and its operation stays one step.
+    if !matches!(es(st).drag, Drag::None) {
+        return;
+    }
     if let Some(hit) = hit_test(hwnd, es(st), x, y) {
         if let Hit::Panel(p) = hit {
             if !right {
@@ -1613,6 +1625,7 @@ unsafe fn button_up(hwnd: HWND, st: &mut State) {
             }
             notify(hwnd, st);
         }
+        Drag::Poly => notify(hwnd, st),
         _ => {}
     }
 }
@@ -1723,8 +1736,10 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_MBUTTONDOWN => {
-            es(st).drag = Drag::Pan(x, y);
-            SetCapture(hwnd);
+            if matches!(es(st).drag, Drag::None) {
+                es(st).drag = Drag::Pan(x, y);
+                SetCapture(hwnd);
+            }
             Some(0)
         }
         WM_MOUSEMOVE => {
@@ -1732,7 +1747,10 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            button_up(hwnd, st);
+            // Another button is still down (MK_LBUTTON, MK_RBUTTON, MK_MBUTTON): the drag goes on.
+            if wp & 0x13 == 0 {
+                button_up(hwnd, st);
+            }
             Some(0)
         }
         WM_CAPTURECHANGED => {
@@ -1755,6 +1773,7 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
         WM_COMMAND => {
             if lp != 0 && lp as HWND == es(st).text_box && (wp >> 16) as u32 == EN_CHANGE {
                 fit_text_box(hwnd, st);
+                notify(hwnd, st);
                 return Some(0);
             }
             None

@@ -29,6 +29,7 @@ impl App {
 
     /// Open a chosen folder in the pane and show it, or close it and hide the pane.
     pub(super) fn set_folder(&mut self, root: Option<std::path::PathBuf>) {
+        self.pending_startup_root = None; // a folder argument wins over the saved folder
         self.settings.folder_pane = root.is_some();
         let kind = if root.is_some() { settings::RootKind::Chosen } else { settings::RootKind::Automatic };
         self.set_root(root, kind);
