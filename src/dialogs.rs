@@ -3,9 +3,11 @@
 //! Windows 11 content dialogs (`content_dialog`).
 
 use crate::{theme, wide};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const BUTTON: u16 = 0x0080;
@@ -175,6 +177,62 @@ pub fn get_text(hwnd: HWND) -> String {
 pub fn set_text(hwnd: HWND, s: &str) {
     let w = wide(s);
     unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
+}
+
+// ---------------------------------------------------------------- word delete
+
+/// The character that the keyboard sends for Ctrl+Backspace. An EDIT types it.
+pub const CTRL_BACKSPACE_CHAR: WPARAM = 0x7F;
+
+/// Ctrl+Backspace is Some(false), Ctrl+Delete Some(true). Not with Shift, and not
+/// with Alt: AltGr is Ctrl+Alt.
+pub fn word_key(msg: u32, wparam: WPARAM) -> Option<bool> {
+    let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
+    let forward = match wparam as u16 {
+        VK_BACK => false,
+        VK_DELETE => true,
+        _ => return None,
+    };
+    (msg == WM_KEYDOWN && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU)).then_some(forward)
+}
+
+pub fn edit_sel(edit: HWND) -> (usize, usize) {
+    let (mut s, mut e) = (0u32, 0u32);
+    unsafe { SendMessageW(edit, EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize) };
+    (s as usize, e as usize)
+}
+
+/// What a word key takes away in `edit`: the selection, or the text up to the word
+/// stop. The control itself finds the stop, with its own Ctrl+Left or Ctrl+Right,
+/// so the caret can move. Only for a window procedure of `edit`, while Ctrl is down.
+pub unsafe fn word_key_range(edit: HWND, forward: bool) -> Option<(usize, usize)> {
+    let (s, e) = edit_sel(edit);
+    if s != e {
+        return Some((s, e));
+    }
+    DefSubclassProc(edit, WM_KEYDOWN, if forward { VK_RIGHT } else { VK_LEFT } as usize, 1);
+    let stop = edit_sel(edit).0;
+    crate::app::with_edit_text(edit, |t| crate::lines::word_range(t, s, stop, forward))
+}
+
+/// Ctrl+Backspace and Ctrl+Delete in a single-line text box.
+pub fn add_word_keys(edit: HWND) {
+    unsafe { SetWindowSubclass(edit, Some(word_keys_proc), 2, 0) };
+}
+
+unsafe extern "system" fn word_keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_CHAR && wparam == CTRL_BACKSPACE_CHAR {
+        return 0;
+    }
+    if let Some(forward) = word_key(msg, wparam) {
+        if let Some((s, e)) = word_key_range(hwnd, forward) {
+            // A Backspace on the selection: one step for the box's own undo.
+            SendMessageW(hwnd, EM_SETSEL, s, e as isize);
+            DefSubclassProc(hwnd, WM_CHAR, VK_BACK as usize, 1);
+        }
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 // ---------------------------------------------------------------- Windows 11 dialogs

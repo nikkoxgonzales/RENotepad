@@ -235,6 +235,8 @@ An image opens in its viewer with a ribbon like the one in Windows 11 Paint.
 | `Ctrl+F`, `Ctrl+H`, `Ctrl+G` | Find, Replace, Go to |
 | `F3`, `Shift+F3` | Find next, find previous |
 | `F5` | Time and date |
+| `Ctrl+Backspace`, `Ctrl+Delete` | Delete to the start of the previous word, to the start of the next word |
+| `Alt+Up`, `Alt+Down` | Move the line or the selected lines up or down |
 | `Ctrl+D` | Duplicate line |
 | `Shift+Alt+F` | Format JSON |
 | `Shift+Alt+S` | Trim trailing whitespace |

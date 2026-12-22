@@ -3306,9 +3306,7 @@ impl App {
     }
 
     fn sel(&self) -> (usize, usize) {
-        let (mut s, mut e) = (0u32, 0u32);
-        unsafe { SendMessageW(self.edit(), EM_GETSEL, &mut s as *mut u32 as usize, &mut e as *mut u32 as isize) };
-        (s as usize, e as usize)
+        dialogs::edit_sel(self.edit())
     }
 
     fn replace_sel(&mut self, text: &[u16]) {
@@ -3353,7 +3351,7 @@ impl App {
         let Some(c) = with_edit_text(e, |t| {
             if let Some((s, end, len, ch)) = typed {
                 if len == d.shadow.len() && s <= end && end <= len && t.len() == len - (end - s) + 1 && t.get(s) == Some(&ch) {
-                    return Some(undo::Change { pos: s, removed: d.shadow[s..end].to_vec(), inserted: vec![ch], bm_before: None, bm_after: None });
+                    return Some(undo::Change { pos: s, removed: d.shadow[s..end].to_vec(), inserted: vec![ch], bm_before: None, bm_after: None, sel: None });
                 }
             }
             undo::diff(&d.shadow, t)
@@ -3419,9 +3417,18 @@ impl App {
                 undo::tag_redo_top(hist, before.clone(), after.clone());
             }
         }
+        // The text that came back is selected, like the control's own undo, or what
+        // the step was tagged with.
+        let (from, to) = c.sel.map_or((c.pos, c.pos + c.removed.len()), |s| s[0]);
+        if let Some([back, again]) = c.sel {
+            self.doc_mut().hist.set_sel(!redo, again, back);
+        }
         unsafe {
-            // The text that came back is selected, like the control's own undo.
-            SendMessageW(e, EM_SETSEL, c.pos, (c.pos + c.removed.len()) as isize);
+            if c.sel.is_some() && !self.split_clone_edit.is_null() && GetFocus() == self.split_clone_edit {
+                SendMessageW(self.split_clone_edit, EM_SETSEL, from, to as isize);
+                SendMessageW(self.split_clone_edit, EM_SCROLLCARET, 0, 0);
+            }
+            SendMessageW(e, EM_SETSEL, from, to as isize);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, EM_SETMODIFY, self.doc().hist.modified() as usize, 0);
         }
@@ -3442,6 +3449,86 @@ impl App {
             SendMessageW(self.edit(), EM_SETSEL, s + 1, (s + 1) as isize);
             SendMessageW(self.edit(), WM_CHAR, 8, 1);
         }
+        true
+    }
+
+    /// The new keys of an editor (Ctrl+Backspace, Ctrl+Delete, Alt+Up, Alt+Down)
+    /// are for a text to edit, and not for a Vim or Helix command mode.
+    fn typing_mode(&self) -> bool {
+        !self.settings.modal_mode.is_enabled() || self.vim.mode() == vim::Mode::Insert
+    }
+
+    /// Ctrl+Backspace, or Ctrl+Delete (`forward`), in `h`: the tab's editor or the
+    /// second pane of the same tab. Like `undo`, a short range goes as Backspaces:
+    /// with word wrap on, the control wraps the whole text again when it deletes
+    /// a selection (130 to 800 ms on 500 KB, against 2 ms for a Backspace).
+    unsafe fn delete_word(&mut self, h: HWND, forward: bool) {
+        const MAX_BACKSPACES: usize = 64;
+        let before = dialogs::edit_sel(h);
+        let Some((start, end)) = dialogs::word_key_range(h, forward) else { return };
+        self.doc_mut().hist.seal();
+        let steps = self.doc().hist.steps();
+        // One change for the history and the other pane, at the end.
+        SUPPRESS.with(|f| f.set(true));
+        self.split_syncing = true;
+        if before.0 != before.1 || end - start > MAX_BACKSPACES {
+            SendMessageW(h, EM_SETSEL, start, end as isize);
+            DefSubclassProc(h, WM_CHAR, VK_BACK as usize, 1);
+        } else {
+            // One Backspace takes a whole CR LF or surrogate pair.
+            SendMessageW(h, EM_SETSEL, end, end as isize);
+            let mut at = end;
+            while at > start {
+                DefSubclassProc(h, WM_CHAR, VK_BACK as usize, 1);
+                let now = dialogs::edit_sel(h).0;
+                if now >= at {
+                    break; // the control refused
+                }
+                at = now;
+            }
+        }
+        self.split_syncing = false;
+        SUPPRESS.with(|f| f.set(false));
+        if h == self.edit() {
+            self.capture(Route::Record);
+            self.sync_split_edit(false);
+        } else {
+            self.sync_split_edit(true); // takes the change too
+        }
+        let hist = &mut self.doc_mut().hist;
+        hist.seal();
+        if hist.steps() != steps {
+            hist.set_sel(false, before, (start, start));
+        }
+        self.update_status();
+        self.update_brackets();
+        self.sync_gutter();
+    }
+
+    /// Alt+Up and Alt+Down in `h` (see `delete_word`). False: not in this tab or mode.
+    fn move_lines(&mut self, h: HWND, down: bool) -> bool {
+        if self.view_only() || !(self.is_org_doc() || (self.typing_mode() && !self.doc().large_mode)) {
+            return false;
+        }
+        let before = dialogs::edit_sel(h);
+        let Some(ed) = lines::move_lines(&self.doc().shadow, before.0, before.1, down) else { return true };
+        let (sel, steps, main, own) = (ed.sel, self.doc().hist.steps(), self.edit(), self.sel());
+        unsafe {
+            // The lines keep their own line breaks.
+            SendMessageW(main, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, 0);
+            self.apply_edit(ed);
+            SendMessageW(main, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, ES_EX_CONVERT_EOL_ON_PASTE as isize);
+            if h != main {
+                SendMessageW(main, EM_SETSEL, own.0, own.1 as isize);
+                SendMessageW(h, EM_SETSEL, sel.0, sel.1 as isize);
+                SendMessageW(h, EM_SCROLLCARET, 0, 0);
+            }
+        }
+        let hist = &mut self.doc_mut().hist;
+        if hist.steps() != steps {
+            hist.set_sel(false, before, sel);
+        }
+        self.update_status();
         true
     }
 
@@ -4382,15 +4469,6 @@ impl App {
         let text = get_edit_text(self.edit());
         let (caret, _) = self.sel();
         self.org_apply_edit(org::promote_demote_heading(&text, caret, demote))
-    }
-
-    fn org_move_line(&mut self, down: bool) -> bool {
-        if !self.is_org_doc() {
-            return false;
-        }
-        let text = get_edit_text(self.edit());
-        let (caret, _) = self.sel();
-        self.org_apply_edit(org::move_line(&text, caret, down))
     }
 
     pub(super) fn clear_image_and_gate(&mut self) {
@@ -5969,7 +6047,7 @@ fn eol_mode(eol: editorconfig::Eol) -> usize {
 }
 
 /// Run `f` on the editor's own text buffer, without a copy (EM_GETHANDLE).
-fn with_edit_text<R>(edit: HWND, f: impl FnOnce(&[u16]) -> R) -> R {
+pub(crate) fn with_edit_text<R>(edit: HWND, f: impl FnOnce(&[u16]) -> R) -> R {
     use windows_sys::Win32::System::Memory::{LocalLock, LocalUnlock};
     const EM_GETHANDLE: u32 = 0x00BD;
     unsafe {
@@ -7356,6 +7434,17 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     return 0;
                 }
             }
+            if msg == WM_CHAR && wparam == dialogs::CTRL_BACKSPACE_CHAR && !SUPPRESS.with(|f| f.get()) {
+                return 0;
+            }
+            if let Some(forward) = dialogs::word_key(msg, wparam) {
+                if !a.view_only() && !a.doc().large_mode {
+                    if a.typing_mode() {
+                        a.delete_word(hwnd, forward);
+                    }
+                    return 0;
+                }
+            }
             if a.settings.modal_mode.is_enabled() && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {
                     WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
@@ -7406,7 +7495,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 EM_CANUNDO_ => return a.doc().hist.can_undo() as LRESULT,
                 // Plain Delete as a step right and a Backspace: with word wrap on,
                 // the control's Delete wraps to the end of the text (85 ms on 500 KB).
-                WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && a.fast_delete() => return 0,
+                WM_KEYDOWN if wparam == VK_DELETE as usize && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0 && hwnd == a.edit() && a.fast_delete() => return 0,
                 WM_KEYDOWN if wparam == VK_RETURN as usize && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && a.org_cycle_todo() => return 0,
                 WM_KEYDOWN if wparam == VK_RIGHT as usize && GetKeyState(VK_SHIFT as i32) < 0 && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 && {
                     let (s, e) = a.sel();
@@ -7415,10 +7504,10 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 WM_SYSKEYDOWN if (GetKeyState(VK_MENU as i32) < 0 || (lparam & (1 << 29)) != 0) && GetKeyState(VK_CONTROL as i32) >= 0 && GetKeyState(VK_SHIFT as i32) >= 0 && match wparam as u16 {
                     VK_LEFT => a.org_promote_demote(false),
                     VK_RIGHT => a.org_promote_demote(true),
-                    VK_UP => a.org_move_line(false),
-                    VK_DOWN => a.org_move_line(true),
+                    VK_UP => a.move_lines(hwnd, false),
+                    VK_DOWN => a.move_lines(hwnd, true),
                     _ => false,
-                } => return 0,
+                } => return DefWindowProcW(hwnd, msg, wparam, lparam), // or the release of Alt opens the menu bar
                 WM_CHAR if wparam == 10 && a.is_org_doc() => {
                     if GetKeyState(VK_CONTROL as i32) >= 0 {
                         a.org_cycle_todo();

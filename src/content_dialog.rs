@@ -764,6 +764,7 @@ pub fn show(owner: HWND, spec: &Spec) -> Answer {
             SendMessageW(edit, WM_SETFONT, st.text_font as usize, 0);
             SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, 0);
             SendMessageW(edit, EM_SETSEL, 0, -1);
+            crate::dialogs::add_word_keys(edit);
             st.edit.set(edit);
         }
 

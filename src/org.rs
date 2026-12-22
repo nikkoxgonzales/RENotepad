@@ -1,5 +1,5 @@
 //! Native Org-mode (.org) support: file detection, lossless UTF-16 outlining
-//! edits (TODO cycling, heading promote/demote, line movement), and Org-to-Markdown
+//! edits (TODO cycling, heading promote/demote), and Org-to-Markdown
 //! conversion for the RichEdit preview pipeline.
 
 use std::path::Path;
@@ -20,31 +20,6 @@ fn line_bounds(t: &[u16], pos: usize) -> (usize, usize) {
     let ls = t[..p].iter().rposition(|&c| is_break(c)).map_or(0, |k| k + 1);
     let le = t[ls..].iter().position(|&c| is_break(c)).map_or(t.len(), |k| ls + k);
     (ls, le)
-}
-
-fn next_line_start(t: &[u16], le: usize) -> usize {
-    if t.get(le) == Some(&13) && t.get(le + 1) == Some(&10) {
-        le + 2
-    } else if le < t.len() {
-        le + 1
-    } else {
-        t.len()
-    }
-}
-
-fn prev_line_bounds(t: &[u16], ls: usize) -> Option<(usize, usize)> {
-    if ls == 0 {
-        return None;
-    }
-    let mut pe = ls;
-    if pe > 0 && t[pe - 1] == 10 {
-        pe -= 1;
-    }
-    if pe > 0 && t[pe - 1] == 13 {
-        pe -= 1;
-    }
-    let ps = t[..pe].iter().rposition(|&c| is_break(c)).map_or(0, |k| k + 1);
-    Some((ps, pe))
 }
 
 /// Number of leading `*` characters if the line is an Org heading (`*+ `).
@@ -139,40 +114,6 @@ pub fn promote_demote_heading(
         let out = line[1..].to_vec();
         let new_caret = caret.clamp(ls, le).saturating_sub(1).max(ls);
         Some((ls, le, out, new_caret))
-    }
-}
-
-/// Move the current line up (`down = false`) or down (`down = true`) by swapping
-/// with its adjacent line while preserving exact line endings.
-pub fn move_line(text: &[u16], caret: usize, down: bool) -> Option<(usize, usize, Vec<u16>, usize)> {
-    let (ls, le) = line_bounds(text, caret);
-    let col = caret.clamp(ls, le) - ls;
-    if !down {
-        let (ps, pe) = prev_line_bounds(text, ls)?;
-        let brk = &text[pe..ls];
-        let cur = &text[ls..le];
-        let prev = &text[ps..pe];
-        let mut out = Vec::with_capacity(cur.len() + brk.len() + prev.len());
-        out.extend_from_slice(cur);
-        out.extend_from_slice(brk);
-        out.extend_from_slice(prev);
-        let new_caret = ps + col.min(cur.len());
-        Some((ps, le, out, new_caret))
-    } else {
-        if le >= text.len() {
-            return None;
-        }
-        let ns = next_line_start(text, le);
-        let (_, ne) = line_bounds(text, ns);
-        let brk = &text[le..ns];
-        let cur = &text[ls..le];
-        let next = &text[ns..ne];
-        let mut out = Vec::with_capacity(next.len() + brk.len() + cur.len());
-        out.extend_from_slice(next);
-        out.extend_from_slice(brk);
-        out.extend_from_slice(cur);
-        let new_caret = ls + next.len() + brk.len() + col.min(cur.len());
-        Some((ls, ne, out, new_caret))
     }
 }
 
@@ -569,26 +510,6 @@ mod tests {
         let (_, _, pro, c2) = promote_demote_heading(&t2, 5, false).unwrap();
         assert_eq!(u(&pro), "** Sub heading");
         assert_eq!(c2, 4);
-    }
-
-    #[test]
-    fn moves_lines_up_and_down_preserving_crlf() {
-        let doc = w("* First\r\n* Second\r\n* Third");
-        // Move second line up
-        let (s, e, rep, c) = move_line(&doc, 11, false).unwrap();
-        assert_eq!((s, e), (0, 17));
-        assert_eq!(u(&rep), "* Second\r\n* First");
-        assert_eq!(c, 2);
-
-        // Move first line down
-        let (s2, e2, rep2, c2) = move_line(&doc, 2, true).unwrap();
-        assert_eq!((s2, e2), (0, 17));
-        assert_eq!(u(&rep2), "* Second\r\n* First");
-        assert_eq!(c2, 12);
-
-        // Boundaries return None
-        assert!(move_line(&doc, 2, false).is_none());
-        assert!(move_line(&doc, doc.len(), true).is_none());
     }
 
     #[test]

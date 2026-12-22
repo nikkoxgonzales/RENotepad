@@ -252,6 +252,85 @@ pub fn duplicate(t: &[u16], s: usize, e: usize) -> Edit {
     Edit { start: end, end, with, sel: (s + shift, e + shift) }
 }
 
+/// The length of the line break at `i`: CR LF, LF or CR. 0: no break there.
+fn break_len(t: &[u16], i: usize) -> usize {
+    match t.get(i) {
+        Some(13) if t.get(i + 1) == Some(&10) => 2,
+        Some(&c) if is_break(c) => 1,
+        _ => 0,
+    }
+}
+
+/// The length of the line break that ends at `i`. 0: no break there.
+fn break_len_before(t: &[u16], i: usize) -> usize {
+    match t[..i] {
+        [.., 13, 10] => 2,
+        [.., c] if is_break(c) => 1,
+        _ => 0,
+    }
+}
+
+/// Alt+Up and Alt+Down: the lines that `s..e` touches change places with the
+/// line above or below, and the selection stays on them. None: no line there.
+pub fn move_lines(t: &[u16], s: usize, e: usize, down: bool) -> Option<Edit> {
+    let (s, e) = (s.min(t.len()), e.min(t.len()));
+    let (start, end) = block(t, s, e);
+    let block = &t[start..end];
+    // The other line and the break between the two. The break stays between them.
+    let (from, to, with, new_start) = if down {
+        let brk = break_len(t, end);
+        if brk == 0 {
+            return None;
+        }
+        let to = line_end(t, end + brk);
+        let with = [&t[end + brk..to], &t[end..end + brk], block].concat();
+        (start, to, with, to - block.len())
+    } else {
+        let brk = break_len_before(t, start);
+        if brk == 0 {
+            return None;
+        }
+        let from = line_start(t, start - brk);
+        let with = [block, &t[start - brk..start], &t[from..start - brk]].concat();
+        (from, end, with, from)
+    };
+    // A selection that ended after the block's line break ends after it again.
+    let new_end = new_start + block.len();
+    let sel_end = if e <= end {
+        new_start + (e - start)
+    } else if down {
+        new_end + break_len(t, to)
+    } else {
+        new_end + break_len_before(t, start)
+    };
+    Some(Edit { start: from, end: to, with, sel: (new_start + (s - start), sel_end) })
+}
+
+/// What Ctrl+Backspace and Ctrl+Delete (`forward`) take away at `caret`.
+/// `stop` is where Ctrl+Left or Ctrl+Right goes from there. Inside a line the
+/// range ends at the line's edge at most, and at the edge it is the line break.
+/// None at the start or the end of the text.
+pub fn word_range(t: &[u16], caret: usize, stop: usize, forward: bool) -> Option<(usize, usize)> {
+    let c = caret.min(t.len());
+    // A stop inside a surrogate pair moves to the far side of the pair.
+    let in_pair = |i: usize| i > 0 && i < t.len() && (0xD800..0xDC00).contains(&t[i - 1]) && (0xDC00..0xE000).contains(&t[i]);
+    if forward {
+        if c == t.len() {
+            return None;
+        }
+        let brk = break_len(t, c);
+        let end = if brk > 0 { c + brk } else { stop.clamp(c + 1, line_end(t, c)) };
+        Some((c, end + in_pair(end) as usize))
+    } else {
+        if c == 0 {
+            return None;
+        }
+        let brk = break_len_before(t, c);
+        let start = if brk > 0 { c - brk } else { stop.clamp(line_start(t, c), c - 1) };
+        Some((start - in_pair(start) as usize, c))
+    }
+}
+
 /// The bracket beside the caret and its partner: the one before the caret
 /// first, then the one after it. Brackets in strings count too.
 /// Ceiling: looks 1M characters far at most, so an unmatched bracket in a big
@@ -707,6 +786,84 @@ mod tests {
         let mut v = w(t);
         v.splice(e.start..e.end, e.with.iter().copied());
         String::from_utf16(&v).unwrap()
+    }
+
+    /// Move the lines at `s..e`: the new text, and the text that is selected then.
+    fn moved(t: &str, s: usize, e: usize, down: bool) -> Option<(String, String, usize)> {
+        let ed = move_lines(&w(t), s, e, down)?;
+        let out = run(t, &ed);
+        let sel = String::from_utf16(&w(&out)[ed.sel.0..ed.sel.1]).unwrap();
+        Some((out, sel, ed.sel.0))
+    }
+
+    #[test]
+    fn a_moved_line_keeps_the_caret_and_the_line_breaks() {
+        let t = "* First\r\n* Second\r\n* Third";
+        assert_eq!(moved(t, 11, 11, false), Some(("* Second\r\n* First\r\n* Third".into(), "".into(), 2)));
+        assert_eq!(moved(t, 2, 2, true), Some(("* Second\r\n* First\r\n* Third".into(), "".into(), 12)));
+        // Mixed line breaks: each break stays at its place.
+        assert_eq!(moved("a\r\nb\nc", 0, 0, true), Some(("b\r\na\nc".into(), "".into(), 3)));
+    }
+
+    #[test]
+    fn the_last_line_without_a_line_break_moves() {
+        assert_eq!(moved("one\r\ntwo", 7, 7, false), Some(("two\r\none".into(), "".into(), 2)));
+        assert_eq!(moved("one\r\ntwo", 1, 1, true), Some(("two\r\none".into(), "".into(), 6)));
+        // The empty line after a last line break is a line too.
+        assert_eq!(moved("a\nb\n", 2, 2, true), Some(("a\n\nb".into(), "".into(), 3)));
+    }
+
+    #[test]
+    fn no_line_to_move_past_changes_nothing() {
+        assert_eq!(moved("a\nb", 0, 0, false), None);
+        assert_eq!(moved("a\nb", 3, 3, true), None);
+        assert_eq!(moved("", 0, 0, true), None);
+    }
+
+    #[test]
+    fn a_selection_moves_all_its_lines_and_stays_on_them() {
+        let t = "a\r\nbb\r\ncc\r\nd";
+        assert_eq!(moved(t, 4, 8, false), Some(("bb\r\ncc\r\na\r\nd".into(), "b\r\nc".into(), 1)));
+        assert_eq!(moved(t, 4, 8, true), Some(("a\r\nd\r\nbb\r\ncc".into(), "b\r\nc".into(), 7)));
+        // A selection that ends at a line start leaves that line out.
+        assert_eq!(moved(t, 3, 7, false), Some(("bb\r\na\r\ncc\r\nd".into(), "bb\r\n".into(), 0)));
+        assert_eq!(moved(t, 3, 7, true), Some(("a\r\ncc\r\nbb\r\nd".into(), "bb\r\n".into(), 7)));
+        // It ends at the end of the text when no line break is left after it.
+        assert_eq!(moved("a\nb", 0, 2, true), Some(("b\na".into(), "a".into(), 2)));
+    }
+
+    #[test]
+    fn a_word_delete_stops_at_the_line_edge() {
+        let t = w("ab  cd\r\n  ef");
+        assert_eq!(word_range(&t, 6, 4, false), Some((4, 6)));
+        assert_eq!(word_range(&t, 0, 4, true), Some((0, 4)));
+        // Ctrl+Left in the indent of line 2 goes to line 1, Ctrl+Right from "cd" to line 2.
+        assert_eq!(word_range(&t, 9, 4, false), Some((8, 9)));
+        assert_eq!(word_range(&t, 4, 8, true), Some((4, 6)));
+    }
+
+    #[test]
+    fn a_word_delete_at_the_line_edge_takes_the_whole_line_break() {
+        let t = w("a\r\nb\nc");
+        assert_eq!(word_range(&t, 3, 0, false), Some((1, 3)));
+        assert_eq!(word_range(&t, 1, 3, true), Some((1, 3)));
+        assert_eq!(word_range(&t, 5, 3, false), Some((4, 5)));
+        assert_eq!(word_range(&t, 4, 5, true), Some((4, 5)));
+    }
+
+    #[test]
+    fn a_word_delete_at_the_end_of_the_text_does_nothing() {
+        let t = w("ab");
+        assert_eq!(word_range(&t, 0, 0, false), None);
+        assert_eq!(word_range(&t, 2, 2, true), None);
+    }
+
+    #[test]
+    fn a_word_delete_never_splits_a_surrogate_pair() {
+        let t = w("x\u{1F600}y"); // x, high, low, y
+        assert_eq!(word_range(&t, 3, 2, false), Some((1, 3)));
+        assert_eq!(word_range(&t, 1, 2, true), Some((1, 3)));
+        assert_eq!(word_range(&t, 3, 3, false), Some((1, 3))); // the control did not move
     }
 
     #[test]
