@@ -2,6 +2,14 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-23 — 0.27.0:
+  - **New features since v0.26.0**:
+    - **Word and line keys** (#136 — idea by @Halleys123): `Ctrl+Backspace` deletes to the start of the previous word and `Ctrl+Delete` to the start of the next word. They work in the editor and in the Find, Replace, Go to, Quick open, folder filter and rename boxes. Before, `Ctrl+Backspace` typed a control character. `Alt+Up` and `Alt+Down` move the line or the selected lines in every text file, not only in Org files. Each press is one undo step.
+    - **New icons** (#138 — idea by @staaandup): RE:Notepad has a new app icon, and the files that it opens have an icon of their own. Before, they could show the app icon. An update corrects this on its own, also for file types that you saved in the app. An icon that you chose yourself stays.
+  - **Fixes**:
+    - **One file in two panes**: `Tab`, `Shift+Tab`, `Delete` and the Org-mode keys act at the caret of the pane you type in, not at the caret of the first pane. Undo of text typed in the second pane is right.
+    - **Org files**: `Alt` with an arrow key no longer opens the File menu.
+    - **Uninstall** of an all-users install also removes the file types that you saved in the app.
 - 2026-12-22 — 0.26.0:
   - **New features since v0.25.0**:
     - **Tab menu**: right-click a tab to close it, the other tabs, the tabs to its right, the tabs to its left or all tabs, or to reopen the last closed tab. It acts on the tab under the pointer and does not switch to it. If a tab has unsaved text, RE:Notepad asks first, and Cancel stops there: the tabs that are left stay open.
