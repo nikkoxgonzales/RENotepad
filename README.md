@@ -4,7 +4,7 @@
 
 **A small, fast Notepad for Windows 10 and 11, for the files you open every day.**
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
 [![Latest release](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=release)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![Total downloads](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=downloads)](https://github.com/nikkoxgonzales/RENotepad/releases)
@@ -77,7 +77,7 @@ Or get the installer or the portable zip from the [latest release](https://githu
 | PDF, spreadsheet, Word and ZIP viewers | ✓ | | |
 | Image viewer and editor | ✓ | | |
 | Vim and Helix keys | ✓ (opt-in) | | |
-| Languages of the interface | English, 简体中文 | Many | Many |
+| Languages of the interface | English, 简体中文, 日本語, Deutsch, Español, Português (Brasil) | Many | Many |
 | AI writing tools | None | | ✓ ([with an account](https://support.microsoft.com/en-us/windows/enhance-your-writing-with-ai-in-notepad-4088b954-c97b-46dc-813f-959be01746d5)) |
 | Updates | In the app, or by hand | Windows | Microsoft Store |
 | Size | One exe, about 3 MB | Part of Windows | Store app |

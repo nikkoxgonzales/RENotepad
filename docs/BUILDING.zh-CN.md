@@ -69,7 +69,7 @@ RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`
 | `src/content_dialog.rs`、`src/dialogs.rs` | Windows 11 风格对话框、查找与替换 |
 | `src/split.rs`、`src/pane_overlay.rs` | 分屏布局、窗格标题栏、“在此打开”与关闭窗格提示 |
 | `src/dragdrop.rs`、`src/drag_picture.rs` | 拖放，以及 Windows 样式的拖动图像 |
-| `src/i18n/` | 英文与简体中文 |
+| `src/i18n/` | 应用的文本，每种语言一个文件（[翻译说明](TRANSLATING.md)，英文） |
 | `src/markdown.rs`、`src/preview.rs`、`src/frontmatter.rs`、`src/mdhtml.rs`、`src/highlight.rs` | 将 Markdown 转为 RTF，以及显示它的只读 RichEdit |
 | `src/org.rs`、`src/outline.rs` | Org-mode 与标题大纲 |
 | `src/explorer.rs` | 文件夹目录树、后台列出文件、`ReadDirectoryChangesW` 监听 |
