@@ -2,6 +2,12 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-22 — 0.24.5:
+  - **Update now: v0.24.4 has two bugs that can lose your work.** One can destroy a password-protected PDF, the other can replace an unsaved draft. Both are fixed here.
+  - **Save on a password-protected PDF no longer destroys the file.** In v0.24.4, adding an annotation to such a PDF and pressing Save replaced it with a PDF with no pages. Older versions with PDF editing are likely affected too, but were not tested. Save now stops with a message and leaves the file as it is.
+  - **Opening a file from Explorer no longer replaces an unsaved draft that the last session brought back, and undo in such a draft no longer marks it as saved.** In v0.24.4, with *Settings › Autosave and restore session* on, starting RE:Notepad with a file loaded that file over the draft. The file now opens in a tab of its own.
+  - **Other PDF save fixes**: text with letters outside Western European (for example Chinese or Cyrillic) now stops the Save with a message, because it was written as "?". Save As with no edits now copies the file, so a signature stays valid.
+  - **PDF view**: zoom from the ribbon keeps your place in the document, and a click for a second text box keeps the new box.
 - 2026-12-22 — 0.24.4:
   - **Update now: opening a spreadsheet, Word or ZIP file and pressing Save could empty the file.** This affects v0.15.0 to v0.24.3. It was reproduced on v0.24.3 (0 bytes after Save); v0.15.0 to v0.24.2 are likely affected too, but were not tested. Only viewing such a file did not change it.
   - **Fixes since v0.24.3**:
