@@ -50,6 +50,8 @@ pub struct Run {
 #[derive(Debug, Clone, Default)]
 pub struct Table {
     pub rows: Vec<TableRow>,
+    /// Body paragraphs that come before this table: its place in the document.
+    pub paragraphs_before: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -60,6 +62,8 @@ pub struct TableRow {
 #[derive(Debug, Clone, Default)]
 pub struct TableCell {
     pub paragraphs: Vec<Paragraph>,
+    /// Grid columns the cell covers (w:gridSpan); 0 when the file names none, which is 1.
+    pub span: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -184,221 +188,191 @@ fn read_zip_entry_capped<R: Read + Seek>(
     })
 }
 
-fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
-    let mut reader = Reader::from_str(xml);
-    let mut paragraphs = Vec::new();
-    let mut tables = Vec::new();
+/// A paragraph being read, with its open run.
+#[derive(Default)]
+struct OpenParagraph {
+    para: Paragraph,
+    run: Option<Run>,
+}
 
-    let mut current_para: Option<Paragraph> = None;
-    let mut current_run: Option<Run> = None;
-    let mut current_table: Option<Table> = None;
-    let mut current_row: Option<TableRow> = None;
-    let mut current_cell: Option<TableCell> = None;
+/// A table being read, with its open row and cell.
+#[derive(Default)]
+struct OpenTable {
+    table: Table,
+    row: TableRow,
+    cell: Option<TableCell>,
+}
+
+/// The rows of a nested table as paragraphs, cells apart by a tab: RichEdit tables here
+/// do not nest, so the outer cell shows the text.
+fn flatten_table(table: Table) -> impl Iterator<Item = Paragraph> {
+    table.rows.into_iter().map(|row| {
+        let mut runs = Vec::new();
+        for (ci, cell) in row.cells.into_iter().enumerate() {
+            for (pi, p) in cell.paragraphs.into_iter().enumerate() {
+                if ci > 0 || pi > 0 {
+                    runs.push(Run { text: if pi > 0 { " " } else { "\t" }.into(), ..Default::default() });
+                }
+                runs.extend(p.runs);
+            }
+        }
+        Paragraph { runs, ..Default::default() }
+    })
+}
+
+/// Elements whose text or format does not show: the copy of a drawing for old programs, and the
+/// deleted text, the old place and the old format of a tracked change.
+const SKIPPED: [&str; 5] = ["mc:Fallback", "w:del", "w:moveFrom", "w:rPrChange", "w:pPrChange"];
+
+/// (it is an endnote, its w:id): the two kinds count their ids apart.
+type NoteKey = (bool, i64);
+
+/// The number that each note shows, in the order of the marks in the text; 0 = no mark yet.
+#[derive(Default)]
+struct NoteNumbers {
+    of: HashMap<NoteKey, usize>,
+    last: usize,
+}
+
+fn parse_paragraphs_and_tables(xml: &str, notes: &mut NoteNumbers) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
+    let mut reader = Reader::from_str(xml);
+    let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut tables: Vec<Table> = Vec::new();
+
+    // Stacks: a text box holds paragraphs inside a run, and a cell can hold a table.
+    let mut open_paras: Vec<OpenParagraph> = Vec::new();
+    let mut open_tables: Vec<OpenTable> = Vec::new();
     let mut in_text = false;
-    let mut in_table = false;
     let mut in_num_pr = false;
-    let mut in_run_pr = false;
+    // Depth inside an element that does not show: SKIPPED.
+    let mut skip = 0usize;
 
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                "w:p" => {
-                    current_para = Some(Paragraph::default());
-                    if in_table && current_cell.is_none() {
-                        current_cell = Some(TableCell::default());
-                    }
-                }
-                "w:pStyle" => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            p.style = Some(v);
-                        }
-                    }
-                }
-                "w:numPr" => {
-                    in_num_pr = true;
-                    if let Some(ref mut p) = current_para {
-                        if p.numbering_id.is_none() {
-                            p.numbering_id = Some(1);
-                        }
-                        if p.numbering_level.is_none() {
-                            p.numbering_level = Some(0);
-                        }
-                    }
-                }
-                "w:ilvl" if in_num_pr => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            if let Ok(lvl) = v.parse::<i64>() {
-                                p.numbering_level = Some(lvl);
+        let event = reader
+            .read_event()
+            .map_err(|e| format!("{}{e}", crate::i18n::tr().docx_parse_xml_failed_prefix))?;
+        match &event {
+            Event::Eof => break,
+            Event::Start(e) if SKIPPED.contains(&e.name().as_ref()) => skip += 1,
+            Event::End(e) if SKIPPED.contains(&e.name().as_ref()) => skip = skip.saturating_sub(1),
+            _ if skip > 0 => {}
+            Event::Start(e) | Event::Empty(e) => {
+                let opens = matches!(event, Event::Start(_));
+                let val = || attr_val(e, ":val").or_else(|| attr_val(e, "val"));
+                let number = || val().and_then(|v| v.parse::<i64>().ok());
+                let name = e.name();
+                match name.as_ref() {
+                    "w:p" if opens => open_paras.push(OpenParagraph::default()),
+                    "w:tbl" if opens => open_tables.push(OpenTable {
+                        table: Table { paragraphs_before: paragraphs.len(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                    "w:t" if opens => in_text = true,
+                    "w:tr" | "w:tc" | "w:gridSpan" => {
+                        if let Some(t) = open_tables.last_mut() {
+                            match name.as_ref() {
+                                "w:tr" => t.row = TableRow::default(),
+                                "w:tc" => t.cell = Some(TableCell::default()),
+                                _ => {
+                                    if let Some(c) = &mut t.cell {
+                                        c.span = number().unwrap_or(1).clamp(1, MAX_TABLE_COLS as i64) as usize;
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                "w:numId" if in_num_pr => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            if let Ok(id) = v.parse::<i64>() {
-                                p.numbering_id = Some(id);
+                    tag => {
+                        let Some(open) = open_paras.last_mut() else { continue };
+                        let p = &mut open.para;
+                        match tag {
+                            "w:r" if opens => open.run = Some(Run::default()),
+                            "w:pStyle" => p.style = val().or(p.style.take()),
+                            "w:numPr" if opens => {
+                                in_num_pr = true;
+                                p.numbering_id = p.numbering_id.or(Some(1));
+                                p.numbering_level = p.numbering_level.or(Some(0));
+                            }
+                            "w:ilvl" if in_num_pr => p.numbering_level = number().or(p.numbering_level),
+                            "w:numId" if in_num_pr => p.numbering_id = number().or(p.numbering_id),
+                            _ => {
+                                let Some(r) = &mut open.run else { continue };
+                                match tag {
+                                    "w:b" => r.bold = flag_enabled(e),
+                                    "w:i" => r.italic = flag_enabled(e),
+                                    "w:u" => r.underline = flag_enabled(e),
+                                    "w:br" | "w:cr" if !opens => r.text.push('\n'),
+                                    "w:tab" if !opens => r.text.push('\t'),
+                                    "w:noBreakHyphen" if !opens => r.text.push('\u{2011}'),
+                                    "w:footnoteReference" | "w:endnoteReference" => {
+                                        let id = attr_val(e, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                                        if let Some(n) = notes.of.get_mut(&(tag == "w:endnoteReference", id)) {
+                                            if *n == 0 {
+                                                notes.last += 1;
+                                                *n = notes.last;
+                                            }
+                                            let _ = write!(r.text, "[{n}]");
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
-                    }
-                }
-                "w:r" => {
-                    current_run = Some(Run::default());
-                }
-                "w:rPr" => {
-                    in_run_pr = true;
-                }
-                "w:b" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.bold = flag_enabled(e);
-                    }
-                }
-                "w:i" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.italic = flag_enabled(e);
-                    }
-                }
-                "w:u" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.underline = flag_enabled(e);
-                    }
-                }
-                "w:t" => {
-                    in_text = true;
-                }
-                "w:tbl" => {
-                    in_table = true;
-                    current_table = Some(Table::default());
-                }
-                "w:tr" => {
-                    current_row = Some(TableRow::default());
-                }
-                "w:tc" => {
-                    current_cell = Some(TableCell::default());
-                }
-                _ => {}
-            },
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                "w:pStyle" => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            p.style = Some(v);
-                        }
-                    }
-                }
-                "w:ilvl" if in_num_pr => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            if let Ok(lvl) = v.parse::<i64>() {
-                                p.numbering_level = Some(lvl);
-                            }
-                        }
-                    }
-                }
-                "w:numId" if in_num_pr => {
-                    if let Some(ref mut p) = current_para {
-                        if let Some(v) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            if let Ok(id) = v.parse::<i64>() {
-                                p.numbering_id = Some(id);
-                            }
-                        }
-                    }
-                }
-                "w:b" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.bold = flag_enabled(e);
-                    }
-                }
-                "w:i" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.italic = flag_enabled(e);
-                    }
-                }
-                "w:u" if in_run_pr || current_run.is_some() => {
-                    if let Some(ref mut r) = current_run {
-                        r.underline = flag_enabled(e);
-                    }
-                }
-                "w:br" | "w:cr" => {
-                    if let Some(ref mut r) = current_run {
-                        r.text.push('\n');
-                    }
-                }
-                "w:tab" => {
-                    if let Some(ref mut r) = current_run {
-                        r.text.push('\t');
-                    }
-                }
-                _ => {}
-            },
-            Ok(Event::Text(e)) => {
-                if in_text {
-                    if let Some(ref mut r) = current_run {
-                        r.text.push_str(e.as_ref());
                     }
                 }
             }
-            Ok(Event::GeneralRef(e)) => {
-                if in_text {
-                    if let Some(ref mut r) = current_run {
-                        push_general_ref(&mut r.text, e.as_ref());
-                    }
+            Event::Text(e) if in_text => {
+                if let Some(r) = open_paras.last_mut().and_then(|p| p.run.as_mut()) {
+                    r.text.push_str(e.as_ref());
                 }
             }
-            Ok(Event::End(ref e)) => match e.name().as_ref() {
-                "w:t" => {
-                    in_text = false;
+            Event::GeneralRef(e) if in_text => {
+                if let Some(r) = open_paras.last_mut().and_then(|p| p.run.as_mut()) {
+                    push_general_ref(&mut r.text, e.as_ref());
                 }
-                "w:rPr" => {
-                    in_run_pr = false;
-                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                "w:t" => in_text = false,
                 "w:numPr" => {
                     in_num_pr = false;
+                    // numId 0 takes the paragraph out of its list.
+                    if let Some(p) = open_paras.last_mut().filter(|p| p.para.numbering_id == Some(0)) {
+                        p.para.numbering_id = None;
+                        p.para.numbering_level = None;
+                    }
                 }
                 "w:r" => {
-                    if let Some(run) = current_run.take() {
-                        if let Some(ref mut p) = current_para {
-                            p.runs.push(run);
-                        }
+                    if let Some(open) = open_paras.last_mut() {
+                        open.para.runs.extend(open.run.take());
                     }
                 }
                 "w:p" => {
-                    if let Some(p) = current_para.take() {
-                        if in_table {
-                            if let Some(ref mut cell) = current_cell {
-                                cell.paragraphs.push(p);
-                            }
-                        } else {
-                            paragraphs.push(p);
+                    if let Some(open) = open_paras.pop() {
+                        match open_tables.last_mut().and_then(|t| t.cell.as_mut()) {
+                            Some(cell) => cell.paragraphs.push(open.para),
+                            None => paragraphs.push(open.para),
                         }
                     }
                 }
                 "w:tc" => {
-                    if let Some(cell) = current_cell.take() {
-                        if let Some(ref mut row) = current_row {
-                            row.cells.push(cell);
-                        }
+                    if let Some(t) = open_tables.last_mut() {
+                        t.row.cells.extend(t.cell.take());
                     }
                 }
                 "w:tr" => {
-                    if let Some(row) = current_row.take() {
-                        if let Some(ref mut table) = current_table {
-                            table.rows.push(row);
-                        }
+                    if let Some(t) = open_tables.last_mut() {
+                        t.table.rows.push(std::mem::take(&mut t.row));
                     }
                 }
                 "w:tbl" => {
-                    in_table = false;
-                    if let Some(table) = current_table.take() {
-                        tables.push(table);
+                    if let Some(t) = open_tables.pop() {
+                        match open_tables.last_mut().and_then(|t| t.cell.as_mut()) {
+                            Some(cell) => cell.paragraphs.extend(flatten_table(t.table)),
+                            None => tables.push(t.table),
+                        }
                     }
                 }
                 _ => {}
             },
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("{}{e}", crate::i18n::tr().docx_parse_xml_failed_prefix)),
             _ => {}
         }
     }
@@ -406,78 +380,37 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
     Ok((paragraphs, tables))
 }
 
-fn parse_numbering(xml: &str) -> HashMap<i64, ListType> {
-    let mut abstract_types: HashMap<i64, ListType> = HashMap::new();
+/// The list type of each (numId, level).
+fn parse_numbering(xml: &str) -> HashMap<(i64, i64), ListType> {
+    let mut types: HashMap<(i64, i64), ListType> = HashMap::new(); // (abstractNumId, level)
     let mut num_to_abstract: HashMap<i64, i64> = HashMap::new();
     let mut reader = Reader::from_str(xml);
-
     let mut cur_abstract: Option<i64> = None;
+    let mut cur_level = 0i64;
     let mut cur_num: Option<i64> = None;
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                "w:abstractNum" => {
-                    cur_abstract = attr_val(e, ":abstractNumId")
-                        .or_else(|| attr_val(e, "abstractNumId"))
-                        .and_then(|v| v.parse().ok());
-                }
-                "w:num" => {
-                    cur_num = attr_val(e, ":numId")
-                        .or_else(|| attr_val(e, "numId"))
-                        .and_then(|v| v.parse().ok());
-                }
-                "w:numFmt" => {
-                    if let Some(aid) = cur_abstract {
-                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            abstract_types.entry(aid).or_insert_with(|| {
-                                if fmt.eq_ignore_ascii_case("bullet") {
-                                    ListType::Bullet
-                                } else {
-                                    ListType::Numbered
-                                }
-                            });
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
+                let number = |name: &str| attr_val(e, name).and_then(|v| v.parse::<i64>().ok());
+                match e.name().as_ref() {
+                    "w:abstractNum" => cur_abstract = number("abstractNumId"),
+                    "w:lvl" => cur_level = number("ilvl").unwrap_or(0),
+                    "w:num" => cur_num = number("numId"),
+                    "w:numFmt" => {
+                        if let (Some(aid), Some(fmt)) = (cur_abstract, attr_val(e, "val")) {
+                            let bullet = fmt.eq_ignore_ascii_case("bullet");
+                            types.insert((aid, cur_level), if bullet { ListType::Bullet } else { ListType::Numbered });
                         }
                     }
-                }
-                "w:abstractNumId" => {
-                    if let Some(nid) = cur_num {
-                        if let Some(aid) = attr_val(e, ":val")
-                            .or_else(|| attr_val(e, "val"))
-                            .and_then(|v| v.parse().ok())
-                        {
+                    "w:abstractNumId" => {
+                        if let (Some(nid), Some(aid)) = (cur_num, number("val")) {
                             num_to_abstract.insert(nid, aid);
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                "w:numFmt" => {
-                    if let Some(aid) = cur_abstract {
-                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            abstract_types.entry(aid).or_insert_with(|| {
-                                if fmt.eq_ignore_ascii_case("bullet") {
-                                    ListType::Bullet
-                                } else {
-                                    ListType::Numbered
-                                }
-                            });
-                        }
-                    }
-                }
-                "w:abstractNumId" => {
-                    if let Some(nid) = cur_num {
-                        if let Some(aid) = attr_val(e, ":val")
-                            .or_else(|| attr_val(e, "val"))
-                            .and_then(|v| v.parse().ok())
-                        {
-                            num_to_abstract.insert(nid, aid);
-                        }
-                    }
-                }
-                _ => {}
-            },
+            }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
                 "w:abstractNum" => cur_abstract = None,
                 "w:num" => cur_num = None,
@@ -490,27 +423,41 @@ fn parse_numbering(xml: &str) -> HashMap<i64, ListType> {
 
     let mut defs = HashMap::new();
     for (nid, aid) in num_to_abstract {
-        let lt = abstract_types.get(&aid).copied().unwrap_or(ListType::Bullet);
-        defs.insert(nid, lt);
+        defs.extend(types.iter().filter(|((a, _), _)| *a == aid).map(|((_, lvl), t)| ((nid, *lvl), *t)));
     }
     defs
 }
 
-fn parse_footnotes(xml: &str) -> Vec<Note> {
+/// The notes of one file, each with its w:id.
+fn parse_footnotes(xml: &str) -> Vec<(i64, Note)> {
     let mut notes = Vec::new();
     let mut reader = Reader::from_str(xml);
-    let mut cur_note: Option<Note> = None;
+    let mut cur_note: Option<(i64, Note)> = None;
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run: Option<Run> = None;
     let mut in_text = false;
+    let mut skip = 0usize; // as in parse_paragraphs_and_tables
 
     loop {
         match reader.read_event() {
+            Ok(Event::Start(ref e)) if SKIPPED.contains(&e.name().as_ref()) => skip += 1,
+            Ok(Event::End(ref e)) if SKIPPED.contains(&e.name().as_ref()) => skip = skip.saturating_sub(1),
+            Ok(ref e) if skip > 0 && !matches!(e, Event::Eof) => {}
+            Ok(Event::Empty(ref e)) => {
+                if let Some(ref mut r) = cur_run {
+                    match e.name().as_ref() {
+                        "w:br" | "w:cr" => r.text.push('\n'),
+                        "w:tab" => r.text.push('\t'),
+                        "w:noBreakHyphen" => r.text.push('\u{2011}'),
+                        _ => {}
+                    }
+                }
+            }
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                "w:footnote" => {
+                "w:footnote" | "w:endnote" => {
                     let kind = attr_val(e, ":type").or_else(|| attr_val(e, "type"));
                     if !matches!(kind.as_deref(), Some("separator" | "continuationSeparator")) {
-                        cur_note = Some(Note::default());
+                        cur_note = Some((attr_val(e, "id").and_then(|v| v.parse().ok()).unwrap_or(0), Note::default()));
                     }
                 }
                 "w:p" if cur_note.is_some() => cur_para = Some(Paragraph::default()),
@@ -543,14 +490,14 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
                 }
                 "w:p" => {
                     if let Some(p) = cur_para.take() {
-                        if let Some(ref mut n) = cur_note {
+                        if let Some((_, ref mut n)) = cur_note {
                             n.paragraphs.push(p);
                         }
                     }
                 }
-                "w:footnote" => {
+                "w:footnote" | "w:endnote" => {
                     if let Some(n) = cur_note.take() {
-                        if n.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
+                        if n.1.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
                             notes.push(n);
                         }
                     }
@@ -567,7 +514,19 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
 pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> {
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("{}{e}", crate::i18n::tr().docx_parse_failed_prefix))?;
     let doc_xml = read_zip_entry(&mut archive, "word/document.xml")?;
-    let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml)?;
+    let mut notes: Vec<(NoteKey, Note)> = Vec::new();
+    for (endnote, name) in [(false, "word/footnotes.xml"), (true, "word/endnotes.xml")] {
+        if let Ok(xml) = read_zip_entry(&mut archive, name) {
+            notes.extend(parse_footnotes(&xml).into_iter().map(|(id, n)| ((endnote, id), n)));
+        }
+    }
+    let mut numbers = NoteNumbers { of: notes.iter().map(|(k, _)| (*k, 0)).collect(), last: 0 };
+    let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml, &mut numbers)?;
+    // The list at the end has the numbers of the marks; a note with no mark comes last.
+    notes.sort_by_key(|(k, _)| match numbers.of[k] {
+        0 => usize::MAX,
+        n => n,
+    });
 
     let numbering_defs = read_zip_entry(&mut archive, "word/numbering.xml")
         .map(|xml| parse_numbering(&xml))
@@ -577,7 +536,9 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
     let mut counters: HashMap<(i64, i64), u32> = HashMap::new();
     for p in &paragraphs {
         if let (Some(num_id), Some(lvl)) = (p.numbering_id, p.numbering_level) {
-            let list_type = numbering_defs.get(&num_id).copied().unwrap_or(ListType::Bullet);
+            let list_type = numbering_defs.get(&(num_id, lvl)).copied().unwrap_or(ListType::Bullet);
+            // An item starts the numbers of its deeper levels again.
+            counters.retain(|&(id, l), _| id != num_id || l <= lvl);
             let number = if list_type == ListType::Numbered {
                 let c = counters.entry((num_id, lvl)).or_insert(0);
                 *c += 1;
@@ -593,16 +554,13 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
     for i in 1..=3 {
         let name = format!("word/header{i}.xml");
         if let Ok(hdr_xml) = read_zip_entry(&mut archive, &name) {
-            if let Ok((hdr_paras, _)) = parse_paragraphs_and_tables(&hdr_xml) {
+            if let Ok((hdr_paras, _)) = parse_paragraphs_and_tables(&hdr_xml, &mut NoteNumbers::default()) {
                 headers.push(HeaderFooter { paragraphs: hdr_paras });
             }
         }
     }
 
-    let footnotes = read_zip_entry(&mut archive, "word/footnotes.xml")
-        .map(|xml| parse_footnotes(&xml))
-        .unwrap_or_default();
-
+    let footnotes = notes.into_iter().map(|(_, n)| n).collect();
     Ok(Document { paragraphs, tables, lists, headers, footnotes })
 }
 
@@ -749,7 +707,8 @@ const MAX_TABLE_COLS: usize = 64;
 const MAX_TABLE_ROWS: usize = 10_000;
 
 fn write_table(out: &mut String, table: &Table, width_twips: i32) {
-    let max_cols = table.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0).min(MAX_TABLE_COLS);
+    let span = |c: &TableCell| c.span.max(1);
+    let max_cols = table.rows.iter().map(|r| r.cells.iter().map(span).sum()).max().unwrap_or(0).min(MAX_TABLE_COLS);
     if max_cols == 0 {
         return;
     }
@@ -757,8 +716,18 @@ fn write_table(out: &mut String, table: &Table, width_twips: i32) {
 
     for (ri, row) in table.rows.iter().take(MAX_TABLE_ROWS).enumerate() {
         out.push_str("\\trowd\\trgaph108\\trleft0\n");
-        for ci in 0..max_cols {
-            let right = col_w * (ci as i32 + 1);
+        // Each cell with the grid column where it ends; a short row gets empty cells.
+        let mut cells: Vec<(Option<&TableCell>, usize)> = Vec::with_capacity(max_cols);
+        let mut end = 0usize;
+        for cell in row.cells.iter().map(Some).chain(std::iter::repeat(None)) {
+            if end >= max_cols {
+                break;
+            }
+            end = (end + cell.map_or(1, span)).min(max_cols);
+            cells.push((cell, end));
+        }
+        for &(_, end) in &cells {
+            let right = col_w * end as i32;
             if ri == 0 {
                 out.push_str("\\clcbpat4");
             }
@@ -767,8 +736,8 @@ fn write_table(out: &mut String, table: &Table, width_twips: i32) {
                 "\\clbrdrt\\brdrs\\brdrw10\\brdrcf3\\clbrdrl\\brdrs\\brdrw10\\brdrcf3\\clbrdrb\\brdrs\\brdrw10\\brdrcf3\\clbrdrr\\brdrs\\brdrw10\\brdrcf3\\cellx{right}"
             );
         }
-        for ci in 0..max_cols {
-            if let Some(cell) = row.cells.get(ci) {
+        for (cell, _) in cells {
+            if let Some(cell) = cell {
                 if cell.paragraphs.is_empty() {
                     out.push_str("\\pard\\intbl\\cf1\\f0\\fs21 ");
                 } else {
@@ -823,7 +792,11 @@ pub fn to_rtf(doc: &Document, colors: &Colors, width_twips: i32) -> String {
     }
 
     let mut list_idx = 0usize;
-    for p in &doc.paragraphs {
+    let mut tables = doc.tables.iter().peekable();
+    for (pi, p) in doc.paragraphs.iter().enumerate() {
+        while let Some(table) = tables.next_if(|t| t.paragraphs_before <= pi) {
+            write_table(&mut out, table, width_twips);
+        }
         let marker = if let (Some(_), Some(lvl)) = (p.numbering_id, p.numbering_level) {
             if let Some(item) = doc.lists.get(list_idx) {
                 list_idx += 1;
@@ -844,7 +817,7 @@ pub fn to_rtf(doc: &Document, colors: &Colors, width_twips: i32) -> String {
         write_paragraph(&mut out, p, marker, false);
     }
 
-    for table in &doc.tables {
+    for table in tables {
         write_table(&mut out, table, width_twips);
     }
 
@@ -918,17 +891,18 @@ mod tests {
                 rows: vec![
                     TableRow {
                         cells: vec![
-                            TableCell { paragraphs: vec![Paragraph { runs: vec![Run { text: "Metric".into(), ..Default::default() }], ..Default::default() }] },
-                            TableCell { paragraphs: vec![Paragraph { runs: vec![Run { text: "Value".into(), ..Default::default() }], ..Default::default() }] },
+                            TableCell { span: 0, paragraphs: vec![Paragraph { runs: vec![Run { text: "Metric".into(), ..Default::default() }], ..Default::default() }] },
+                            TableCell { span: 0, paragraphs: vec![Paragraph { runs: vec![Run { text: "Value".into(), ..Default::default() }], ..Default::default() }] },
                         ],
                     },
                     TableRow {
                         cells: vec![
-                            TableCell { paragraphs: vec![Paragraph { runs: vec![Run { text: "ARR".into(), ..Default::default() }], ..Default::default() }] },
-                            TableCell { paragraphs: vec![Paragraph { runs: vec![Run { text: "$1.2M".into(), ..Default::default() }], ..Default::default() }] },
+                            TableCell { span: 0, paragraphs: vec![Paragraph { runs: vec![Run { text: "ARR".into(), ..Default::default() }], ..Default::default() }] },
+                            TableCell { span: 0, paragraphs: vec![Paragraph { runs: vec![Run { text: "$1.2M".into(), ..Default::default() }], ..Default::default() }] },
                         ],
                     },
                 ],
+                paragraphs_before: 3,
             }],
             ..Default::default()
         };
@@ -955,7 +929,7 @@ mod tests {
             });
             row.cells.push(cell);
         }
-        doc.tables.push(Table { rows: vec![row] });
+        doc.tables.push(Table { rows: vec![row], paragraphs_before: 0 });
         let c = Colors { text: 0, muted: 0, link: 0, code_bg: 0, pre_bg: 0, border: 0, border_muted: 0, mark: 0, alerts: [(0, 0); 5], syntax: [0; 9] };
         let rtf = to_rtf(&doc, &c, 9000);
         // Should cap at MAX_TABLE_COLS (64)
@@ -997,6 +971,119 @@ mod tests {
         assert_eq!(doc.lists[0].number.as_deref(), Some("1"));
         assert_eq!(doc.tables.len(), 1);
         assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
+    }
+
+    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet), list 2 (bullet, decimal), one endnote and one footnote, both with id 1.
+    fn doc_of(body: &str) -> Document {
+        let mut buf = Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("word/document.xml", opts).unwrap();
+        write!(zw, "<w:document><w:body>{body}</w:body></w:document>").unwrap();
+        zw.start_file("word/numbering.xml", opts).unwrap();
+        zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#).unwrap();
+        zw.start_file("word/footnotes.xml", opts).unwrap();
+        zw.write_all(b"<w:footnotes><w:footnote w:id=\"1\"><w:p><w:r><w:t>the foot</w:t></w:r></w:p></w:footnote></w:footnotes>").unwrap();
+        zw.start_file("word/endnotes.xml", opts).unwrap();
+        zw.write_all(b"<w:endnotes><w:endnote w:id=\"1\"><w:p><w:moveFrom><w:r><w:t>gone</w:t></w:r></w:moveFrom><w:r><w:t>the</w:t><w:tab/><w:t>end</w:t></w:r></w:p></w:endnote></w:endnotes>").unwrap();
+        zw.finish().unwrap();
+        parse_docx_reader(buf).unwrap()
+    }
+
+    fn p(text: &str) -> String {
+        format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+    }
+
+    #[test]
+    fn a_table_stays_between_its_paragraphs() {
+        let doc = doc_of(&format!("{}<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>{}", p("before"), p("inside"), p("after")));
+        let rtf = to_rtf(&doc, &test_colors(), 9000);
+        let at = |t: &str| rtf.find(t).unwrap();
+        assert!(at("before") < at("inside") && at("inside") < at("after"));
+    }
+
+    #[test]
+    fn a_nested_table_keeps_the_outer_table() {
+        let inner = format!("<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", p("in1"), p("in2"));
+        let doc = doc_of(&format!("<w:tbl><w:tr><w:tc>{}{inner}{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", p("out1"), p("out2"), p("last")));
+        assert_eq!((doc.paragraphs.len(), doc.tables.len()), (0, 1));
+        let cells = &doc.tables[0].rows[0].cells;
+        let text: Vec<String> = cells[0].paragraphs.iter().map(Paragraph::to_text).collect();
+        assert_eq!(text, ["out1", "in1\tin2", "out2"]);
+        assert_eq!(cells[1].paragraphs[0].to_text(), "last");
+    }
+
+    #[test]
+    fn a_text_box_keeps_the_text_around_it_and_shows_one_time() {
+        let choice = format!("<w:txbxContent>{}</w:txbxContent>", p("box"));
+        let doc = doc_of(&format!(
+            "<w:p><w:r><w:t>left </w:t></w:r><w:r><mc:AlternateContent><mc:Choice>{choice}</mc:Choice><mc:Fallback>{choice}</mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>right</w:t></w:r></w:p>"
+        ));
+        let text: Vec<String> = doc.paragraphs.iter().map(Paragraph::to_text).collect();
+        assert_eq!(text, ["box", "left right"]);
+    }
+
+    #[test]
+    fn list_numbers_restart_below_a_new_item_and_num_id_0_is_no_list() {
+        let item = |lvl: i32, id: i32| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{lvl}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>");
+        let doc = doc_of(&[item(0, 1), item(1, 1), item(1, 1), item(0, 1), item(1, 1), item(0, 0)].concat());
+        let numbers: Vec<&str> = doc.lists.iter().map(|l| l.number.as_deref().unwrap()).collect();
+        assert_eq!(numbers, ["1", "1", "2", "2", "1"]);
+        assert_eq!(doc.paragraphs[5].numbering_id, None);
+    }
+
+    #[test]
+    fn a_tracked_change_shows_the_new_place_and_format() {
+        let doc = doc_of(
+            "<w:p><w:moveFrom><w:r><w:t>moved</w:t></w:r></w:moveFrom></w:p>\
+             <w:p><w:pPr><w:pStyle w:val=\"Heading2\"/><w:pPrChange><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr></w:pPrChange></w:pPr>\
+             <w:moveTo><w:r><w:rPr><w:rPrChange><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr><w:t>moved</w:t></w:r></w:moveTo></w:p>",
+        );
+        assert_eq!(doc.paragraphs[0].to_text(), "");
+        assert_eq!((doc.paragraphs[1].to_text().as_str(), doc.paragraphs[1].style.as_deref()), ("moved", Some("Heading2")));
+        assert!(!doc.paragraphs[1].runs[0].bold);
+    }
+
+    #[test]
+    fn a_bullet_level_an_endnote_and_a_fixed_hyphen_show() {
+        let doc = doc_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"2\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>");
+        assert_eq!(doc.lists[0].list_type, ListType::Bullet);
+        assert_eq!(doc.paragraphs[0].to_text(), "555\u{2011}1234");
+        assert_eq!(doc.footnotes[1].paragraphs[0].to_text(), "the\tend");
+    }
+
+    #[test]
+    fn a_note_mark_has_the_number_of_its_note() {
+        let mark = |kind: &str| format!("<w:r><w:{kind}Reference w:id=\"1\"/></w:r>");
+        let doc = doc_of(&format!(
+            "<w:p><w:r><w:t>nine.</w:t></w:r>{end}</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r>{foot}</w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>again</w:t></w:r>{end}<w:del>{foot}</w:del></w:p>",
+            end = mark("endnote"),
+            foot = mark("footnote"),
+        ));
+        assert_eq!(doc.paragraphs[0].to_text(), "nine.[1]");
+        assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "cell[2]");
+        assert_eq!(doc.paragraphs[1].to_text(), "again[1]");
+        let notes: Vec<_> = doc.footnotes.iter().map(|n| n.paragraphs[0].to_text()).collect();
+        assert_eq!(notes, ["the\tend", "the foot"]);
+    }
+
+    #[test]
+    fn a_bullet_starts_the_numbers_below_it_again() {
+        let item = |id: i64, lvl: i64| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{lvl}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>");
+        let doc = doc_of(&[item(2, 0), item(2, 1), item(2, 1), item(2, 0), item(2, 1)].concat());
+        let numbers: Vec<_> = doc.lists.iter().map(|l| l.number.as_deref()).collect();
+        assert_eq!(numbers, [None, Some("1"), Some("2"), None, Some("1")]);
+    }
+
+    #[test]
+    fn a_merged_cell_covers_its_grid_columns() {
+        let doc = doc_of(&format!(
+            "<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr>{}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>",
+            p("wide"), p("c"), p("1"), p("2"), p("3")
+        ));
+        let rtf = to_rtf(&doc, &test_colors(), 9000);
+        let rights: Vec<&str> = rtf.split("\\cellx").skip(1).map(|t| t.split('\n').next().unwrap()).collect();
+        assert_eq!(rights, ["6000", "9000", "3000", "6000", "9000"]);
     }
 
     #[test]

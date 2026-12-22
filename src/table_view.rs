@@ -74,6 +74,15 @@ impl SheetData {
         }
     }
 
+    /// A sheet that could not be read: the reason is its only cell.
+    fn failed(name: String, error: &str) -> Self {
+        let mut sheet = Self::empty(name, vec!["A".into()]);
+        sheet.arena.push_str(error);
+        sheet.finish_cell();
+        sheet.finish_row();
+        sheet
+    }
+
     #[inline]
     pub fn row_count(&self) -> usize {
         self.row_starts.len().saturating_sub(1)
@@ -152,11 +161,7 @@ impl TableModel {
             return;
         };
         let name = sheet.name.clone();
-        if let Ok(loaded) = load_single_sheet(path, &name) {
-            self.sheets[idx] = loaded;
-        } else {
-            self.sheets[idx] = SheetData::empty(name, vec!["A".into()]);
-        }
+        self.sheets[idx] = load_single_sheet(path, &name).unwrap_or_else(|e| SheetData::failed(name, &e));
     }
 
     #[cfg(test)]
@@ -439,61 +444,76 @@ fn parse_delimited_into_sheet(text: &str, delim: u8) -> (Vec<String>, SheetData)
 
 /// Returns true if a trimmed cell string looks numeric (currency, percent, signed, grouped).
 pub fn is_numeric_cell(s: &str) -> bool {
-    let mut t = s.trim();
-    if t.is_empty() {
-        return false;
-    }
-    for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
-        if let Some(rest) = t.strip_prefix(prefix) {
-            t = rest.trim_start();
-        }
-    }
-    if let Some(rest) = t.strip_suffix('%') {
-        t = rest.trim_end();
-    }
-    if t.is_empty() {
-        return false;
-    }
+    let (_, t) = strip_number(s);
     let mut digits = 0usize;
-    let mut dots = 0usize;
     for b in t.bytes() {
         match b {
             b'0'..=b'9' => digits += 1,
-            b'.' => dots += 1,
-            b',' => {}
+            b'.' | b',' => {}
             b'e' | b'E' | b'+' | b'-' if digits > 0 => {}
             _ => return false,
         }
     }
-    digits > 0 && dots <= 1
+    digits > 0 && (t.bytes().filter(|&b| b == b'.').count() <= 1 || dot_groups(t))
+}
+
+/// "1.234.567" or "1.234.567,89": the dots stand before groups of three digits.
+fn dot_groups(t: &str) -> bool {
+    let whole = t.split_once(',').map_or(t, |(w, _)| w);
+    whole.contains('.') && whole.split('.').skip(1).all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Splits signs, currency and percent off a numeric-looking cell, in any order
+/// ("-$5", "$-5", "12,50 €"): (negative, the digits).
+fn strip_number(s: &str) -> (bool, &str) {
+    let mut t = s.trim();
+    let mut neg = false;
+    while let Some(c) = t.chars().next().filter(|c| "$€£¥₱+-".contains(*c)) {
+        neg ^= c == '-';
+        t = t[c.len_utf8()..].trim_start();
+    }
+    (neg, t.strip_suffix(['%', '$', '€', '£', '¥', '₱']).map_or(t, str::trim_end))
+}
+
+/// True if the comma of the cell can only be a decimal comma ("12,5", "0,125", "1.234,56").
+/// "1,250" can be both, so it is not proof.
+fn has_decimal_comma(s: &str) -> bool {
+    let (_, t) = strip_number(s);
+    let Some((whole, frac)) = t.split_once(',') else { return false };
+    !frac.contains([',', '.']) && (frac.len() != 3 || whole.len() > 3 || whole == "0")
 }
 
 /// Parses a numeric-looking cell (with optional currency, commas, or percent) for sorting.
-fn parse_sort_number(s: &str) -> Option<f64> {
-    let mut t = s.trim();
-    if t.is_empty() {
+/// decimal_comma: the column writes 1.234,56 for 1,234.56.
+fn parse_sort_number(s: &str, decimal_comma: bool) -> Option<f64> {
+    let (neg, t) = strip_number(s);
+    // The sizes of a ZIP listing (gate::format_size).
+    let (t, unit) = [(" B", 1.0), (" KB", 1024.0), (" MB", 1048576.0), (" GB", 1073741824.0)]
+        .into_iter()
+        .find_map(|(u, n)| Some((t.strip_suffix(u)?, n)))
+        .unwrap_or((t, 1.0));
+    let v: f64 = if decimal_comma && t.contains(',') {
+        t.replace('.', "").replace(',', ".").parse().ok()?
+    } else if dot_groups(t) && (decimal_comma || t.matches('.').count() > 1) {
+        t.replace('.', "").parse().ok()?
+    } else if t.contains(',') {
+        t.replace(',', "").parse().ok()?
+    } else {
+        t.parse().ok()?
+    };
+    Some(if neg { -v } else { v } * unit)
+}
+
+/// The seconds of a duration as write_excel_datetime shows it ("36:00:00", "-01:30:00").
+fn parse_duration(s: &str) -> Option<i64> {
+    let (neg, t) = s.trim().strip_prefix('-').map_or((false, s.trim()), |t| (true, t));
+    let mut parts = t.split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || m.len() != 2 || sec.len() != 2 {
         return None;
     }
-    let mut neg = false;
-    for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
-        if let Some(rest) = t.strip_prefix(prefix) {
-            if prefix == "-" {
-                neg = !neg;
-            }
-            t = rest.trim_start();
-        }
-    }
-    if let Some(rest) = t.strip_suffix('%') {
-        t = rest.trim_end();
-    }
-    if t.contains(',') {
-        let clean: String = t.chars().filter(|&c| c != ',').collect();
-        let v = clean.parse::<f64>().ok()?;
-        Some(if neg { -v } else { v })
-    } else {
-        let v = t.parse::<f64>().ok()?;
-        Some(if neg { -v } else { v })
-    }
+    let total = h.parse::<u32>().ok()? as i64 * 3600 + m.parse::<u32>().ok()? as i64 * 60 + sec.parse::<u32>().ok()? as i64;
+    Some(if neg { -total } else { total })
 }
 
 fn detect_right_align_sheet(col_count: usize, sheet: &SheetData) -> Vec<bool> {
@@ -617,6 +637,39 @@ fn write_excel_serial(out: &mut String, serial: f64) {
     }
 }
 
+fn write_duration(out: &mut String, negative: bool, secs: u64) {
+    let sign = if negative && secs > 0 { "-" } else { "" };
+    let _ = write!(out, "{sign}{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+}
+
+/// The seconds of an ODS time ("PT36H00M00S", "-PT1H30M", "PT0H0M1.5S").
+fn iso_duration_secs(s: &str) -> Option<u64> {
+    let mut rest = s.trim_start_matches('-').strip_prefix("PT")?;
+    let mut secs = 0.0;
+    while let Some(i) = rest.find(['H', 'M', 'S']) {
+        secs += rest[..i].parse::<f64>().ok()? * match rest.as_bytes()[i] { b'H' => 3600.0, b'M' => 60.0, _ => 1.0 };
+        rest = &rest[i + 1..];
+    }
+    rest.is_empty().then_some(secs.round() as u64)
+}
+
+/// A date, a time of day (a serial below 1 has no date) or a duration ([h]:mm:ss).
+fn write_excel_datetime(out: &mut String, dt: &calamine::ExcelDateTime) {
+    let v = dt.as_f64();
+    let time_only = (0.0..1.0).contains(&v);
+    if dt.is_duration() || time_only {
+        if !v.is_finite() || v.abs() > 10_000_000.0 {
+            return;
+        }
+        write_duration(out, v < 0.0, (v.abs() * 86400.0).round() as u64);
+        return;
+    }
+    // The 1904 date system starts 1462 days later. calamine keeps its flag private, so compare
+    // its conversion with the same serial in the 1900 system: another year means 1904.
+    let is_1904 = calamine::ExcelDateTime::to_ymd_hms_milli(dt).0 != calamine::ExcelDateTime::new(v, calamine::ExcelDateTimeType::DateTime, false).to_ymd_hms_milli().0;
+    write_excel_serial(out, if is_1904 { v + 1462.0 } else { v });
+}
+
 #[cfg(test)]
 fn format_excel_serial(serial: f64) -> String {
     let mut s = String::new();
@@ -628,7 +681,12 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
     use calamine::Data;
     match cell {
         Data::Empty => {}
-        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => out.push_str(s),
+        Data::String(s) => out.push_str(s),
+        Data::DateTimeIso(s) => out.push_str(&s.replacen('T', " ", 1)),
+        Data::DurationIso(s) => match iso_duration_secs(s) {
+            Some(secs) => write_duration(out, s.starts_with('-'), secs),
+            None => out.push_str(s),
+        },
         Data::Int(i) => {
             let _ = write!(out, "{i}");
         }
@@ -636,13 +694,19 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
             if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 {
                 let _ = write!(out, "{f:.0}");
             } else {
+                let from = out.len();
                 let _ = write!(out, "{f}");
+                // Excel shows 15 digits: 0.1+0.2 is 0.3, not 0.30000000000000004.
+                if out.len() - from > 16 {
+                    out.truncate(from);
+                    let _ = write!(out, "{}", format!("{f:.14e}").parse::<f64>().unwrap_or(*f));
+                }
             }
         }
         Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
-        Data::DateTime(dt) => write_excel_serial(out, dt.as_f64()),
+        Data::DateTime(dt) => write_excel_datetime(out, dt),
         Data::Error(e) => {
-            let _ = write!(out, "#ERR({e:?})");
+            let _ = write!(out, "{e}"); // as Excel: #DIV/0!
         }
     }
 }
@@ -668,6 +732,8 @@ fn sheet_prealloc_capacities(data_rows: usize, w: usize) -> (usize, usize, usize
 
 fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> SheetData {
     let (h, w) = range.get_size();
+    // The range starts at the first used cell: its first column can be C.
+    let col0 = range.start().map_or(0, |(_, c)| c as usize);
     if h == 0 || w == 0 {
         return SheetData::empty(name, vec!["A".into()]);
     }
@@ -701,7 +767,7 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
         for (c, s) in first_strs.into_iter().enumerate() {
             let t = s.trim();
             if t.is_empty() {
-                sheet.headers.push(excel_col_name(c));
+                sheet.headers.push(excel_col_name(col0 + c));
             } else if t.len() == s.len() {
                 sheet.headers.push(s);
             } else {
@@ -709,7 +775,7 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
             }
         }
     } else {
-        sheet.headers = (0..w).map(excel_col_name).collect();
+        sheet.headers = (col0..col0 + w).map(excel_col_name).collect();
         for s in &first_strs {
             sheet.arena.push_str(s);
             sheet.finish_cell();
@@ -756,7 +822,11 @@ pub fn load_spreadsheet(path: &str) -> Result<TableModel, String> {
         if idx == 0 {
             match wb.worksheet_range(&name) {
                 Ok(range) => sheets.push(sheet_from_range(name, &range)),
-                Err(_) => sheets.push(SheetData::empty(name, vec!["A".into()])),
+                Err(e) => {
+                    let t = crate::i18n::tr();
+                    let error = format!("{}{name}{}{e}", t.table_read_sheet_prefix, t.table_read_sheet_suffix);
+                    sheets.push(SheetData::failed(name, &error));
+                }
             }
         } else {
             sheets.push(SheetData::unloaded(name));
@@ -894,19 +964,29 @@ enum SortDir {
 }
 
 fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
-    let n = sheet.row_count();
-    let mut order: Vec<u32> = (0..n as u32).collect();
+    let mut order: Vec<u32> = (0..sheet.row_count() as u32).collect();
+    sort_rows(sheet, &mut order, col, dir);
+    order
+}
+
+/// Sorts rows by the cells of col. Equal cells keep their order.
+fn sort_rows(sheet: &SheetData, order: &mut [u32], col: usize, dir: SortDir) {
     let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
+    let decimal_comma = numeric && (0..sheet.row_count()).any(|r| sheet.cell(r, col).is_some_and(|c| is_numeric_cell(c) && has_decimal_comma(c)));
+    // A column of durations only: as text, 100:00:00 comes before 36:00:00.
+    let durations = !numeric && (0..sheet.row_count()).all(|r| sheet.cell(r, col).is_none_or(|c| c.trim().is_empty() || parse_duration(c).is_some()));
     order.sort_by(|&a, &b| {
         let sa = sheet.cell(a as usize, col).unwrap_or("");
         let sb = sheet.cell(b as usize, col).unwrap_or("");
         let ord = if numeric {
-            match (parse_sort_number(sa), parse_sort_number(sb)) {
+            match (parse_sort_number(sa, decimal_comma), parse_sort_number(sb, decimal_comma)) {
                 (Some(na), Some(nb)) => na.total_cmp(&nb),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => cmp_ascii_ci(sa, sb),
             }
+        } else if durations {
+            parse_duration(sa).cmp(&parse_duration(sb))
         } else {
             cmp_ascii_ci(sa, sb)
         };
@@ -915,7 +995,6 @@ fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
             SortDir::Desc => ord.reverse(),
         }
     });
-    order
 }
 
 #[inline]
@@ -958,28 +1037,16 @@ fn build_filtered_order(sheet: &SheetData, query: &str, sort: Option<(usize, Sor
         } else {
             sheet.cell_ends[cell_end - 1] as usize
         };
-        if byte_end > byte_start && contains_ci(&sheet.arena[byte_start..byte_end], &q_lower) {
+        // The row text first, which is fast, then each cell: a match must not cross two cells.
+        if byte_end > byte_start
+            && contains_ci(&sheet.arena[byte_start..byte_end], &q_lower)
+            && (0..sheet.row_len(r)).any(|c| sheet.cell(r, c).is_some_and(|t| contains_ci(t, &q_lower)))
+        {
             order.push(r as u32);
         }
     }
     if let Some((col, dir)) = sort {
-        let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
-        order.sort_by(|&a, &b| {
-            let ca = sheet.cell(a as usize, col).unwrap_or("");
-            let cb = sheet.cell(b as usize, col).unwrap_or("");
-            let ord = if numeric {
-                match (parse_sort_number(ca), parse_sort_number(cb)) {
-                    (Some(na), Some(nb)) => na.total_cmp(&nb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => cmp_ascii_ci(ca, cb),
-                }
-            } else {
-                cmp_ascii_ci(ca, cb)
-            };
-            let ord = if dir == SortDir::Desc { ord.reverse() } else { ord };
-            ord.then_with(|| a.cmp(&b))
-        });
+        sort_rows(sheet, &mut order, col, dir);
     }
     order
 }
@@ -1236,7 +1303,8 @@ impl TableState {
 
             let hdc = GetDC(self.lv);
             let min_w = self.s(72);
-            let max_w = self.s(380);
+            // One column has the whole width, for example the reason of an unreadable sheet.
+            let max_w = self.s(if sheet.headers.len() == 1 { 1200 } else { 380 });
             let pad = self.s(CELL_PAD_X * 2 + 12);
             let sample_rows = sheet.row_count().min(60);
 
@@ -2748,6 +2816,89 @@ David,50,Davao
 
         let id = build_filtered_order(sheet, "   ", None);
         assert!(id.is_empty());
+
+        // "Bob" + "200" + "Manila" stand next to each other in the arena.
+        assert!(build_filtered_order(sheet, "ob20", None).is_empty());
+    }
+
+    #[test]
+    fn sort_reads_a_decimal_comma() {
+        let order = |csv: &str| build_sorted_order(&parse_csv_tsv(csv, "t.csv").sheets[0], 0, SortDir::Asc);
+        assert_eq!(order("v;n\n12,5;a\n2,25;b\n1.234,56;c\n1,500;d\n"), vec![3, 1, 0, 2]);
+        assert_eq!(order("v;n\n12.000.000,00;a\n9.500.000,00;b\n1.234.567,89;c\n2.000.000;d\n"), vec![2, 3, 1, 0]);
+        assert_eq!(order("v;n\n$100;a\n-$5.00;b\n$-7;c\n"), vec![2, 1, 0]);
+        assert_eq!(order("v;n\n100,00 €;a\n12,50 €;b\n9,50 €;c\n"), vec![2, 1, 0]);
+        assert_eq!(order("v;n\n100:00:00;a\n36:00:00;b\n-01:00:00;c\n"), vec![2, 1, 0]);
+        assert_eq!(order("v;n\n12,500;a\n2;b\n1,250.5;c\n"), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn excel_time_duration_and_1904_dates() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType::{DateTime, TimeDelta}};
+        let show = |v, kind, is_1904| {
+            let mut s = String::new();
+            write_excel_datetime(&mut s, &ExcelDateTime::new(v, kind, is_1904));
+            s
+        };
+        assert_eq!(show(0.4375, DateTime, false), "10:30:00");
+        assert_eq!(show(1.5, TimeDelta, false), "36:00:00");
+        assert_eq!(show(-0.5, TimeDelta, false), "-12:00:00");
+        assert_eq!(show(45292.0, DateTime, false), "2024-01-01");
+        assert_eq!(show(43830.0, DateTime, true), "2024-01-01");
+        assert_eq!(show(43830.5, DateTime, true), "2024-01-01 12:00:00");
+        assert_eq!(show(1.0, DateTime, true), "1904-01-02");
+    }
+
+    #[test]
+    fn a_cell_shows_what_excel_shows() {
+        use calamine::Data;
+        let show = |d: Data| {
+            let mut s = String::new();
+            push_calamine_cell(&mut s, &d);
+            s
+        };
+        assert_eq!(show(Data::Float(0.1 + 0.2)), "0.3");
+        assert_eq!(show(Data::Float(-1234.5)), "-1234.5");
+        assert_eq!(show(Data::Float(1.0 / 3.0)), "0.333333333333333");
+        assert_eq!(show(Data::Error(calamine::CellErrorType::Div0)), "#DIV/0!");
+        assert_eq!(show(Data::DurationIso("PT36H00M00S".into())), "36:00:00");
+        assert_eq!(show(Data::DurationIso("-PT1H30M".into())), "-01:30:00");
+        assert_eq!(show(Data::DateTimeIso("2024-01-02T03:04:05".into())), "2024-01-02 03:04:05");
+    }
+
+    #[test]
+    fn zip_sizes_sort_by_size() {
+        let mut sheet = SheetData::empty("Archive".into(), vec!["Size".into()]);
+        for size in [1_258_291u64, 900, 10_240] {
+            sheet.arena.push_str(&gate::format_size(size));
+            sheet.finish_cell();
+            sheet.finish_row();
+        }
+        sheet.right_align = vec![true];
+        assert_eq!(build_sorted_order(&sheet, 0, SortDir::Asc), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn column_letters_start_at_the_first_used_column() {
+        let mut range = calamine::Range::new((4, 2), (5, 3));
+        for (r, c) in [(4, 2), (4, 3), (5, 2), (5, 3)] {
+            range.set_value((r, c), calamine::Data::Int(1));
+        }
+        assert_eq!(sheet_from_range("S".into(), &range).headers, ["C", "D"]);
+    }
+
+    #[test]
+    fn an_unreadable_sheet_shows_the_reason() {
+        let mut model = TableModel {
+            kind_label: "XLSX".into(),
+            sheets: vec![SheetData::unloaded("Data".into())],
+            active_sheet: 0,
+            show_sheet_bar: true,
+            footer_summary: None,
+            workbook_path: Some("no such file.xlsx".into()),
+        };
+        model.ensure_sheet_loaded(0);
+        assert!(model.sheets[0].cell(0, 0).is_some_and(|c| !c.is_empty()));
     }
 
     #[test]

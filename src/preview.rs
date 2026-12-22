@@ -4,6 +4,7 @@
 //! few messages and structs it needs are declared here.
 
 use crate::markdown::{self, Colors};
+use crate::encoding::{self, Encoding};
 use crate::{dialogs, theme, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -542,6 +543,14 @@ pub fn is_rtf(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
 }
 
+/// The bytes of an RTF text, as Save writes them: RichEdit reads the 8-bit
+/// ones in the code page that the file names (`\ansicpg`), so UTF-8 in place of
+/// them shows as two or more wrong characters.
+pub fn rtf_bytes(text: &[u16], enc: Encoding) -> Vec<u8> {
+    let enc = if enc == Encoding::Ansi { enc } else { Encoding::Utf8 }; // no BOM, no UTF-16
+    encoding::encode(text, enc, true).unwrap_or_default()
+}
+
 /// Streams raw RTF bytes directly into RichEdit via EM_STREAMIN (SF_RTF).
 pub fn render_rtf_stream(h: HWND, rtf_bytes: &[u8]) {
     let (bg, c) = colors();
@@ -760,6 +769,25 @@ mod tests {
         String::from_utf16_lossy(&buf[..got.max(0) as usize])
     }
 
+    /// An RTF file with raw 8-bit characters shows them in the code page that
+    /// it names, also when that is not the code page of this PC.
+    #[test]
+    fn raw_8_bit_rtf_shows_its_characters() {
+        let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let class = wide("STATIC");
+        let null = std::ptr::null_mut();
+        let parent = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400, null, null, null, std::ptr::null()) };
+        let h = create(parent, 1);
+        let mut shown = Vec::new();
+        for file in [&b"{\\rtf1\\ansi\\ansicpg1252 caf\xe9 na\xefve}"[..], &b"{\\rtf1\\ansi\\ansicpg1251 \xcf\xf0\xe8\xe2\xe5\xf2}"[..]] {
+            let enc = encoding::detect(file);
+            render_rtf_stream(h, &rtf_bytes(&encoding::decode(file, enc), enc));
+            shown.push(plain_text(h).trim().to_string());
+        }
+        unsafe { DestroyWindow(parent) };
+        assert_eq!(shown, ["caf\u{e9} na\u{ef}ve", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"]);
+    }
+
     /// The RTF from to_rtf loads in the real RichEdit: text, symbols and the
     /// link's hidden URL all come through.
     #[test]
@@ -876,6 +904,8 @@ mod tests {
     /// tables, rules, links and escapes (RichEdit keeps the content characters).
     #[test]
     fn each_block_maps_to_its_own_text_in_richedit() {
+        // RichEdit draws the emoji with COM: without it, the test crashes when it runs alone.
+        let _com = crate::TestCom::start();
         let _one = RICHEDIT.lock().unwrap_or_else(|e| e.into_inner());
         let class = wide("STATIC");
         let null = std::ptr::null_mut();

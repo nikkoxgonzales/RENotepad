@@ -2,6 +2,41 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-22 — 0.25.0:
+  - **New features since v0.24.4**:
+    - **Tab width and indentation** (#123, #128 — idea by @sonichy; thanks also to @omnipotence0101, who helped in #123): *Settings › Tab width* shows tabs 2, 4 or 8 columns wide in every tab, in every split pane and in print. The default stays 8, as in classic Notepad. A new label in the status bar shows how the file is indented, for example `Spaces: 4` or `Tab: 8`. Click it to indent with spaces or tabs, to change the tab width, or to convert the indentation of the whole file (one undo step).
+    - **.editorconfig** (#131 — builds on #123 by @sonichy): RE:Notepad reads the `.editorconfig` files of a project when you open a file. They set the indentation, the line ending of a file that has no line breaks yet, the encoding of a new or empty file, and, at save, trailing whitespace and the last line break. The status bar label shows `*` (`Spaces: 2 *`) when the indentation comes from `.editorconfig`, and your own choice in that label's menu wins.
+    - **Show whitespace** (#131 — builds on #123 by @sonichy): *View › Show whitespace* draws a faint arrow for each tab and a faint dot for each space. Off by default. Your text does not change.
+    - **Trim trailing whitespace on save** (#131 — builds on #123 by @sonichy): *Settings › Trim trailing whitespace on save* removes spaces and tabs at line ends when you save, as one undo step. Off by default. It keeps Markdown line breaks (two spaces at a line end) and never trims CSV, TSV or RTF files.
+    - **Reopen closed tab** (#132): *File › Reopen closed tab* (`Ctrl+Shift+T`) brings back the last 10 tabs that you closed in the window, each at its old place with its caret, scroll position and split pane. An Untitled tab that you closed without saving comes back with its text (up to 1 MB).
+    - **Command search** (#66, #132 — idea by @dareps): type `>` in Quick open (`Ctrl+Shift+P`), or pick *View › Command search*, to find a menu command by name. Each row shows its menu and its shortcut, and Enter runs it. Quick open now also opens when no folder is open.
+    - **Drag and drop that shows where the file opens** (#130): a file that you drag from the folder pane or File Explorer keeps its Windows drag picture over the window, and the pane under the pointer shows an outline with "Open here". You can also drag a tab into a split pane, and drag a file from the folder pane to File Explorer to copy it there.
+    - **Split pane headers** (#130): in split view, each pane has a header with its file name and a close button, and the active pane has a frame in your accent color. Point at the close button and the pane turns red with "Closes this pane". A middle-click on the header closes the pane too. The file stays open in its tab.
+    - **Tooltips that explain each button** (#124, #129 — idea by @sonichy): each toolbar button, now also File, Edit and View, shows its name, its shortcut if it has one, and one sentence about what it does, in English and Simplified Chinese.
+  - **Your unsaved work is safer**:
+    - **Closing the window** with *Settings › Autosave and restore session* on now asks about unsaved edits in a PDF, an image or the code of an SVG, and keeps unsaved CSV and RTF text for the next start. If the session cannot be written, for example because the disk is full, closing asks about each unsaved tab.
+    - **Keep mine**, after another program changed or deleted the file, now marks your text as unsaved, so closing no longer drops it.
+    - **Split view**: autosave now also keeps text that you type in the second pane of the same file.
+    - **A restored draft** asks before it replaces a file that another program changed while RE:Notepad was closed.
+    - **Cancel in the "create the file?" question** no longer closes a window that was already open.
+  - **Improvements and fixes**:
+    - **Smoother scrolling** (#133): *Settings › Smooth scrolling* now moves one step for each frame of your display, so it looks even on fast screens.
+    - **Touchpads and high-resolution wheels** (#133): small movements now scroll the editor and the preview in proportion, instead of waiting for a whole wheel notch. This works with smooth scrolling on or off.
+    - **Steady Markdown live preview** (#133): the preview (`Ctrl+Alt+M`) keeps its place while you type and follows the caret to the part that you edit. The editor keeps its caret when the preview opens.
+    - **Simplified Chinese** (#133): the split view items in the View menu now use the same name, 分屏视图.
+    - **Hex view** (#134): Tab, Time/Date and the line commands no longer change the text shown in a read-only hex view or a binary file opened as text. In v0.24.4 only the text on the screen changed: Save did not write it to the file.
+    - **Word files**: tables show at their place in the text, merged cells line up with their columns, and a table inside a cell shows its text. List numbers are right. Each footnote and endnote has its mark in the text, for example `[1]`, and the same number in the list at the end. Tracked changes show the new text only.
+    - **Tables**: times, durations, dates of the 1904 date system and error cells show as in Excel. Prices like `12,50 €`, durations and the sizes in a ZIP list sort by value.
+    - **Images**: photos from a phone or camera show upright. Save with no edits leaves the file as it is. SVG colors written as `hsl()` or `rgba()` are no longer black.
+    - **RTF**: accented letters in older files show right in the preview.
+    - **Session and split view**: the encoding that you chose for a file and the active tab come back at the next start. A PDF, image, table or Word file that you open from the live Markdown split shows in the whole window.
+    - **The v0.24.4 and v0.24.5 fixes are in this version**: Save never empties a spreadsheet, Word, ZIP or password-protected PDF file, and opening a file never replaces a restored draft. If you use v0.15.0 to v0.24.4, update now. The notes of those versions have the details.
+- 2026-12-22 — 0.24.5:
+  - **Update now: v0.24.4 has two bugs that can lose your work.** One can destroy a password-protected PDF, the other can replace an unsaved draft. Both are fixed here.
+  - **Save on a password-protected PDF no longer destroys the file.** In v0.24.4, adding an annotation to such a PDF and pressing Save replaced it with a PDF with no pages. Older versions with PDF editing are likely affected too, but were not tested. Save now stops with a message and leaves the file as it is.
+  - **Opening a file from Explorer no longer replaces an unsaved draft that the last session brought back, and undo in such a draft no longer marks it as saved.** In v0.24.4, with *Settings › Autosave and restore session* on, starting RE:Notepad with a file loaded that file over the draft. The file now opens in a tab of its own.
+  - **Other PDF save fixes**: text with letters outside Western European (for example Chinese or Cyrillic) now stops the Save with a message, because it was written as "?". Save As with no edits now copies the file, so a signature stays valid.
+  - **PDF view**: zoom from the ribbon keeps your place in the document, and a click for a second text box keeps the new box.
 - 2026-12-22 — 0.24.4:
   - **Update now: opening a spreadsheet, Word or ZIP file and pressing Save could empty the file.** This affects v0.15.0 to v0.24.3. It was reproduced on v0.24.3 (0 bytes after Save); v0.15.0 to v0.24.2 are likely affected too, but were not tested. Only viewing such a file did not change it.
   - **Fixes since v0.24.3**:

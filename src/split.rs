@@ -168,6 +168,7 @@ impl SplitState {
         }
     }
 
+    #[cfg(test)]
     pub fn secondary_tab(&self) -> Option<usize> {
         match &self.mode {
             SplitMode::Multi { panes, .. } if panes.len() >= 2 => Some(panes[1]),

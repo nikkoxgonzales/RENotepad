@@ -8,6 +8,10 @@
 # -Pane shows the folder pane on the folder of -File, with its folders expanded.
 # -Height sets the window height (the README Markdown pair uses 860, so the whole preview shows).
 # -TabWidth 2|4|8 picks Settings > Tab width before the capture.
+# -Width sets the window width. -More opens more files, each in a tab of its own, after -File.
+# -NoPane hides the folder pane. -Dialog command opens Command search with -Query typed.
+# -Setup { ... } runs just before the capture, with $main (the window) and $p (the process):
+# scripts/readme-shots.ps1 drives the viewers and split panes with it.
 # Usage: pwsh tests/ui/shot.ps1 -Out shot.png [-Exe ...] [-Height 860] [-Light] [-Tabs 3] [-Lines 60] [-Dialog save] [-File notes.txt [-Preview] [-Pane]] [-TabWidth 4]
 param(
   [Parameter(Mandatory)][string]$Out,
@@ -16,8 +20,13 @@ param(
   [switch]$Light,
   [int]$Tabs = 2,
   [int]$Lines = 1,
-  [ValidateSet('', 'save', 'goto', 'about', 'find', 'replace', 'opacity')][string]$Dialog = '',
+  [ValidateSet('', 'save', 'goto', 'about', 'find', 'replace', 'opacity', 'command')][string]$Dialog = '',
   [string]$File,
+  [string[]]$More = @(), # more files to open after -File
+  [int]$Width = 952,
+  [switch]$NoPane, # hide the folder pane
+  [string]$Query, # typed in the box of -Dialog command
+  [scriptblock]$Setup, # runs before the capture
   [switch]$Preview, # show the Markdown preview of -File (a .md file)
   [switch]$Pane, # show the folder pane on the folder of -File
   [switch]$ZhCn, # switch UI to Simplified Chinese before capture
@@ -26,20 +35,21 @@ param(
 )
 . "$PSScriptRoot\lib.ps1"
 
-$args_ = if ($File) { @("`"$((Resolve-Path $File).Path)`"") } else { @() }
+$args_ = if ($File) { @($File) + $More | ForEach-Object { "`"$((Resolve-Path $_).Path)`"" } } else { @() }
 $p = Start-Process $Exe -ArgumentList $args_ -WindowStyle Hidden -PassThru
 $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
+if ($NoPane) { Cmd $main 56 } # View > Folder pane (it shows at the first start)
 if ($Light) { Cmd $main 44 }
 if ($ZhCn) { Cmd $main 79; Start-Sleep -Milliseconds 200 }
 if ($TabWidth) { Cmd $main @{ 2 = 158; 4 = 159; 8 = 160 }[$TabWidth] }
 if ($File) {
   for ($i = 1; $i -lt $Tabs; $i++) { Cmd $main 1; Type-Text ([Q]::VisibleEdit($main)) 'This is RE:Notepad' }
   if ($Tabs -gt 1 -and $Dialog -ne 'save') { Cmd $main 12 } # Ctrl+Tab wraps back to the file (the save prompt needs the modified tab)
-  Show-Ghost $main 952 $Height
+  Show-Ghost $main $Width $Height
 } else {
   if ($Tabs -gt 1) { Type-Text ([Q]::VisibleEdit($main)) 'This is RE:Notepad' } # a modified tab behind
   for ($i = 1; $i -lt $Tabs; $i++) { Cmd $main 1 }
-  Show-Ghost $main 952 $Height
+  Show-Ghost $main $Width $Height
   # The active tab gets $Lines lines (enough of them brings up the scrollbar).
   $text = (1..$Lines | ForEach-Object { if ($_ -eq 1) { 'This is RE:Notepad' } else { "line $_" } }) -join "`r`n"
   Type-Text ([Q]::VisibleEdit($main)) $text
@@ -67,20 +77,27 @@ if ($Pane) {
   [Q]::SendMessageW($tree, 0x110B, [IntPtr]9, [IntPtr]::Zero) | Out-Null # no selection: only the bold file stands out
   Start-Sleep -Milliseconds 300
 }
+if ($Setup) { . $Setup }
 Start-Sleep -Milliseconds 300
 if (-not $Dialog) {
   Snap $main $Out
 } else {
-  Cmd $main @{ save = 10; goto = 25; about = 48; find = 21; replace = 24; opacity = 92 }[$Dialog]
-  $dlgCls = if ($Dialog -in @('find', 'replace')) { '#32770' } else { 'RENotepadDialog' }
+  Cmd $main @{ save = 10; goto = 25; about = 48; find = 21; replace = 24; opacity = 92; command = 168 }[$Dialog]
+  $dlgCls = if ($Dialog -in @('find', 'replace')) { '#32770' } elseif ($Dialog -eq 'command') { 'RENotepadQuickOpen' } else { 'RENotepadDialog' }
   $dlg = Wait-Top $p.Id $dlgCls ([NullString]::Value); Start-Sleep -Milliseconds 300
+  if ($Query) { # WM_SETTEXT, then EM_SETSEL to the end
+    $box = [Q]::GetDlgItem($dlg, 201)
+    [Q]::SendMessageW($box, 0x0C, [IntPtr]::Zero, $Query) | Out-Null
+    [Q]::SendMessageW($box, 0xB1, [IntPtr]$Query.Length, [IntPtr]$Query.Length) | Out-Null; Start-Sleep -Milliseconds 300
+  }
   $back = "$Out.main.png"; $front = "$Out.dialog.png"
   Snap $main $back; Snap $dlg $front
   $mr = New-Object int[] 4; $dr = New-Object int[] 4
   [Q]::GetWindowRect($main, $mr) | Out-Null; [Q]::GetWindowRect($dlg, $dr) | Out-Null
+  if ($Dialog -eq 'command') { Crop-ToFrame $dlg $front; [Q]::DwmGetWindowAttribute($dlg, 9, $dr, 16) | Out-Null } # it has invisible borders
   $bmp = [Drawing.Bitmap]::FromFile($back); $fg = [Drawing.Bitmap]::FromFile($front)
   $g = [Drawing.Graphics]::FromImage($bmp)
-  $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(77, 0, 0, 0))), 0, 0, $bmp.Width, $bmp.Height)
+  if ($Dialog -ne 'command') { $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(77, 0, 0, 0))), 0, 0, $bmp.Width, $bmp.Height) } # Command search does not dim its owner
   # DWM rounds the corners (8 px) and draws the border; PrintWindow sees neither.
   $g.SmoothingMode = 'AntiAlias'
   $x = $dr[0] - $mr[0]; $y = $dr[1] - $mr[1]; $w = $fg.Width; $h = $fg.Height; $d = 16 * $fg.HorizontalResolution / 96

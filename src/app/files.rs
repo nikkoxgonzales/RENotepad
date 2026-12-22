@@ -8,35 +8,34 @@ pub(super) fn properties_text(rows: &[(&str, String)]) -> String {
 impl App {
     // ------------------------------------------------------------ files
 
-    pub(super) fn open_from_command_line(&mut self, arg: &str, forced: Option<Encoding>) {
+    /// False = the user cancelled: the start that asked for the file ends.
+    pub(super) fn open_from_command_line(&mut self, arg: &str, forced: Option<Encoding>) -> bool {
         let mut path = std::path::absolute(arg).unwrap_or_else(|_| arg.into());
         if path.is_dir() {
             // A folder (Notepad fails on one) opens in the folder pane.
             self.set_folder(Some(path));
-            return;
+            return true;
         }
         if !path.exists() && path.extension().is_none() {
             path.set_extension("txt");
         }
         let p = path.to_string_lossy().into_owned();
         if path.exists() {
-            self.load(&p, forced);
-            return;
+            // In a tab of its own: the active tab can hold a draft that the session gave back.
+            self.open_path(&p, forced);
+            return true;
         }
         let tr = crate::i18n::tr();
         let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
-                Ok(_) => {
-                    self.load(&p, forced);
-                }
+                Ok(_) => self.open_path(&p, forced),
                 Err(e) => self.error(&format!("{p}\n{e}")),
             },
-            IDCANCEL => unsafe {
-                PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
-            },
+            IDCANCEL => return false,
             _ => {}
         }
+        true
     }
 
     /// Open a file in its own tab: switch to it if already open, reuse an untouched Untitled tab.
@@ -131,8 +130,13 @@ impl App {
 
     /// Back to a bare editor. Only after the new file is read: a tab that lost
     /// its viewer but kept its path would save its empty editor over the file.
+    /// The caller shows the tab again (switch_to) when its new content is in.
     fn clear_views(&mut self) {
-        self.set_preview(false);
+        // Cleared first: destroying the focused preview sends WM_SETFOCUS, which focuses view().
+        let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+        if !p.is_null() {
+            unsafe { DestroyWindow(p) };
+        }
         self.clear_image_and_gate();
     }
 
@@ -169,7 +173,12 @@ impl App {
 
     /// The active tab's text is a binary file, decoded: to look at, not to edit.
     pub(super) fn set_binary_readonly(&mut self) {
-        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 1, 0) };
+        unsafe {
+            SendMessageW(self.edit(), EM_SETREADONLY, 1, 0);
+            if !self.split_clone_edit.is_null() {
+                SendMessageW(self.split_clone_edit, EM_SETREADONLY, 1, 0); // the second pane of the same tab
+            }
+        }
         self.doc_mut().binary_readonly = true;
         self.update_status();
     }
@@ -305,7 +314,11 @@ impl App {
             return false;
         }
         self.doc_mut().kind = DocKind::Rtf;
-        self.set_preview(true);
+        if self.preview().is_null() {
+            self.set_preview(true);
+        } else {
+            self.render_preview(self.cur); // the live split's pane, rendered as Markdown until now
+        }
         self.follow_tab();
         true
     }
@@ -342,6 +355,7 @@ impl App {
                 return false;
             }
         };
+        let covered = self.overlay_active() || !self.preview().is_null();
         self.clear_views();
         unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
         self.doc_mut().large_mode = large_mode;
@@ -416,6 +430,11 @@ impl App {
         d.shadow = content;
         d.ec = ec;
         d.detect_indent(def);
+        if covered {
+            self.switch_to(self.cur); // the editor shows, or the live split's preview of the new text
+        }
+        // The control sends no EN_CHANGE for a whole new text: the second pane of the same file follows here.
+        self.sync_split_edit(false);
         if log {
             unsafe {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
@@ -462,6 +481,11 @@ impl App {
 
     /// Reload an unmodified file in Follow tail mode and scroll to its end.
     pub(super) fn reload_tail(&mut self, path: &str) {
+        if self.overlay_active() || self.view_only() {
+            // The text of a viewer or a hex view is not what shows: load the view again.
+            self.doc_mut().disk_stamp = file_stamp(path);
+            return self.reload(path);
+        }
         let Ok(meta) = std::fs::metadata(path) else { return };
         if meta.len() >= MAX_FILE {
             return;
@@ -492,6 +516,8 @@ impl App {
         d.shadow = content;
         d.ec = editorconfig::resolve(path);
         d.detect_indent(def);
+        self.sync_split_edit(false);
+        self.render_preview(self.cur);
         self.update_status();
         self.fit_scrollbars();
     }
@@ -501,7 +527,7 @@ impl App {
             unsafe { KillTimer(self.hwnd, TAIL_TIMER) };
             return;
         }
-        if !self.doc().follow_tail || self.modified() || !self.preview().is_null() {
+        if !self.doc().follow_tail || self.modified() || !self.preview().is_null() || !self.gate().is_null() {
             return;
         }
         let Some(path) = self.doc().path.clone() else { return };
@@ -535,6 +561,14 @@ impl App {
         self.prompting_reload = false;
         if ans == IDYES {
             self.reload(&path);
+        } else if !self.image_view().is_null() {
+            image_view::mark_unsaved(self.image_view());
+        } else if !self.view_only() {
+            // The text is not what is on disk now: it is unsaved, and no undo step makes it saved.
+            self.doc_mut().hist.forget_saved();
+            unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 1, 0) };
+            self.schedule_autosave();
+            self.update_title();
         }
     }
 
@@ -633,13 +667,15 @@ impl App {
     pub(super) fn save(&mut self) -> bool {
         if !self.pdf_view().is_null() {
             return match self.doc().path.clone() {
-                Some(p) => self.save_pdf_to(&p),
+                Some(p) => self.guard_external_change(&p) && self.save_pdf_to(&p),
                 None => self.save_as(),
             };
         }
         if image_view::is_editable(self.image_view()) {
             // PNG, JPEG and BMP save in place; SVG, GIF and the rest keep their source and go to Save As.
             return match self.doc().path.clone() {
+                // Nothing to write: a JPEG would only lose quality.
+                Some(p) if !self.modified() && self.doc().disk_stamp.is_some() && self.doc().disk_stamp == file_stamp(&p) => true,
                 Some(p) if crate::image_edit::format_for_path(&p).is_some() => self.guard_external_change(&p) && self.save_image_to(&p),
                 _ => self.save_as(),
             };
@@ -653,6 +689,9 @@ impl App {
     fn save_pdf_to(&mut self, path: &str) -> bool {
         match pdf_view::save(self.pdf_view(), path) {
             Ok(()) => {
+                if self.doc().path.as_deref() != Some(path) {
+                    settings::add_recent(path);
+                }
                 self.doc_mut().path = Some(path.to_string());
                 self.doc_mut().disk_stamp = file_stamp(path);
                 self.update_title();

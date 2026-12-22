@@ -162,6 +162,29 @@ fn main() {
     }
 }
 
+/// COM on a test's own thread, as `main` starts it for the app. Hold it for the
+/// whole test: `let _com = crate::TestCom::start();` before any COM object. It
+/// ends COM only when its own start succeeded.
+#[cfg(test)]
+pub(crate) struct TestCom(bool);
+
+#[cfg(test)]
+impl TestCom {
+    pub(crate) fn start() -> Self {
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+        TestCom(hr >= 0)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCom {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

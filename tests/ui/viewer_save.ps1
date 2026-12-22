@@ -188,7 +188,8 @@ try {
     Close-App
 
     Settings 1
-    $m = Open $file; Send $m 27; [T.VR]::Modified($m, $true); Start-Sleep -Milliseconds 2800
+    # A changed CSV or RTF text comes back as a draft, in its text: viewer_edits.ps1.
+    $m = Open $file; Send $m 27; if ($k.N -notmatch '^(CSV|TSV|RTF)') { [T.VR]::Modified($m, $true) }; Start-Sleep -Milliseconds 2800
     [Q]::PostMessageW($m, 0x10, [IntPtr]0, [IntPtr]0) | Out-Null; [void]$p.WaitForExit(4000); Close-App; Same 'autosave and close' -closed
     $m = Open $null
     Check "$($k.N): the session restores its view" (Wait-View $m $k.V) $k.V

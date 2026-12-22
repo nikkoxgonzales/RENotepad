@@ -318,6 +318,9 @@ impl App {
     /// Show tab `k` in split pane `slot`; a tab already in another pane
     /// swaps places (each tab shows in one pane at most).
     fn show_tab_in_pane(&mut self, k: usize, slot: usize) {
+        if self.view_split.is_markdown_live() {
+            self.drop_live_previews();
+        }
         let layout = self.view_split.layout_kind().unwrap_or(split::SplitLayout::Columns);
         let (panes, target) = split::place_in_pane(self.view_split.panes().to_vec(), k, Some(slot), self.docs.len(), self.cur);
         if panes.len() >= 2 {

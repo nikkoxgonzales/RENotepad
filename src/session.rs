@@ -14,6 +14,7 @@ use crate::encoding::Encoding;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
 
 const HEADER: &str = "RENOTEPAD_SESSION_V1";
@@ -29,6 +30,23 @@ pub struct SessionTab {
     pub sel_end: usize,
     pub first_visible_line: usize,
     pub buffer_file: Option<String>,
+    /// The file as the tab last loaded or saved it (time, length): a restored
+    /// draft asks before Save when another program changed the file since.
+    pub stamp: Option<(SystemTime, u64)>,
+}
+
+/// "100-nanosecond ticks since 1970:length", or nothing.
+fn stamp_to_str(stamp: Option<(SystemTime, u64)>) -> String {
+    stamp
+        .and_then(|(t, len)| Some(format!("{}:{len}", t.duration_since(UNIX_EPOCH).ok()?.as_nanos() / 100)))
+        .unwrap_or_default()
+}
+
+fn stamp_from_str(s: &str) -> Option<(SystemTime, u64)> {
+    let (ticks, len) = s.split_once(':')?;
+    let ticks: u64 = ticks.parse().ok()?;
+    let since = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    Some((UNIX_EPOCH.checked_add(since)?, len.parse().ok()?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -269,7 +287,7 @@ pub fn serialize_snapshot(snapshot: &SessionSnapshot) -> String {
         if out.ends_with('\n') {
             out.pop();
         }
-        out.push_str(&format!("\t{}\t{}\n", t.sel_end, t.first_visible_line));
+        out.push_str(&format!("\t{}\t{}\t{}\n", t.sel_end, t.first_visible_line, stamp_to_str(t.stamp)));
     }
     out
 }
@@ -300,7 +318,7 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
             let path = if path_raw.is_empty() { None } else { Some(path_raw) };
             let sel_end = parts.get(6).and_then(|s| s.parse::<usize>().ok()).unwrap_or(caret);
             let first_visible_line = parts.get(7).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file });
+            tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file, stamp: parts.get(8).and_then(|s| stamp_from_str(s)) });
         }
     }
     if tabs.is_empty() {
@@ -431,6 +449,15 @@ mod tests {
     }
 
     #[test]
+    fn a_stamp_survives_the_manifest_and_an_old_manifest_has_none() {
+        let stamp = Some((UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700), 42u64));
+        assert_eq!(stamp_from_str(&stamp_to_str(stamp)), stamp);
+        assert_eq!(stamp_from_str(&stamp_to_str(None)), None);
+        let old = format!("{HEADER}\nactive=0\ntab\t1\tutf8\t1\t0\ttab_1.utf8\tC:\\\\a.txt\t0\t0\n");
+        assert_eq!(parse_snapshot(&old).unwrap().tabs[0].stamp, None);
+    }
+
+    #[test]
     fn serialize_and_parse_roundtrip() {
         let snap = SessionSnapshot {
             active_tab: 1,
@@ -443,7 +470,7 @@ mod tests {
                     caret: 42,
                     sel_end: 50,
                     first_visible_line: 12,
-                    buffer_file: None,
+                    buffer_file: None, stamp: None,
                 },
                 SessionTab {
                     id: 2,
@@ -453,7 +480,7 @@ mod tests {
                     caret: 128,
                     sel_end: 128,
                     first_visible_line: 30,
-                    buffer_file: Some(buffer_filename(2)),
+                    buffer_file: Some(buffer_filename(2)), stamp: None,
                 },
                 SessionTab {
                     id: 3,
@@ -463,7 +490,7 @@ mod tests {
                     caret: 5,
                     sel_end: 9,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(3)),
+                    buffer_file: Some(buffer_filename(3)), stamp: None,
                 },
             ],
         };
@@ -493,7 +520,7 @@ mod tests {
                     caret: 5,
                     sel_end: 5,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(1)),
+                    buffer_file: Some(buffer_filename(1)), stamp: None,
                 },
                 SessionTab {
                     id: 2,
@@ -503,7 +530,7 @@ mod tests {
                     caret: 10,
                     sel_end: 14,
                     first_visible_line: 3,
-                    buffer_file: Some(buffer_filename(2)),
+                    buffer_file: Some(buffer_filename(2)), stamp: None,
                 },
             ],
         };
@@ -533,7 +560,7 @@ mod tests {
                 caret: 10,
                 sel_end: 14,
                 first_visible_line: 3,
-                buffer_file: Some(buffer_filename(2)),
+                buffer_file: Some(buffer_filename(2)), stamp: None,
             }],
         };
         save_snapshot_to(&dir, &snap2, &[]).unwrap();
@@ -566,7 +593,7 @@ mod tests {
                 caret: 3,
                 sel_end: 3,
                 first_visible_line: 0,
-                buffer_file: Some(buffer_filename(1)),
+                buffer_file: Some(buffer_filename(1)), stamp: None,
             }],
         };
         let snap_b = SessionSnapshot {
@@ -579,7 +606,7 @@ mod tests {
                 caret: 3,
                 sel_end: 3,
                 first_visible_line: 0,
-                buffer_file: Some(buffer_filename(1)),
+                buffer_file: Some(buffer_filename(1)), stamp: None,
             }],
         };
         save_snapshot_to(&a, &snap_a, &[(buffer_filename(1), "window A draft".into())]).unwrap();
@@ -589,7 +616,7 @@ mod tests {
         // prune must remove only A's file, leaving B's manifest and buffer.
         let snap_a2 = SessionSnapshot {
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: Some(r"C:\\work\\a.txt".into()), modified: false, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: None }],
+            tabs: vec![SessionTab { id: 1, path: Some(r"C:\\work\\a.txt".into()), modified: false, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: None, stamp: None }],
         };
         save_snapshot_to(&a, &snap_a2, &[]).unwrap();
         assert!(!a.join(buffer_filename(1)).exists(), "A's own buffer pruned");
@@ -615,8 +642,8 @@ mod tests {
         let dead_snap = SessionSnapshot {
             active_tab: 1,
             tabs: vec![
-                SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 4, sel_end: 4, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) },
-                SessionTab { id: 2, path: Some(r"C:\\work\\dead.txt".into()), modified: false, encoding: Encoding::Ansi, caret: 1, sel_end: 1, first_visible_line: 0, buffer_file: None },
+                SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 4, sel_end: 4, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None },
+                SessionTab { id: 2, path: Some(r"C:\\work\\dead.txt".into()), modified: false, encoding: Encoding::Ansi, caret: 1, sel_end: 1, first_visible_line: 0, buffer_file: None, stamp: None },
             ],
         };
         save_snapshot_to(&dead, &dead_snap, &[(buffer_filename(1), "dead window draft".into())]).unwrap();
@@ -624,13 +651,13 @@ mod tests {
         let live = process_session_dir(&root, 42002);
         let live_snap = SessionSnapshot {
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) }],
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None }],
         };
         save_snapshot_to(&live, &live_snap, &[(buffer_filename(1), "live window draft".into())]).unwrap();
         // Legacy flat session at the root.
         let legacy_snap = SessionSnapshot {
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)) }],
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None }],
         };
         save_snapshot_to(&root, &legacy_snap, &[(buffer_filename(1), "legacy draft".into())]).unwrap();
 
@@ -684,7 +711,7 @@ mod tests {
                     caret: 7,
                     sel_end: 7,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(1)),
+                    buffer_file: Some(buffer_filename(1)), stamp: None,
                 },
                 SessionTab {
                     id: 2,
@@ -694,7 +721,7 @@ mod tests {
                     caret: 0,
                     sel_end: 0,
                     first_visible_line: 0,
-                    buffer_file: None,
+                    buffer_file: None, stamp: None,
                 },
                 SessionTab {
                     id: 3,
@@ -704,7 +731,7 @@ mod tests {
                     caret: 2,
                     sel_end: 2,
                     first_visible_line: 0,
-                    buffer_file: None,
+                    buffer_file: None, stamp: None,
                 },
             ],
         };

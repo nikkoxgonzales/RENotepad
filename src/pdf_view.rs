@@ -1586,7 +1586,11 @@ impl PdfState {
 
     fn set_zoom_mode(&mut self, hwnd: HWND, mode: ZoomMode) {
         self.commit_pending_text(hwnd);
+        let old_scale = self.effective_scale.max(0.01);
         self.zoom_mode = mode;
+        self.sync_scrollbars(hwnd);
+        // The same place of the document stays at the top.
+        self.scroll_y = (self.scroll_y as f64 * self.effective_scale / old_scale).round() as i32;
         self.sync_scrollbars(hwnd);
         unsafe {
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -2580,14 +2584,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
 
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96);
-        let mut lf: LOGFONTW = std::mem::zeroed();
-        lf.lfHeight = -muldiv(90, dpi as i32, 720);
-        lf.lfWeight = 400;
-        lf.lfQuality = CLEARTYPE_QUALITY;
-        for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-            *d = s;
-        }
-        let font = CreateFontIndirectW(&lf);
+        let font = view_font(dpi);
         let state = Box::new(PdfState {
             path: path.to_string(),
             file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
@@ -2653,6 +2650,17 @@ pub fn create(parent: HWND, path: &str) -> HWND {
     }
 }
 
+unsafe fn view_font(dpi: u32) -> HFONT {
+    let mut lf: LOGFONTW = std::mem::zeroed();
+    lf.lfHeight = -muldiv(90, dpi as i32, 720);
+    lf.lfWeight = 400;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+        *d = s;
+    }
+    CreateFontIndirectW(&lf)
+}
+
 pub fn retheme(hwnd: HWND) {
     unsafe {
         theme::apply_control(hwnd, "DarkMode_Explorer");
@@ -2665,6 +2673,11 @@ pub fn set_dpi(hwnd: HWND, dpi: u32) {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
         if let Some(st) = ptr.as_mut() {
             st.dpi = dpi.max(96);
+            let old = std::mem::replace(&mut st.font, view_font(st.dpi));
+            if let Some(pt) = &st.pending_text {
+                SendMessageW(pt.hwnd, WM_SETFONT, st.font as WPARAM, 1);
+            }
+            DeleteObject(old);
             st.cache.clear();
             st.cache_bytes = 0;
             st.sync_scrollbars(hwnd);
@@ -2755,12 +2768,20 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         if st.annotations.is_empty() && st.path.eq_ignore_ascii_case(dst_path) {
             return Ok(());
         }
-        // Release WinRT PdfDocument handle before replacing the file on disk.
         let src_path = st.path.clone();
+        if st.annotations.is_empty() {
+            // Save As with no edits is a copy: a rewrite would break a signature.
+            std::fs::copy(&src_path, dst_path).map_err(|e| format!("{dst_path}\n{e}"))?;
+            st.path = dst_path.to_string();
+            return Ok(());
+        }
         let sizes = st.page_sizes.clone();
         let anns = st.annotations.clone();
+        // A refused Save keeps the document: to load it again asks for its password.
+        let loaded = pdf_edit::load_for_save(&src_path, &anns)?;
+        // Release WinRT PdfDocument handle before replacing the file on disk.
         st.doc = None;
-        let res = pdf_edit::save_annotations_to_pdf(&src_path, dst_path, &sizes, &anns);
+        let res = pdf_edit::write_annotations(loaded, dst_path, &sizes, &anns);
         // Reload PdfDocument from dst_path (or src_path if save failed).
         let reload_path = if res.is_ok() { dst_path } else { &src_path };
         if let Ok(new_doc) = load_pdf_document(GetParent(hwnd), reload_path) {
@@ -2973,7 +2994,7 @@ unsafe extern "system" fn inline_edit_proc(
         WM_KEYDOWN => {
             let vk = wparam as u16;
             if vk == VK_RETURN {
-                PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, 0, 0);
+                PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, hwnd as usize, 0);
                 return 0;
             }
             if vk == VK_ESCAPE {
@@ -2982,7 +3003,7 @@ unsafe extern "system" fn inline_edit_proc(
             }
         }
         WM_KILLFOCUS => {
-            PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, 0, 0);
+            PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, hwnd as usize, 0);
         }
         _ => {}
     }
@@ -3014,7 +3035,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_ERASEBKGND => 1,
         WM_PDF_COMMIT_TEXT => {
-            st.commit_pending_text(hwnd);
+            // The box that lost the focus can be gone, and a new one open.
+            if st.pending_text.as_ref().is_some_and(|t| t.hwnd as usize == wparam) {
+                st.commit_pending_text(hwnd);
+            }
             0
         }
         WM_PDF_CANCEL_TEXT => {
@@ -3383,6 +3407,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_CAPTURECHANGED => {
             st.dragging = false;
+            (st.active_ink, st.active_hl, st.active_shape) = (None, None, None);
             if let Some(drag) = st.image_drag.take() {
                 st.end_image_drag(hwnd, drag);
             }
@@ -3937,6 +3962,7 @@ mod tests {
 
     #[test]
     fn d2d_engine_uses_warp_multithreaded_d2d_and_protected_d3d() {
+        let _com = crate::TestCom::start();
         let engine = D2dPdfEngine::new().expect("engine must build");
         let slot = engine.dev.borrow();
         let dev = slot.as_ref().unwrap();
@@ -3954,6 +3980,7 @@ mod tests {
 
     #[test]
     fn d2d_engine_renders_a_multi_image_pdf_cleanly() {
+        let _com = crate::TestCom::start();
         let dir = std::env::temp_dir().join(format!("renotepad_pdf_view_render_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("multi-image.pdf");
