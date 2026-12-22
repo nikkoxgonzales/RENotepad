@@ -266,21 +266,23 @@ Put-Zip 'data/season.xlsx' ([ordered]@{
   'xl/worksheets/sheet3.xml' = (Sheet $costs)
 })
 
-# DOCX: title, headings, bold and italic runs, a table (last: the viewer shows tables under the text).
+# DOCX: title, headings, bold and italic runs, a table between two paragraphs, a footnote with its mark.
 function Run($t, $pr = '') { "<w:r>$(if ($pr) { "<w:rPr>$pr</w:rPr>" })<w:t xml:space='preserve'>$t</w:t></w:r>" }
 function Para($inner, $style = '') { "<w:p>$(if ($style) { "<w:pPr><w:pStyle w:val='$style'/></w:pPr>" })$inner</w:p>" }
 $tbl = '<w:tbl>' + ((@('Bed', 'Crop', 'Harvest'), @('North', 'Radish', '13 May'), @('Path', 'Lettuce', '30 May'), @('South', 'Tomato', '4 July') | % { '<w:tr>' + (($_ | % { "<w:tc>$(Para (Run $_))</w:tc>" }) -join '') + '</w:tr>' }) -join '') + '</w:tbl>'
 Put-Zip 'docs/spring-report.docx' ([ordered]@{
-  '[Content_Types].xml' = "$xml<Types xmlns='$ns/package/2006/content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><Default Extension='xml' ContentType='application/xml'/><Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/></Types>"
+  '[Content_Types].xml' = "$xml<Types xmlns='$ns/package/2006/content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><Default Extension='xml' ContentType='application/xml'/><Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/><Override PartName='/word/footnotes.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml'/></Types>"
   '_rels/.rels' = "$xml<Relationships xmlns='$ns/package/2006/relationships'><Relationship Id='rId1' Type='$ns/officeDocument/2006/relationships/officeDocument' Target='word/document.xml'/></Relationships>"
+  'word/_rels/document.xml.rels' = "$xml<Relationships xmlns='$ns/package/2006/relationships'><Relationship Id='rId1' Type='$ns/officeDocument/2006/relationships/footnotes' Target='footnotes.xml'/></Relationships>"
+  'word/footnotes.xml' = "$xml<w:footnotes xmlns:w='$ns/wordprocessingml/2006/main'><w:footnote w:id='1'>$(Para (Run 'Counted from the day of sowing, in the north bed.'))</w:footnote></w:footnotes>"
   'word/document.xml' = "$xml<w:document xmlns:w='$ns/wordprocessingml/2006/main'><w:body>" +
     (Para (Run 'Spring report') 'Title') +
-    (Para ((Run 'Six beds, ') + (Run 'ten crops' '<w:b/>') + (Run ' and one very full compost bin. This report shows what went into the ground this spring, what came out of it, and what we change next year.'))) +
+    (Para ((Run 'Six beds, ') + (Run 'ten crops' '<w:b/>') + (Run ' and one very full compost bin. These beds gave us the first harvests of the year:'))) +
+    $tbl +
     (Para (Run 'What went well') 'Heading1') +
-    (Para ((Run 'The radishes were ready in 28 days. ') + (Run 'Sowing a short row each week' '<w:i/>') + (Run ' gave us a few each day, not forty at once.'))) +
+    (Para ((Run 'The radishes were ready in 28 days.') + "<w:r><w:footnoteReference w:id='1'/></w:r>" + (Run ' ') + (Run 'Sowing a short row each week' '<w:i/>') + (Run ' gave us a few each day, not forty at once.'))) +
     (Para (Run 'What we change') 'Heading1') +
-    (Para ((Run 'Water: ' '<w:b/>') + (Run 'the south bed dries out by noon, so the timer now starts at 06:30.'))) +
-    (Para (Run 'First harvests') 'Heading2') + $tbl + '</w:body></w:document>'
+    (Para ((Run 'Water: ' '<w:b/>') + (Run 'the south bed dries out by noon, so the timer now starts at 06:30.'))) + '</w:body></w:document>'
 })
 
 # ZIP.

@@ -137,7 +137,7 @@ A viewer never writes over a file that it can only show. Other binary files, and
 |---|---|
 | ![Spreadsheet viewer: a planting plan with sheet tabs at the bottom](docs/screenshots/viewer-xlsx.png) | ![CSV file shown as a table, with numbers at the right of each column](docs/screenshots/viewer-csv.png) |
 | **Word** | **ZIP** |
-| ![Word viewer: a report with headings, bold text and a table](docs/screenshots/viewer-docx.png) | ![ZIP viewer: the files in the archive with size, packed size, ratio and date](docs/screenshots/viewer-zip.png) |
+| ![Word viewer: a report with headings, a table between two paragraphs and a footnote with its mark in the text](docs/screenshots/viewer-docx.png) | ![ZIP viewer: the files in the archive with size, packed size, ratio and date](docs/screenshots/viewer-zip.png) |
 
 ![SVG viewer: a drawing of a plant in a pot, with the View code button in the menu bar](docs/screenshots/viewer-svg.png)
 

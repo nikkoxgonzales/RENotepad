@@ -137,7 +137,7 @@ Windows 11 记事本经常变化。此表是我们在 2026 年 12 月所了解�
 |---|---|
 | ![电子表格查看器：一份种植计划，底部有工作表标签](docs/screenshots/viewer-xlsx.png) | ![以表格显示的 CSV 文件，数字靠右对齐](docs/screenshots/viewer-csv.png) |
 | **Word** | **ZIP** |
-| ![Word 查看器：一份含标题、粗体与表格的报告](docs/screenshots/viewer-docx.png) | ![ZIP 查看器：压缩包中的文件及其大小、压缩后大小、压缩率与日期](docs/screenshots/viewer-zip.png) |
+| ![Word 查看器：一份含标题、表格与脚注的报告，表格位于两段文字之间，正文中有脚注标记](docs/screenshots/viewer-docx.png) | ![ZIP 查看器：压缩包中的文件及其大小、压缩后大小、压缩率与日期](docs/screenshots/viewer-zip.png) |
 
 ![SVG 查看器：一幅盆栽植物图，菜单栏中有查看代码按钮](docs/screenshots/viewer-svg.png)
 
