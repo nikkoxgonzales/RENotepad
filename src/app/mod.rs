@@ -13,7 +13,7 @@ mod panes;
 mod reopen;
 use reopen::WM_TAB_TEST;
 pub use panes::{drop_apply, drop_over, drop_over_end};
-use panes::{WM_DROP_APPLY, WM_DROP_PROBE, WM_PANE_HEADER};
+use panes::{SECOND_PANE, WM_DROP_APPLY, WM_DROP_PROBE, WM_PANE_HEADER};
 
 use crate::{outline, quick_open};
 use crate::chrome::{self, Chrome, Hit, Layout, ModeButton, TabView, MENU_COUNT, SETTINGS_MENU};
@@ -1301,6 +1301,13 @@ impl App {
         self.doc_view(self.cur)
     }
 
+    /// What gets the focus when the window does: the active tab's view, or the
+    /// second pane of its file when that had it.
+    fn focus_view(&self) -> HWND {
+        let pane = self.pane_edit();
+        if pane != self.edit() { pane } else { self.view() }
+    }
+
     /// What tab `k` shows: its gate, PDF, table or image viewer, its Markdown
     /// preview (not in the live split), else its editor.
     fn doc_view(&self, k: usize) -> HWND {
@@ -2190,7 +2197,7 @@ impl App {
         match chosen {
             CMD_UNDO => {
                 self.activate_split_pane(pane);
-                self.undo(false);
+                self.on_pane(target, |a| a.undo(false));
                 if self.view_split.is_same_doc() {
                     self.sync_split_edit(false);
                 }
@@ -2318,6 +2325,7 @@ impl App {
 
     fn destroy_split_clone_edit(&mut self) {
         let h = std::mem::replace(&mut self.split_clone_edit, std::ptr::null_mut());
+        SECOND_PANE.with(|s| s.set(false));
         if !h.is_null() {
             unsafe { DestroyWindow(h) };
         }
@@ -5321,6 +5329,10 @@ impl App {
         if (!self.table_view().is_null() || !self.gate().is_null()) && EDITING_ONLY.contains(&id) && id != IDM_FIND {
             return;
         }
+        let pane = self.pane_edit();
+        if pane != self.edit() && (EDITING_ONLY.contains(&id) || matches!(id, IDM_COPY | IDM_SELECT_ALL | IDM_CONVERT_TO_SPACES | IDM_CONVERT_TO_TABS | IDM_EOL_CRLF | IDM_EOL_LF | IDM_EOL_CR)) {
+            return self.on_pane(pane, |a| a.command(id));
+        }
         let e = self.view();
         unsafe {
             match id {
@@ -6657,7 +6669,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.invalidate_chrome();
             if a.window_active {
                 a.refresh_pins();
-                SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.focus_target() } else { a.view() });
+                SetFocus(if a.tree_had_focus && a.pane_shown() { a.explorer.focus_target() } else { a.focus_view() });
             } else {
                 a.tree_had_focus = a.focus_in_tree();
             }
@@ -6673,7 +6685,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_SETFOCUS => {
-            SetFocus(a.view());
+            SetFocus(a.focus_view());
             0
         }
         WM_COMMAND => {
@@ -6681,7 +6693,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
-            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { a.invalidate_split_panes(); } return 0; }
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { if code == EN_SETFOCUS { SECOND_PANE.with(|s| s.set(true)); } a.invalidate_split_panes(); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if code == EN_SETFOCUS && a.view_split.is_multi() {
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
@@ -6693,6 +6705,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                 }
                 if code == EN_SETFOCUS && a.view_split.is_same_doc() {
+                    SECOND_PANE.with(|s| s.set(false));
                     a.invalidate_split_panes();
                 }
                 if lparam as HWND == a.edit() {
@@ -7506,7 +7519,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             if a.settings.modal_mode.is_enabled() && !a.doc().image_hex_readonly && !a.doc().binary_readonly && !a.doc().large_mode {
                 match msg {
                     WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
-                        if a.handle_vim_key(vim::VimKey::Esc) {
+                        if a.on_pane(hwnd, |a| a.handle_vim_key(vim::VimKey::Esc)) {
                             return 0;
                         }
                     }
@@ -7517,7 +7530,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                             && GetKeyState(VK_MENU as i32) >= 0
                             && a.vim.mode() != vim::Mode::Insert =>
                     {
-                        if a.handle_vim_key(vim::VimKey::CtrlR) {
+                        if a.on_pane(hwnd, |a| a.handle_vim_key(vim::VimKey::CtrlR)) {
                             return 0;
                         }
                     }
@@ -7537,7 +7550,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     }
                     WM_CHAR if a.vim.mode() != vim::Mode::Insert && wparam >= 32 && !(0xD800..0xE000).contains(&wparam) => {
                         if let Some(ch) = char::from_u32(wparam as u32) {
-                            a.handle_vim_key(vim::VimKey::Char(ch));
+                            a.on_pane(hwnd, |a| a.handle_vim_key(vim::VimKey::Char(ch)));
                         }
                         return 0;
                     }

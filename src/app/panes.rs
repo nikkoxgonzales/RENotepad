@@ -63,6 +63,11 @@ pub fn drop_apply(x: i32, y: i32, p: Payload) -> bool {
     true
 }
 
+thread_local! {
+    /// The second pane of the same file had the focus last, not the tab's editor.
+    pub(super) static SECOND_PANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl App {
     /// The tab that split pane `pane` shows.
     fn pane_tab(&self, pane: usize) -> Option<usize> {
@@ -79,6 +84,56 @@ impl App {
             split::SplitMode::Multi { active_pane, .. } => *active_pane,
             split::SplitMode::SameDoc if !self.split_clone_edit.is_null() && unsafe { GetFocus() } == self.split_clone_edit => 1,
             _ => 0,
+        }
+    }
+
+    /// The editor that commands act on: the second pane of the same file when it
+    /// had the focus last (a dialog or a menu can have it now), else the tab's editor.
+    pub(super) fn pane_edit(&self) -> HWND {
+        if SECOND_PANE.with(|s| s.get()) && self.view_split.is_same_doc() && !self.split_clone_edit.is_null() { self.split_clone_edit } else { self.edit() }
+    }
+
+    /// Run `f`, which works on the tab's editor, for the pane `h`. For the second pane
+    /// of the same file the tab's editor gets that pane's selection first, and the
+    /// result goes back to the pane. The tab's editor keeps its own caret and view.
+    pub(super) fn on_pane<R>(&mut self, h: HWND, f: impl FnOnce(&mut Self) -> R) -> R {
+        if h.is_null() || h != self.split_clone_edit {
+            return f(self);
+        }
+        let main = self.edit();
+        let (own, sel) = (self.sel(), dialogs::edit_sel(h));
+        unsafe {
+            let top = SendMessageW(main, EM_GETFIRSTVISIBLELINE, 0, 0);
+            // A selection made upward has its caret at the start.
+            let up = SendMessageW(h, EM_GETCARETINDEX, 0, 0) as usize == sel.0;
+            let (anchor, caret) = if up { (sel.1, sel.0) } else { sel };
+            SendMessageW(main, EM_SETSEL, anchor, caret as isize);
+            let second = SECOND_PANE.with(|s| s.replace(false));
+            let r = f(self);
+            // The command can close the pane or show another tab.
+            if self.split_clone_edit != h || self.edit() != main {
+                return r;
+            }
+            SECOND_PANE.with(|s| s.set(second));
+            let now = self.sel();
+            if now != sel {
+                let up = now.0 != now.1 && SendMessageW(main, EM_GETCARETINDEX, 0, 0) as usize == now.0;
+                let (anchor, caret) = if up { (now.1, now.0) } else { now };
+                SendMessageW(h, EM_SETSEL, anchor, caret as isize);
+                if now != (0, GetWindowTextLengthW(h).max(0) as usize) {
+                    SendMessageW(h, EM_SCROLLCARET, 0, 0); // not for Select all
+                }
+            }
+            SendMessageW(main, EM_SETSEL, own.0, own.1 as isize);
+            let moved = top - SendMessageW(main, EM_GETFIRSTVISIBLELINE, 0, 0);
+            if moved != 0 {
+                SendMessageW(main, EM_LINESCROLL, 0, moved);
+            }
+            // A dialog gave the focus back to the tab's editor.
+            if second && GetFocus() == main {
+                SetFocus(h);
+            }
+            r
         }
     }
 

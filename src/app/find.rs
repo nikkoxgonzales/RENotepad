@@ -441,21 +441,24 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
                 }
                 IDC_COUNT => {
                     read_find_dialog(dlg);
-                    app().count_matches();
+                    let a = app();
+                    a.on_pane(a.pane_edit(), |a| a.count_matches());
                 }
                 x if x == IDOK as u16 => {
                     read_find_dialog(dlg);
                     let a = app();
                     let down = !a.find_is_replace && !a.settings.search_up || a.find_is_replace;
-                    a.find_next(down);
+                    a.on_pane(a.pane_edit(), |a| a.find_next(down));
                 }
                 IDC_REPLACE_ONE => {
                     read_find_dialog(dlg);
-                    app().replace_one();
+                    let a = app();
+                    a.on_pane(a.pane_edit(), |a| a.replace_one());
                 }
                 IDC_REPLACE_ALL => {
                     read_find_dialog(dlg);
-                    app().replace_all();
+                    let a = app();
+                    a.on_pane(a.pane_edit(), |a| a.replace_all());
                 }
                 x if x == IDCANCEL as u16 => {
                     read_find_dialog(dlg);
