@@ -6,9 +6,10 @@ use std::path::Path;
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = root.join("RENotepad.manifest");
-    let icon = root.join("assets").join("RENotepad.ico");
+    let icon = |name: &str| root.join("assets").join(name).display().to_string().replace('\\', "\\\\");
     println!("cargo:rerun-if-changed=RENotepad.manifest");
     println!("cargo:rerun-if-changed=assets/RENotepad.ico");
+    println!("cargo:rerun-if-changed=assets/RENotepad-file.ico");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
@@ -32,9 +33,12 @@ fn main() {
     let mut parts: Vec<u16> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
     parts.resize(4, 0);
     let numeric = parts.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
+    // Windows takes the icon with the lowest id for the exe. Id 2 is
+    // assoc::FILE_ICON_ID: the registry of each install names it, so it stays.
     let rc = format!(
         r#"#pragma code_page(65001)
-1 ICON "{icon}"
+1 ICON "{app_icon}"
+2 ICON "{file_icon}"
 1 VERSIONINFO
 FILEVERSION {numeric}
 PRODUCTVERSION {numeric}
@@ -62,7 +66,8 @@ BEGIN
   END
 END
 "#,
-        icon = icon.display().to_string().replace('\\', "\\\\"),
+        app_icon = icon("RENotepad.ico"),
+        file_icon = icon("RENotepad-file.ico"),
     );
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("RENotepad.rc");
     std::fs::write(&out, rc).unwrap();

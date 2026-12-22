@@ -807,6 +807,7 @@ impl Explorer {
                 let stem = if n.kind == Kind::File { Path::new(&n.name).file_stem().map_or(0, |s| s.to_string_lossy().encode_utf16().count()) } else { n.name.encode_utf16().count() };
                 unsafe {
                     let edit = SendMessageW(self.hwnd, TVM_GETEDITCONTROL, 0, 0) as HWND;
+                    crate::dialogs::add_word_keys(edit);
                     PostMessageW(edit, EM_SETSEL, 0, stem as isize);
                 }
                 (0, None)
@@ -1165,6 +1166,7 @@ impl Explorer {
                 return;
             }
             SetWindowSubclass(edit, Some(filter_edit_proc), 1, self.parent as usize);
+            crate::dialogs::add_word_keys(edit);
             self.filter_edit = edit;
             let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, std::ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, self.parent, std::ptr::null_mut(), crate::dialogs::hinstance(), std::ptr::null());
             if !tip.is_null() {
@@ -1607,6 +1609,7 @@ impl Explorer {
                     let edit = SendMessageW(self.results, TVM_GETEDITCONTROL, 0, 0) as HWND;
                     let w = wide(&name);
                     SetWindowTextW(edit, w.as_ptr());
+                    crate::dialogs::add_word_keys(edit);
                     PostMessageW(edit, EM_SETSEL, 0, stem as isize);
                 }
                 (0, None)

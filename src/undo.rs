@@ -19,6 +19,9 @@ pub struct Change {
     pub inserted: Vec<u16>,
     pub bm_before: Option<Vec<usize>>,
     pub bm_after: Option<Vec<usize>>,
+    /// What to select after this step is taken back, and after that is taken
+    /// back in turn. None: the text that came back.
+    pub sel: Option<[(usize, usize); 2]>,
 }
 
 /// The one changed range between two texts, or None when they are equal.
@@ -46,7 +49,7 @@ pub fn diff(old: &[u16], new: &[u16]) -> Option<Change> {
     while suf < max_suf && old[old.len() - suf - 1] == new[new.len() - suf - 1] {
         suf += 1;
     }
-    Some(Change { pos: pre, removed: old[pre..old.len() - suf].to_vec(), inserted: new[pre..new.len() - suf].to_vec(), bm_before: None, bm_after: None })
+    Some(Change { pos: pre, removed: old[pre..old.len() - suf].to_vec(), inserted: new[pre..new.len() - suf].to_vec(), bm_before: None, bm_after: None, sel: None })
 }
 
 /// Apply `c` to `text`, which must be the text that `c` started from.
@@ -110,6 +113,19 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// How many steps Undo can take back.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// What Undo (with `redo`: Redo) selects when it takes its next step back, and
+    /// what the way back selects then.
+    pub fn set_sel(&mut self, redo: bool, back: (usize, usize), again: (usize, usize)) {
+        if let Some(t) = if redo { &mut self.redo } else { &mut self.undo }.last_mut() {
+            t.sel = Some([back, again]);
+        }
     }
 
     /// The next change starts a new step.
@@ -233,7 +249,7 @@ mod tests {
     }
 
     fn ch(pos: usize, removed: &str, inserted: &str) -> Change {
-        Change { pos, removed: w(removed), inserted: w(inserted), bm_before: None, bm_after: None }
+        Change { pos, removed: w(removed), inserted: w(inserted), bm_before: None, bm_after: None, sel: None }
     }
 
     /// Take back `c` in `text`, like app.rs does, and return the change that it made.

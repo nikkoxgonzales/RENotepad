@@ -364,6 +364,7 @@ pub fn show(owner: HWND, root: Option<&Path>, show_hidden: bool, commands: Vec<C
         st.edit = edit;
         st.list = list;
         st.orig_edit_proc = std::mem::transmute::<isize, WNDPROC>(prev);
+        dialogs::add_word_keys(edit);
 
         if !initial.is_empty() {
             let w = wide(initial);

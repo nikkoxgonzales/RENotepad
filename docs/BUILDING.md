@@ -82,7 +82,7 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/theme.rs`, `src/smooth_scroll.rs`, `src/print.rs`, `src/filedlg.rs`, `src/settings.rs`, `src/assoc.rs`, `src/jumplist.rs`, `src/ipc.rs` | Dark mode, scrolling, print, file dialogs, settings, file types, jump list, one window for all files |
 | `src/update.rs`, `src/setup.rs` | Updater, installer and uninstaller |
 | `src/invariants.rs`, `src/perf.rs` | Tests of rules on repeatable random input, and limits on memory use |
-| `assets/` | App icon and emoji list, with the scripts that make them |
+| `assets/` | App icon and file icon (SVG masters and `.ico`), and emoji list, with the scripts that make them |
 | `scripts/` | Release packages, Scoop and Winget manifests, test files, README pictures |
 | `tests/ui/`, `tests/perf/` | UI tests and speed tests |
 | `docs/` | This page, the feature list, the measurements and the specification |

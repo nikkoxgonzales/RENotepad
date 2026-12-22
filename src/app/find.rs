@@ -405,6 +405,13 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             CheckRadioButton(dlg, IDC_MODE_NORMAL as i32, IDC_MODE_REGEX as i32, mode_id as i32);
             update_dot_newline_enabled(dlg);
             enable_find_buttons(dlg);
+            for combo in [find_ctrl, rep] {
+                // The text box is the only child of a combo box.
+                let edit = GetWindow(combo, GW_CHILD);
+                if !edit.is_null() {
+                    dialogs::add_word_keys(edit);
+                }
+            }
             theme::apply_dialog(dlg);
             dialogs::center_on_owner(dlg);
             SetFocus(find_ctrl);

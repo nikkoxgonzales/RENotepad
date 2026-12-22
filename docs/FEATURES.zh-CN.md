@@ -2,7 +2,7 @@
 
 [English](FEATURES.md) · [简体中文](FEATURES.zh-CN.md) · [返回 README](../README.zh-CN.md)
 
-本页是 0.26.0 版的完整功能列表。*设置* 指菜单栏右侧的齿轮。
+本页是 0.27.0 版的完整功能列表。*设置* 指菜单栏右侧的齿轮。
 
 - [窗口与标签页](#窗口与标签页)
 - [分屏视图](#分屏视图)
@@ -235,6 +235,8 @@ Markdown 预览中的代码块使用相同的配色。程序只读取屏幕上�
 | `Ctrl+F`、`Ctrl+H`、`Ctrl+G` | 查找、替换、转到 |
 | `F3`、`Shift+F3` | 查找下一个、查找上一个 |
 | `F5` | 时间与日期 |
+| `Ctrl+Backspace`、`Ctrl+Delete` | 删除到上一个单词的开头、删除到下一个单词的开头 |
+| `Alt+Up`、`Alt+Down` | 上移或下移当前行或选中的行 |
 | `Ctrl+D` | 复制当前行 |
 | `Shift+Alt+F` | 格式化 JSON |
 | `Shift+Alt+S` | 清除行尾空格 |
