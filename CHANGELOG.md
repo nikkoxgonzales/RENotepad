@@ -2,6 +2,10 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-22 — 0.26.0:
+  - **New features since v0.25.0**:
+    - **Tab menu**: right-click a tab to close it, the other tabs, the tabs to its right, the tabs to its left or all tabs, or to reopen the last closed tab. It acts on the tab under the pointer and does not switch to it. If a tab has unsaved text, RE:Notepad asks first, and Cancel stops there: the tabs that are left stay open.
+    - **Show arrows**: the editor draws typed arrows such as `->`, `=>`, `<-` and `<->` as real arrows (→ ⇒ ← ↔). Only the look changes: your text, what you copy and what you save stay as you typed them. An arrow shows as typed while the caret touches it or it is selected, so you can edit it. In Markdown and HTML files `-->` stays as it is, because it ends a comment. On by default. To turn it off, clear *View › Show arrows*.
 - 2026-12-22 — 0.25.0:
   - **New features since v0.24.4**:
     - **Tab width and indentation** (#123, #128 — idea by @sonichy; thanks also to @omnipotence0101, who helped in #123): *Settings › Tab width* shows tabs 2, 4 or 8 columns wide in every tab, in every split pane and in print. The default stays 8, as in classic Notepad. A new label in the status bar shows how the file is indented, for example `Spaces: 4` or `Tab: 8`. Click it to indent with spaces or tabs, to change the tab width, or to convert the indentation of the whole file (one undo step).
