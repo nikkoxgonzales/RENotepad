@@ -1112,6 +1112,7 @@ pub unsafe fn command(hwnd: HWND, st: &mut State, cmd: EditCmd) -> bool {
             e.curve = None;
             e.poly = None;
             e.drag = Drag::None;
+            // The first press began the operation, so undo drops only the curve or polygon.
             e.editor.undo()
         }
         EditCmd::Redo => es(st).editor.redo(),
@@ -1160,6 +1161,11 @@ pub fn can(st: &mut State, cmd: EditCmd) -> bool {
         EditCmd::Cut | EditCmd::Delete => e.editor.selection().is_some(),
         EditCmd::Paste => ie::clipboard_has_image(),
     }
+}
+
+/// Text, a curve or a polygon waits to be stamped: Save would write it.
+pub fn pending(es: &EditState) -> bool {
+    es.curve.is_some() || es.poly.is_some() || (!es.text_box.is_null() && !dialogs::get_text(es.text_box).trim().is_empty())
 }
 
 /// Before Save, zoom or a tab switch: stamp text and pending shapes.
@@ -1755,6 +1761,7 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
         WM_COMMAND => {
             if lp != 0 && lp as HWND == es(st).text_box && (wp >> 16) as u32 == EN_CHANGE {
                 fit_text_box(hwnd, st);
+                notify(hwnd, st);
                 return Some(0);
             }
             None

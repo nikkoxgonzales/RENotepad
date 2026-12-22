@@ -135,7 +135,33 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
             info.cast::<IWICPixelFormatInfo>()?.GetBitsPerPixel()
         })()
         .unwrap_or(0);
-        Ok(DecodedImage { width: w, height: h, pbgra, bpp })
+        // A camera stores the turn of the picture beside the pixels (EXIF, tag 274). WIC reads
+        // it for no one: show the picture upright. Save writes upright pixels and no tag.
+        let orientation = frame
+            .GetMetadataQueryReader()
+            .ok()
+            .and_then(|q| {
+                [windows::core::w!("/app1/ifd/{ushort=274}"), windows::core::w!("/ifd/{ushort=274}")].into_iter().find_map(|name| {
+                    let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+                    q.GetMetadataByName(name, &mut v).ok()?;
+                    u16::try_from(&v).ok()
+                })
+            })
+            .unwrap_or(1);
+        if !(2..=8).contains(&orientation) {
+            return Ok(DecodedImage { width: w, height: h, pbgra, bpp });
+        }
+        let c = image_edit::Canvas::from_pbgra(w as i32, h as i32, pbgra).ok_or("Image size overflow")?;
+        let c = match orientation {
+            2 => c.flipped_h(),
+            3 => c.rotated_180(),
+            4 => c.flipped_v(),
+            5 => c.rotated_cw().flipped_h(),
+            6 => c.rotated_cw(),
+            7 => c.rotated_cw().flipped_v(),
+            _ => c.rotated_ccw(),
+        };
+        Ok(DecodedImage { width: c.w as u32, height: c.h as u32, pbgra: c.px, bpp })
     }
 }
 
@@ -247,7 +273,7 @@ pub fn inline_svg_styles(svg: &str) -> String {
         let Some(open_rel) = after_tag.find('>') else { break };
         let body_start = s_start + 6 + open_rel + 1;
         let Some(end_rel) = scan[body_start..].find("</style>") else { break };
-        let css = strip_css_comments(&scan[body_start..body_start + end_rel]);
+        let css = strip_css_comments(&scan[body_start..body_start + end_rel]).replace("<![CDATA[", "").replace("]]>", "");
         for block in css.split('}') {
             let Some((sel, body)) = block.split_once('{') else { continue };
             let decls = body.trim().replace("!important", "");
@@ -274,8 +300,9 @@ pub fn inline_svg_styles(svg: &str) -> String {
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let after_lt = &rest[lt..];
-        if after_lt.starts_with("<!--") {
-            let end = after_lt.find("-->").map_or(after_lt.len(), |n| n + 3);
+        let section = [("<!--", "-->"), ("<![CDATA[", "]]>")].into_iter().find(|(open, _)| after_lt.starts_with(open));
+        if let Some((_, close)) = section {
+            let end = after_lt.find(close).map_or(after_lt.len(), |n| n + 3);
             out.push_str(&after_lt[..end]);
             rest = &after_lt[end..];
             continue;
@@ -602,7 +629,7 @@ pub fn format_hex_with_total(bytes: &[u8], total_len: u64, max_bytes: usize) -> 
             "\r\n-- Showing first {} of {} ({} bytes total) --\r\n",
             gate::format_size(show as u64),
             gate::format_size(total_len),
-            bytes.len()
+            total_len
         );
     }
     out
@@ -1212,7 +1239,7 @@ pub fn clear_canvas(hwnd: HWND) -> bool {
 
 /// True when the image has edits that are not saved.
 pub fn is_modified(hwnd: HWND) -> bool {
-    unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified()) }
+    unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified() || editor::pending(e)) }
 }
 
 /// Can the Edit menu command run now?
@@ -1640,6 +1667,36 @@ mod tests {
         let svg = r#"<svg viewBox="0 0 10 10"><style>.a{fill:#ff0000}</style><rect class="a" width="10" height="10"/></svg>"#;
         let out = inline_svg_styles(svg);
         assert!(out.contains(r#"class="a" style="fill:#ff0000""#));
+    }
+
+    #[test]
+    fn format_hex_footer_counts_the_whole_file() {
+        assert!(format_hex_with_total(&[0u8; 32], 5000, 16).contains("(5000 bytes total)"));
+    }
+
+    #[test]
+    fn inline_svg_styles_reads_a_cdata_section() {
+        let out = inline_svg_styles("<svg><style><![CDATA[ .a{fill:red} /* it's */ ]]></style><rect class=\"a\"/></svg>");
+        assert!(out.contains("<rect class=\"a\" style=\"fill:red\"/>"), "{out}");
+    }
+
+    #[test]
+    fn a_photo_with_an_exif_turn_shows_upright() {
+        // 32 x 16, red at the left. Orientation 6: the left side is the top.
+        let mut c = image_edit::Canvas::new(32, 16, [255, 0, 0, 255]);
+        c.fill_rect(image_edit::Rect::new(0, 0, 16, 16), [0, 0, 255, 255]);
+        let path = std::env::temp_dir().join(format!("renotepad-exif-{}.jpg", std::process::id()));
+        let p = path.to_string_lossy().into_owned();
+        image_edit::save_atomic(&c, &p, image_edit::SaveFormat::Jpeg).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut app1 = vec![0xFF, 0xE1, 0, 34];
+        app1.extend(b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        bytes.splice(2..2, app1);
+        let d = decode_raster(&bytes).unwrap();
+        assert_eq!((d.width, d.height), (16, 32));
+        let red_at = |x: usize, y: usize| d.pbgra[(y * 16 + x) * 4 + 2] > 200;
+        assert!(red_at(8, 4) && !red_at(8, 28));
     }
 
     #[test]

@@ -3573,6 +3573,7 @@ impl App {
                     sel_end: sel_end as usize,
                     first_visible_line,
                     buffer_file,
+                    stamp: d.disk_stamp,
                 });
             }
             let _ = idx;
@@ -3650,12 +3651,10 @@ impl App {
                     let d = self.doc_mut();
                     d.session_id = t.id;
                     d.path = t.path.clone();
-                    // Stamp the file as it is now, so an external edit after
-                    // this restore is detected (and a save never replaces one
-                    // silently). The stamp is not stored in the session, so
-                    // an edit made while RENotepad was closed stays unseen
-                    // until the next save asks about it by its own check.
-                    d.disk_stamp = t.path.as_deref().and_then(file_stamp);
+                    // The stamp of the draft's own file: an edit that another program
+                    // made while RENotepad was closed asks before a save replaces it.
+                    // A session of an older version has none: the file as it is now.
+                    d.disk_stamp = t.stamp.or_else(|| t.path.as_deref().and_then(file_stamp));
                     d.encoding = t.encoding;
                     d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
                     d.shadow = utf16;
@@ -4480,7 +4479,8 @@ impl App {
             };
             let iv = std::mem::replace(&mut self.doc_mut().image_view, std::ptr::null_mut());
             unsafe { DestroyWindow(iv) };
-            let (content, readonly) = if kind.is_svg() {
+            // An .svgz is compressed: its bytes are not code to read or to edit.
+            let (content, readonly) = if kind.is_svg() && !bytes.starts_with(&[0x1F, 0x8B]) {
                 let enc = encoding::detect(&bytes);
                 let mut c = encoding::decode(&bytes, enc);
                 nul_to_space(&mut c);

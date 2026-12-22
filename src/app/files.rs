@@ -645,6 +645,8 @@ impl App {
         if image_view::is_editable(self.image_view()) {
             // PNG, JPEG and BMP save in place; SVG, GIF and the rest keep their source and go to Save As.
             return match self.doc().path.clone() {
+                // Nothing to write: a JPEG would only lose quality.
+                Some(p) if !self.modified() && self.doc().disk_stamp.is_some() && self.doc().disk_stamp == file_stamp(&p) => true,
                 Some(p) if crate::image_edit::format_for_path(&p).is_some() => self.guard_external_change(&p) && self.save_image_to(&p),
                 _ => self.save_as(),
             };
@@ -658,6 +660,9 @@ impl App {
     fn save_pdf_to(&mut self, path: &str) -> bool {
         match pdf_view::save(self.pdf_view(), path) {
             Ok(()) => {
+                if self.doc().path.as_deref() != Some(path) {
+                    settings::add_recent(path);
+                }
                 self.doc_mut().path = Some(path.to_string());
                 self.doc_mut().disk_stamp = file_stamp(path);
                 self.update_title();

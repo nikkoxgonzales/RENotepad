@@ -2584,14 +2584,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
 
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96);
-        let mut lf: LOGFONTW = std::mem::zeroed();
-        lf.lfHeight = -muldiv(90, dpi as i32, 720);
-        lf.lfWeight = 400;
-        lf.lfQuality = CLEARTYPE_QUALITY;
-        for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-            *d = s;
-        }
-        let font = CreateFontIndirectW(&lf);
+        let font = view_font(dpi);
         let state = Box::new(PdfState {
             path: path.to_string(),
             file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
@@ -2657,6 +2650,17 @@ pub fn create(parent: HWND, path: &str) -> HWND {
     }
 }
 
+unsafe fn view_font(dpi: u32) -> HFONT {
+    let mut lf: LOGFONTW = std::mem::zeroed();
+    lf.lfHeight = -muldiv(90, dpi as i32, 720);
+    lf.lfWeight = 400;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+        *d = s;
+    }
+    CreateFontIndirectW(&lf)
+}
+
 pub fn retheme(hwnd: HWND) {
     unsafe {
         theme::apply_control(hwnd, "DarkMode_Explorer");
@@ -2669,6 +2673,11 @@ pub fn set_dpi(hwnd: HWND, dpi: u32) {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PdfState;
         if let Some(st) = ptr.as_mut() {
             st.dpi = dpi.max(96);
+            let old = std::mem::replace(&mut st.font, view_font(st.dpi));
+            if let Some(pt) = &st.pending_text {
+                SendMessageW(pt.hwnd, WM_SETFONT, st.font as WPARAM, 1);
+            }
+            DeleteObject(old);
             st.cache.clear();
             st.cache_bytes = 0;
             st.sync_scrollbars(hwnd);

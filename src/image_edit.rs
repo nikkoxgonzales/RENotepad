@@ -845,11 +845,11 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.sel.as_ref().is_some_and(|s| s.moved) || !self.hist.undo.is_empty()
+        self.in_op || self.sel.as_ref().is_some_and(|s| s.moved) || !self.hist.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.hist.redo.is_empty()
+        !self.in_op && !self.hist.redo.is_empty()
     }
 
     fn record(&mut self, entry: Entry) {
@@ -1281,8 +1281,10 @@ impl Editor {
     // -------------------------------------------------- undo
 
     pub fn undo(&mut self) -> bool {
+        // An operation that is not finished is the last step: take back only that.
         if self.in_op {
             self.cancel();
+            return true;
         }
         if let Some(s) = self.sel.take() {
             if s.moved {
@@ -1298,7 +1300,7 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         if self.in_op {
-            self.cancel();
+            return false;
         }
         self.commit_selection();
         let Some(step) = self.hist.redo.pop() else { return false };
@@ -2219,6 +2221,23 @@ mod tests {
         assert!(e.selection().is_none());
         assert!(!e.is_modified());
         assert_eq!(e.history().undo_len(), 0);
+    }
+
+    #[test]
+    fn undo_during_an_operation_takes_back_only_that_operation() {
+        let mut e = white(20, 20);
+        let pen = Pen::pencil(1, rgba(255, 0, 0, 255));
+        e.stroke(&pen, (1, 1), (5, 1));
+        e.end();
+        e.begin();
+        e.stroke(&pen, (1, 9), (5, 9));
+        assert!(e.can_undo() && !e.can_redo());
+        assert!(!e.redo(), "redo waits for the end of the operation");
+        assert!(e.undo());
+        assert_eq!(at(&e, 3, 9), rgba(255, 255, 255, 255));
+        assert_eq!(at(&e, 3, 1), rgba(255, 0, 0, 255), "the step before stays");
+        assert!(e.undo());
+        assert_eq!(at(&e, 3, 1), rgba(255, 255, 255, 255));
     }
 
     #[test]
