@@ -7269,6 +7269,15 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     return r;
                 }
                 if QUIET.with(|q| q.get()) == 0 && draws_at_once(hwnd, msg, wparam) && IsWindowVisible(hwnd) != 0 {
+                    if msg == WM_CHAR && wparam >= 32 && a.types_beside_arrows(hwnd) {
+                        let before = view_state(hwnd).0;
+                        let r = edit_messages(hwnd, msg, wparam, lparam);
+                        if view_state(hwnd).0 != before {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                            UpdateWindow(hwnd);
+                        }
+                        return r;
+                    }
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }
