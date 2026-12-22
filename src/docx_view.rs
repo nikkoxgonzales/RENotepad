@@ -221,10 +221,20 @@ fn flatten_table(table: Table) -> impl Iterator<Item = Paragraph> {
 }
 
 /// Elements whose text or format does not show: the copy of a drawing for old programs, and the
-/// old place and the old format of a tracked change (a deleted text has its own w:delText).
-const SKIPPED: [&str; 4] = ["mc:Fallback", "w:moveFrom", "w:rPrChange", "w:pPrChange"];
+/// deleted text, the old place and the old format of a tracked change.
+const SKIPPED: [&str; 5] = ["mc:Fallback", "w:del", "w:moveFrom", "w:rPrChange", "w:pPrChange"];
 
-fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
+/// (it is an endnote, its w:id): the two kinds count their ids apart.
+type NoteKey = (bool, i64);
+
+/// The number that each note shows, in the order of the marks in the text; 0 = no mark yet.
+#[derive(Default)]
+struct NoteNumbers {
+    of: HashMap<NoteKey, usize>,
+    last: usize,
+}
+
+fn parse_paragraphs_and_tables(xml: &str, notes: &mut NoteNumbers) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
     let mut reader = Reader::from_str(xml);
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut tables: Vec<Table> = Vec::new();
@@ -293,6 +303,16 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
                                     "w:br" | "w:cr" if !opens => r.text.push('\n'),
                                     "w:tab" if !opens => r.text.push('\t'),
                                     "w:noBreakHyphen" if !opens => r.text.push('\u{2011}'),
+                                    "w:footnoteReference" | "w:endnoteReference" => {
+                                        let id = attr_val(e, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                                        if let Some(n) = notes.of.get_mut(&(tag == "w:endnoteReference", id)) {
+                                            if *n == 0 {
+                                                notes.last += 1;
+                                                *n = notes.last;
+                                            }
+                                            let _ = write!(r.text, "[{n}]");
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -408,10 +428,11 @@ fn parse_numbering(xml: &str) -> HashMap<(i64, i64), ListType> {
     defs
 }
 
-fn parse_footnotes(xml: &str) -> Vec<Note> {
+/// The notes of one file, each with its w:id.
+fn parse_footnotes(xml: &str) -> Vec<(i64, Note)> {
     let mut notes = Vec::new();
     let mut reader = Reader::from_str(xml);
-    let mut cur_note: Option<Note> = None;
+    let mut cur_note: Option<(i64, Note)> = None;
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run: Option<Run> = None;
     let mut in_text = false;
@@ -436,7 +457,7 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
                 "w:footnote" | "w:endnote" => {
                     let kind = attr_val(e, ":type").or_else(|| attr_val(e, "type"));
                     if !matches!(kind.as_deref(), Some("separator" | "continuationSeparator")) {
-                        cur_note = Some(Note::default());
+                        cur_note = Some((attr_val(e, "id").and_then(|v| v.parse().ok()).unwrap_or(0), Note::default()));
                     }
                 }
                 "w:p" if cur_note.is_some() => cur_para = Some(Paragraph::default()),
@@ -469,14 +490,14 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
                 }
                 "w:p" => {
                     if let Some(p) = cur_para.take() {
-                        if let Some(ref mut n) = cur_note {
+                        if let Some((_, ref mut n)) = cur_note {
                             n.paragraphs.push(p);
                         }
                     }
                 }
                 "w:footnote" | "w:endnote" => {
                     if let Some(n) = cur_note.take() {
-                        if n.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
+                        if n.1.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
                             notes.push(n);
                         }
                     }
@@ -493,7 +514,19 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
 pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> {
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("{}{e}", crate::i18n::tr().docx_parse_failed_prefix))?;
     let doc_xml = read_zip_entry(&mut archive, "word/document.xml")?;
-    let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml)?;
+    let mut notes: Vec<(NoteKey, Note)> = Vec::new();
+    for (endnote, name) in [(false, "word/footnotes.xml"), (true, "word/endnotes.xml")] {
+        if let Ok(xml) = read_zip_entry(&mut archive, name) {
+            notes.extend(parse_footnotes(&xml).into_iter().map(|(id, n)| ((endnote, id), n)));
+        }
+    }
+    let mut numbers = NoteNumbers { of: notes.iter().map(|(k, _)| (*k, 0)).collect(), last: 0 };
+    let (paragraphs, tables) = parse_paragraphs_and_tables(&doc_xml, &mut numbers)?;
+    // The list at the end has the numbers of the marks; a note with no mark comes last.
+    notes.sort_by_key(|(k, _)| match numbers.of[k] {
+        0 => usize::MAX,
+        n => n,
+    });
 
     let numbering_defs = read_zip_entry(&mut archive, "word/numbering.xml")
         .map(|xml| parse_numbering(&xml))
@@ -521,17 +554,13 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
     for i in 1..=3 {
         let name = format!("word/header{i}.xml");
         if let Ok(hdr_xml) = read_zip_entry(&mut archive, &name) {
-            if let Ok((hdr_paras, _)) = parse_paragraphs_and_tables(&hdr_xml) {
+            if let Ok((hdr_paras, _)) = parse_paragraphs_and_tables(&hdr_xml, &mut NoteNumbers::default()) {
                 headers.push(HeaderFooter { paragraphs: hdr_paras });
             }
         }
     }
 
-    let mut footnotes = Vec::new();
-    for name in ["word/footnotes.xml", "word/endnotes.xml"] {
-        footnotes.extend(read_zip_entry(&mut archive, name).map(|xml| parse_footnotes(&xml)).unwrap_or_default());
-    }
-
+    let footnotes = notes.into_iter().map(|(_, n)| n).collect();
     Ok(Document { paragraphs, tables, lists, headers, footnotes })
 }
 
@@ -944,7 +973,7 @@ mod tests {
         assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
     }
 
-    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet), list 2 (bullet, decimal) and one endnote.
+    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet), list 2 (bullet, decimal), one endnote and one footnote, both with id 1.
     fn doc_of(body: &str) -> Document {
         let mut buf = Cursor::new(Vec::new());
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -953,6 +982,8 @@ mod tests {
         write!(zw, "<w:document><w:body>{body}</w:body></w:document>").unwrap();
         zw.start_file("word/numbering.xml", opts).unwrap();
         zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#).unwrap();
+        zw.start_file("word/footnotes.xml", opts).unwrap();
+        zw.write_all(b"<w:footnotes><w:footnote w:id=\"1\"><w:p><w:r><w:t>the foot</w:t></w:r></w:p></w:footnote></w:footnotes>").unwrap();
         zw.start_file("word/endnotes.xml", opts).unwrap();
         zw.write_all(b"<w:endnotes><w:endnote w:id=\"1\"><w:p><w:moveFrom><w:r><w:t>gone</w:t></w:r></w:moveFrom><w:r><w:t>the</w:t><w:tab/><w:t>end</w:t></w:r></w:p></w:endnote></w:endnotes>").unwrap();
         zw.finish().unwrap();
@@ -1018,7 +1049,22 @@ mod tests {
         let doc = doc_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"2\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>");
         assert_eq!(doc.lists[0].list_type, ListType::Bullet);
         assert_eq!(doc.paragraphs[0].to_text(), "555\u{2011}1234");
-        assert_eq!(doc.footnotes[0].paragraphs[0].to_text(), "the\tend");
+        assert_eq!(doc.footnotes[1].paragraphs[0].to_text(), "the\tend");
+    }
+
+    #[test]
+    fn a_note_mark_has_the_number_of_its_note() {
+        let mark = |kind: &str| format!("<w:r><w:{kind}Reference w:id=\"1\"/></w:r>");
+        let doc = doc_of(&format!(
+            "<w:p><w:r><w:t>nine.</w:t></w:r>{end}</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r>{foot}</w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>again</w:t></w:r>{end}<w:del>{foot}</w:del></w:p>",
+            end = mark("endnote"),
+            foot = mark("footnote"),
+        ));
+        assert_eq!(doc.paragraphs[0].to_text(), "nine.[1]");
+        assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "cell[2]");
+        assert_eq!(doc.paragraphs[1].to_text(), "again[1]");
+        let notes: Vec<_> = doc.footnotes.iter().map(|n| n.paragraphs[0].to_text()).collect();
+        assert_eq!(notes, ["the\tend", "the foot"]);
     }
 
     #[test]
