@@ -797,6 +797,17 @@ pub fn save_annotations_to_pdf(
 ) -> Result<(), String> {
     let mut doc = Document::load(src_path).map_err(|e| format!("Could not load PDF for editing: {e}"))?;
     let pages = doc.get_pages();
+    let tr = crate::i18n::tr();
+    // Without its password the document loads with no pages: writing it would
+    // leave an empty file.
+    if doc.is_encrypted() || pages.is_empty() {
+        return Err(tr.pdf_save_protected.into());
+    }
+    // The text is written in Helvetica with the Western European letters only.
+    let unwritable = |c: char| !c.is_control() && unicode_to_winansi(c).is_none();
+    if annotations.iter().any(|a| matches!(a, PdfAnnotation::Text { text, .. } if text.chars().any(unwritable))) {
+        return Err(tr.pdf_save_letters.into());
+    }
 
     let mut by_page: BTreeMap<usize, Vec<&PdfAnnotation>> = BTreeMap::new();
     for ann in annotations {
@@ -1026,8 +1037,10 @@ pub fn save_annotations_to_pdf(
     let dst = Path::new(dst_path);
     let parent = dst.parent().unwrap_or_else(|| Path::new("."));
     let tmp = parent.join(format!(".renotepad_pdf_tmp_{}.pdf", std::process::id()));
-    doc.save(&tmp)
-        .map_err(|e| format!("Could not write PDF: {e}"))?;
+    if let Err(e) = doc.save(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not write PDF: {e}"));
+    }
     if let Err(e) = std::fs::rename(&tmp, dst) {
         // Fallback if rename across volumes or existing file lock.
         if let Err(copy_err) = std::fs::copy(&tmp, dst) {
@@ -1077,6 +1090,51 @@ mod tests {
         });
         doc.trailer.set("Root", catalog_id);
         doc.save(path).unwrap();
+    }
+
+    fn text_annotation(text: &str) -> PdfAnnotation {
+        PdfAnnotation::Text { page: 0, x: 0.2, y: 0.2, text: text.into(), font_size: 14.0, color: [0, 0, 0] }
+    }
+
+    /// lopdf loads a PDF that needs a password as a document with no pages:
+    /// Save wrote that over the file.
+    #[test]
+    fn a_password_protected_pdf_is_never_overwritten() {
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions, StringFormat};
+        let dir = temp_test_dir("password");
+        let file = dir.join("in.pdf");
+        make_minimal_pdf(&file);
+        let mut doc = Document::load(&file).unwrap();
+        let id = Object::String(vec![7; 16], StringFormat::Literal);
+        doc.trailer.set("ID", Object::Array(vec![id.clone(), id]));
+        let v = EncryptionVersion::V2 { document: &doc, owner_password: "owner", user_password: "user", key_length: 128, permissions: Permissions::all() };
+        let state = EncryptionState::try_from(v).unwrap();
+        doc.encrypt(&state).unwrap();
+        doc.save(&file).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let p = file.to_str().unwrap();
+        let res = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("hi")]);
+        let after = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((before.len(), res.is_err()), (after.len(), true));
+        assert_eq!(before, after);
+    }
+
+    /// A letter that the PDF text cannot hold stops the Save: it became "?",
+    /// and the typed text was gone.
+    #[test]
+    fn text_that_the_pdf_cannot_hold_is_not_saved_as_question_marks() {
+        let dir = temp_test_dir("letters");
+        let file = dir.join("in.pdf");
+        make_minimal_pdf(&file);
+        let before = std::fs::read(&file).unwrap();
+        let p = file.to_str().unwrap();
+        let res = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("\u{41f}\u{440}\u{438}")]);
+        let after = std::fs::read(&file).unwrap();
+        let ok = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("caf\u{e9} \u{20ac}")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err() && ok.is_ok());
+        assert_eq!(before, after);
     }
 
     #[test]
