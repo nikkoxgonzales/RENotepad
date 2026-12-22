@@ -153,8 +153,6 @@ pub const ZH_CN: Strings = Strings {
     ctx_close_this_pane: "关闭当前分屏",
     settings_language: "语言(&L)",
     settings_lang_auto: "自动跟随系统(&A)",
-    settings_lang_en: "English (&E)",
-    settings_lang_zh_cn: "简体中文(&C)",
     settings_check_updates: "检查更新(&U)",
     settings_auto_updates: "启动时自动检查更新(&S)",
     settings_format_json: "打开压缩的 JSON 文件时自动格式化(&F)",
@@ -286,8 +284,7 @@ pub const ZH_CN: Strings = Strings {
     assoc_win_defaults: "Windows 默认应用(&W)...",
 
     prompt_save: "是否将更改保存到 {name}?",
-    prompt_create_missing_1: "找不到文件",
-    prompt_create_missing_2: "。\n\n是否创建新文件？",
+    prompt_create_file: "是否创建新文件？",
     prompt_reload_body: "此文件已被其他程序修改。\n是否重新加载？",
     prompt_overwrite_body: "此文件自打开后已被其他程序修改。\n保存将覆盖那些更改。",
     prompt_overwrite_deleted_body: "此文件自打开后已被其他程序删除或移动。\n保存将重新创建该文件。",

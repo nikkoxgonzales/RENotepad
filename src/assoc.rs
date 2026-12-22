@@ -414,7 +414,18 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SendMessageW(lv, LVM_SETTEXTBKCOLOR, 0, theme::EDIT_BG as LPARAM);
                 SendMessageW(lv, LVM_SETTEXTCOLOR, 0, theme::EDIT_FG as LPARAM);
             }
-            let cols = [("Extension", 88), ("Description", 172), ("Status", 88)];
+            // The outer columns fit their texts, and Description takes the rest.
+            let tr = crate::i18n::tr();
+            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(dlg).max(96) as i32;
+            let s = |v: i32| crate::muldiv(v, dpi, 96);
+            let font = SendMessageW(lv, WM_GETFONT, 0, 0) as windows_sys::Win32::Graphics::Gdi::HFONT;
+            let fit = |texts: &[&str]| texts.iter().map(|t| crate::content_dialog::measure(font, &t.encode_utf16().collect::<Vec<_>>(), None).0).max().unwrap_or(0) + s(16);
+            let ext = s(88).max(fit(&[tr.assoc_col_ext]));
+            let status = s(88).max(fit(&[tr.assoc_col_status, tr.assoc_state_default, tr.assoc_state_registered, tr.assoc_state_off]));
+            let mut rc: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+            GetClientRect(lv, &mut rc);
+            let desc = s(172).max(rc.right - GetSystemMetrics(SM_CXVSCROLL) - ext - status);
+            let cols = [(tr.assoc_col_ext, ext), (tr.assoc_col_desc, desc), (tr.assoc_col_status, status)];
             for (idx, (title, width)) in cols.iter().enumerate() {
                 let mut tw = wide(title);
                 let mut col: LVCOLUMNW = std::mem::zeroed();
@@ -495,96 +506,46 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// Shows the File Associations settings dialog.
-pub fn show_dialog(owner: HWND) -> bool {
-    let mut t = dialogs::Template::new("File associations", 0, 268, 224);
-    t.label("Choose file types RENotepad registers for (per-user, no admin needed):", 10, 8, 248, 12);
-    // SysListView32 via custom class in template? Use CreateWindowExW? Template::item takes ordinal.
-    // Let us add a custom SysListView32 item helper or build directly.
-    drop(t);
-    show_dialog_impl(owner)
+/// The File associations dialog in the size of its texts.
+fn template() -> dialogs::Template {
+    let tr = crate::i18n::tr();
+    let r = dialogs::Ruler::new();
+    let (add, remove) = (r.button(tr.assoc_add_ext, 54), r.button(tr.assoc_remove, 64));
+    let defaults = r.button(tr.assoc_win_defaults, 110);
+    let close = r.button(tr.dlg_save, 52).max(r.button(tr.dlg_cancel, 52));
+    let inner = 248.max(118 + 6 + add + 6 + remove).max(defaults + 28 + close + 6 + close);
+    let right = 10 + inner;
+    // The lines of the header after its second one move the rest down.
+    let y = (r.lines(tr.assoc_header, inner) - 2).max(0) * 8;
+    let mut t = dialogs::Template::new(tr.assoc_title, 0, right + 10, 228 + y);
+    t.label(tr.assoc_header, 10, 8, inner, 16 + y);
+    t.class_item("SysListView32", IDC_LIST, WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, [10, 28 + y, inner, 134]);
+    t.item(dialogs::EDIT, "", IDC_CUSTOM_EDIT, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, 10, 170 + y, inner - 6 - add - 6 - remove, 14);
+    let push = WS_TABSTOP | BS_PUSHBUTTON as u32;
+    t.item(dialogs::BUTTON, tr.assoc_add_ext, IDC_ADD_BTN, push, right - remove - 6 - add, 169 + y, add, 15);
+    t.item(dialogs::BUTTON, tr.assoc_remove, IDC_REMOVE_BTN, push, right - remove, 169 + y, remove, 15);
+    t.item(dialogs::BUTTON, tr.assoc_win_defaults, IDC_OPEN_WIN_BTN, push, 10, 202 + y, defaults, 16);
+    t.item(dialogs::BUTTON, tr.dlg_save, IDC_SAVE_BTN, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, right - close - 6 - close, 202 + y, close, 16);
+    t.item(dialogs::BUTTON, tr.dlg_cancel, IDC_CANCEL_BTN, push, right - close, 202 + y, close, 16);
+    t
 }
 
-fn show_dialog_impl(owner: HWND) -> bool {
-    // Build DLGTEMPLATE with SysListView32 control.
-    let mut words: Vec<u16> = Vec::new();
-    let push_u32 = |w: &mut Vec<u16>, v: u32| {
-        w.push(v as u16);
-        w.push((v >> 16) as u16);
-    };
-    let push_str = |w: &mut Vec<u16>, s: &str| {
-        w.extend(s.encode_utf16());
-        w.push(0);
-    };
-    let style = DS_SETFONT as u32 | DS_MODALFRAME as u32 | WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    push_u32(&mut words, style);
-    push_u32(&mut words, 0);
-    words.push(8); // item count
-    for v in [0i16, 0, 268, 228] {
-        words.push(v as u16);
-    }
-    words.push(0);
-    words.push(0);
-    let tr = crate::i18n::tr();
-    push_str(&mut words, tr.assoc_title);
-    words.push(9);
-    push_str(&mut words, "Segoe UI");
-
-    let add_ord = |w: &mut Vec<u16>, class: u16, text: &str, id: u16, st: u32, x: i16, y: i16, cx: i16, cy: i16| {
-        if w.len() % 2 == 1 { w.push(0); }
-        push_u32(w, WS_CHILD | WS_VISIBLE | st);
-        push_u32(w, 0);
-        for v in [x, y, cx, cy] { w.push(v as u16); }
-        w.push(id);
-        w.push(0xFFFF);
-        w.push(class);
-        push_str(w, text);
-        w.push(0);
-    };
-    let add_cls = |w: &mut Vec<u16>, class: &str, text: &str, id: u16, st: u32, x: i16, y: i16, cx: i16, cy: i16| {
-        if w.len() % 2 == 1 { w.push(0); }
-        push_u32(w, WS_CHILD | WS_VISIBLE | st);
-        push_u32(w, 0);
-        for v in [x, y, cx, cy] { w.push(v as u16); }
-        w.push(id);
-        push_str(w, class);
-        push_str(w, text);
-        w.push(0);
-    };
-
-    // 1. Header label
-    add_ord(&mut words, dialogs::STATIC, tr.assoc_header, 0xFFFF, 0, 10, 8, 248, 16);
-    // 2. SysListView32
-    add_cls(&mut words, "SysListView32", "", IDC_LIST, WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 10, 28, 248, 134);
-    // 3. Custom extension edit
-    add_ord(&mut words, dialogs::EDIT, "", IDC_CUSTOM_EDIT, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, 10, 170, 118, 14);
-    // 4. Add button
-    add_ord(&mut words, dialogs::BUTTON, tr.assoc_add_ext, IDC_ADD_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 134, 169, 54, 15);
-    // 5. Remove custom button
-    add_ord(&mut words, dialogs::BUTTON, tr.assoc_remove, IDC_REMOVE_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 194, 169, 64, 15);
-    // 6. Open Windows Default Apps
-    add_ord(&mut words, dialogs::BUTTON, tr.assoc_win_defaults, IDC_OPEN_WIN_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 10, 202, 110, 16);
-    // 7. Save
-    add_ord(&mut words, dialogs::BUTTON, tr.dlg_save, IDC_SAVE_BTN, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 148, 202, 52, 16);
-    // 8. Cancel
-    add_ord(&mut words, dialogs::BUTTON, tr.dlg_cancel, IDC_CANCEL_BTN, WS_TABSTOP | BS_PUSHBUTTON as u32, 206, 202, 52, 16);
-
+/// Shows the File Associations settings dialog.
+pub fn show_dialog(owner: HWND) -> bool {
+    let words = template().build();
     let mut state = DlgState { rows: build_rows() };
-    let rc = unsafe {
-        DialogBoxIndirectParamW(
-            dialogs::hinstance(),
-            words.as_ptr().cast(),
-            owner,
-            Some(dlg_proc),
-            &mut state as *mut DlgState as LPARAM,
-        )
-    };
+    let rc = unsafe { DialogBoxIndirectParamW(dialogs::hinstance(), words.as_ptr().cast(), owner, Some(dlg_proc), &mut state as *mut DlgState as LPARAM) };
     rc == IDOK as isize
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_text_of_the_dialog_is_cut_in_any_language() {
+        crate::i18n::in_each_language(|lang| dialogs::assert_layout_fits(&template(), "", &format!("{lang:?} File associations")));
+    }
 
     #[test]
     fn normalize_ext_handles_dots_case_and_invalid() {

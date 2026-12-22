@@ -26,7 +26,7 @@ impl App {
             return true;
         }
         let tr = crate::i18n::tr();
-        let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
+        let msg = format!("{}\n\n{}", tr.msg_file_not_found.replace("{path}", &p), tr.prompt_create_file);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
                 Ok(_) => self.open_path(&p, forced),

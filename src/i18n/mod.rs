@@ -1,31 +1,51 @@
-//! Lightweight compile-time UI localization (English and Simplified Chinese).
+//! Lightweight compile-time UI localization: one file per language.
 //! Zero external dependencies, zero heap allocations on lookup.
+//! docs/TRANSLATING.md tells how to change a text or add a language.
 
+mod de;
 mod en;
+mod es;
+mod ja;
+mod pt_br;
 mod zh_cn;
 
+pub use de::DE;
 pub use en::EN;
+pub use es::ES;
+pub use ja::JA;
+pub use pt_br::PT_BR;
 pub use zh_cn::ZH_CN;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-/// User preference persisted in registry (`iLanguage`).
+/// User preference persisted in registry (`iLanguage`). A saved number keeps its meaning.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum LangPref {
     #[default]
     Auto = 0,
     En = 1,
     ZhCn = 2,
+    Ja = 3,
+    De = 4,
+    Es = 5,
+    PtBr = 6,
 }
+
+/// The languages of Settings > Language, each in its own name. The access keys
+/// differ from each other and from the A of settings_lang_auto.
+pub const CHOICES: [(LangPref, &str); 6] = [
+    (LangPref::En, "&English"),
+    (LangPref::ZhCn, "简体中文(&C)"),
+    (LangPref::Ja, "日本語(&J)"),
+    (LangPref::De, "&Deutsch"),
+    (LangPref::Es, "E&spañol"),
+    (LangPref::PtBr, "&Português (Brasil)"),
+];
 
 impl LangPref {
     pub fn from_dword(v: i32) -> Self {
-        match v {
-            1 => LangPref::En,
-            2 => LangPref::ZhCn,
-            _ => LangPref::Auto,
-        }
+        CHOICES.iter().map(|c| c.0).find(|p| p.to_dword() == v).unwrap_or(LangPref::Auto)
     }
 
     pub fn to_dword(self) -> i32 {
@@ -36,9 +56,16 @@ impl LangPref {
 /// Active resolved UI language.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
-    En = 0,
-    ZhCn = 1,
+    En,
+    ZhCn,
+    Ja,
+    De,
+    Es,
+    PtBr,
 }
+
+/// Each language, at the index of its number.
+pub const ALL: [Lang; 6] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr];
 
 static ACTIVE_LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
@@ -47,14 +74,22 @@ pub fn resolve_lang_from_langid(pref: LangPref, langid: u16) -> Lang {
     match pref {
         LangPref::En => Lang::En,
         LangPref::ZhCn => Lang::ZhCn,
+        LangPref::Ja => Lang::Ja,
+        LangPref::De => Lang::De,
+        LangPref::Es => Lang::Es,
+        LangPref::PtBr => Lang::PtBr,
         LangPref::Auto => {
             let primary = langid & 0x03FF;
             let sub = (langid >> 10) & 0x3F;
-            // LANG_CHINESE (0x04) + SUBLANG_CHINESE_SIMPLIFIED (0x02) or SINGAPORE (0x04)
-            if primary == 0x0004 && (sub == 0x02 || sub == 0x04) {
-                Lang::ZhCn
-            } else {
-                Lang::En
+            match primary {
+                // SUBLANG_CHINESE_SIMPLIFIED (0x02) or SINGAPORE (0x04)
+                0x04 if sub == 0x02 || sub == 0x04 => Lang::ZhCn,
+                0x11 => Lang::Ja,
+                0x07 => Lang::De,
+                0x0A => Lang::Es,
+                // Portugal too: there is one Portuguese.
+                0x16 => Lang::PtBr,
+                _ => Lang::En,
             }
         }
     }
@@ -72,13 +107,26 @@ pub fn set_language(pref: LangPref) -> Lang {
     lang
 }
 
+#[cfg(test)]
+thread_local!(static TEST_LANG: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) });
+
+/// Runs `f` once in each language. Only this test's thread changes its language.
+#[cfg(test)]
+pub fn in_each_language(mut f: impl FnMut(Lang)) {
+    for lang in ALL {
+        TEST_LANG.set(Some(lang));
+        f(lang);
+    }
+    TEST_LANG.set(None);
+}
+
 /// Return the active UI language.
 pub fn current_lang() -> Lang {
-    if ACTIVE_LANG.load(Ordering::Relaxed) == Lang::ZhCn as u8 {
-        Lang::ZhCn
-    } else {
-        Lang::En
+    #[cfg(test)]
+    if let Some(lang) = TEST_LANG.get() {
+        return lang;
     }
+    ALL[ACTIVE_LANG.load(Ordering::Relaxed) as usize]
 }
 
 /// Return the compile-time string table for `lang`.
@@ -86,7 +134,25 @@ pub fn strings_for(lang: Lang) -> &'static Strings {
     match lang {
         Lang::En => &EN,
         Lang::ZhCn => &ZH_CN,
+        Lang::Ja => &JA,
+        Lang::De => &DE,
+        Lang::Es => &ES,
+        Lang::PtBr => &PT_BR,
     }
+}
+
+/// The letter after the single & of a label: Alt+letter runs or opens it.
+pub fn access_key(label: &str) -> Option<char> {
+    let mut chars = label.chars().take_while(|&c| c != '\t');
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            match chars.next()? {
+                '&' => {}
+                k => return Some(k.to_ascii_uppercase()),
+            }
+        }
+    }
+    None
 }
 
 /// Return the compile-time string table for the currently active UI language.
@@ -295,8 +361,6 @@ strings! {
     ctx_close_this_pane,
     settings_language,
     settings_lang_auto,
-    settings_lang_en,
-    settings_lang_zh_cn,
     settings_check_updates,
     settings_auto_updates,
     settings_format_json,
@@ -441,8 +505,7 @@ strings! {
 
     // Prompts (save, create, reload, unicode, delete, updates, pins)
     prompt_save,
-    prompt_create_missing_1,
-    prompt_create_missing_2,
+    prompt_create_file,
     prompt_reload_body,
     prompt_overwrite_body,
     prompt_overwrite_deleted_body,
@@ -798,193 +861,126 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locale_resolution_auto_and_explicit() {
-        assert_eq!(resolve_lang_from_langid(LangPref::Auto, 0x0804), Lang::ZhCn); // zh-CN
-        assert_eq!(resolve_lang_from_langid(LangPref::Auto, 0x1004), Lang::ZhCn); // zh-SG
-        assert_eq!(resolve_lang_from_langid(LangPref::Auto, 0x0409), Lang::En);   // en-US
-        assert_eq!(resolve_lang_from_langid(LangPref::Auto, 0x0404), Lang::En);   // zh-TW
-        assert_eq!(resolve_lang_from_langid(LangPref::Auto, 0x0411), Lang::En);   // ja-JP
-
+    fn auto_follows_the_windows_language() {
+        for (langid, lang) in [
+            (0x0409, Lang::En),   // en-US
+            (0x040C, Lang::En),   // fr-FR: no French texts
+            (0x0804, Lang::ZhCn), // zh-CN
+            (0x1004, Lang::ZhCn), // zh-SG
+            (0x0404, Lang::En),   // zh-TW
+            (0x0411, Lang::Ja),
+            (0x0407, Lang::De),
+            (0x0C07, Lang::De), // de-AT
+            (0x0C0A, Lang::Es), // es-ES
+            (0x080A, Lang::Es), // es-MX
+            (0x0416, Lang::PtBr),
+            (0x0816, Lang::PtBr), // pt-PT
+        ] {
+            assert_eq!(resolve_lang_from_langid(LangPref::Auto, langid), lang, "{langid:#06x}");
+        }
         assert_eq!(resolve_lang_from_langid(LangPref::En, 0x0804), Lang::En);
         assert_eq!(resolve_lang_from_langid(LangPref::ZhCn, 0x0409), Lang::ZhCn);
     }
 
     #[test]
-    fn lang_pref_dword_roundtrip() {
-        assert_eq!(LangPref::from_dword(LangPref::Auto.to_dword()), LangPref::Auto);
-        assert_eq!(LangPref::from_dword(LangPref::En.to_dword()), LangPref::En);
-        assert_eq!(LangPref::from_dword(LangPref::ZhCn.to_dword()), LangPref::ZhCn);
+    fn saved_language_numbers_keep_their_meaning() {
+        let saved = [LangPref::Auto, LangPref::En, LangPref::ZhCn, LangPref::Ja, LangPref::De, LangPref::Es, LangPref::PtBr];
+        for (n, pref) in saved.into_iter().enumerate() {
+            assert_eq!((LangPref::from_dword(n as i32), pref.to_dword()), (pref, n as i32));
+        }
         assert_eq!(LangPref::from_dword(-1), LangPref::Auto);
         assert_eq!(LangPref::from_dword(99), LangPref::Auto);
     }
 
     #[test]
-    fn all_zh_cn_and_en_entries_are_non_empty_and_valid() {
-        let en = EN.entries();
-        let zh = ZH_CN.entries();
-        assert_eq!(en.len(), zh.len());
-        for (k, v) in &en {
-            assert!(!v.trim().is_empty(), "EN entry {k} is empty");
-            assert!(!v.contains('\0'), "EN entry {k} contains NUL");
+    fn each_choice_of_the_menu_gives_its_own_language() {
+        for ((pref, _), lang) in CHOICES.into_iter().zip(ALL) {
+            assert_eq!(resolve_lang_from_langid(pref, 0x0409), lang);
+            assert_eq!(ALL[lang as usize], lang, "ALL is in the order of the numbers");
         }
-        for (k, v) in &zh {
-            assert!(!v.trim().is_empty(), "ZH_CN entry {k} is empty");
-            assert!(!v.contains('\0'), "ZH_CN entry {k} contains NUL");
-        }
-        // Top-level menus preserve Alt+F / Alt+E / Alt+V mnemonics in zh-CN too.
-        assert!(ZH_CN.menu_file.contains("&F"));
-        assert!(ZH_CN.menu_edit.contains("&E"));
-        assert!(ZH_CN.menu_view.contains("&V"));
-        // Verify CJK characters are present in zh-CN strings.
-        assert!(ZH_CN.menu_file.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
-        assert!(ZH_CN.untitled.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
-        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-        for (name, val) in [
-            ("btn_set_default", ZH_CN.btn_set_default),
-            ("btn_preview", ZH_CN.btn_preview),
-            ("tip_pane", ZH_CN.tip_pane),
-            ("tip_new_tab", ZH_CN.tip_new_tab),
-            ("tip_tab_list", ZH_CN.tip_tab_list),
-            ("tip_close_tab", ZH_CN.tip_close_tab),
-            ("tip_close_pane", ZH_CN.tip_close_pane),
-            ("pane_closes_this", ZH_CN.pane_closes_this),
-            ("drop_open_here", ZH_CN.drop_open_here),
-            ("tip_menu_file", ZH_CN.tip_menu_file),
-            ("tip_menu_edit", ZH_CN.tip_menu_edit),
-            ("tip_menu_view", ZH_CN.tip_menu_view),
-            ("tip_set_default", ZH_CN.tip_set_default),
-            ("tip_pin", ZH_CN.tip_pin),
-            ("tip_unpin", ZH_CN.tip_unpin),
-            ("tip_line_numbers", ZH_CN.tip_line_numbers),
-            ("tip_auto_complete", ZH_CN.tip_auto_complete),
-            ("tip_split_view", ZH_CN.tip_split_view),
-            ("tip_settings", ZH_CN.tip_settings),
-            ("tip_mode_preview", ZH_CN.tip_mode_preview),
-            ("tip_mode_edit", ZH_CN.tip_mode_edit),
-            ("tip_mode_code", ZH_CN.tip_mode_code),
-            ("tip_mode_hex", ZH_CN.tip_mode_hex),
-            ("tip_mode_image", ZH_CN.tip_mode_image),
-            ("tip_mode_table", ZH_CN.tip_mode_table),
-            ("tip_mode_raw", ZH_CN.tip_mode_raw),
-            ("settings_toolbar_buttons", ZH_CN.settings_toolbar_buttons),
-            ("settings_tab_width", ZH_CN.settings_tab_width),
-            ("status_indent_spaces", ZH_CN.status_indent_spaces),
-            ("status_indent_tab", ZH_CN.status_indent_tab),
-            ("view_show_whitespace", ZH_CN.view_show_whitespace),
-            ("view_show_arrows", ZH_CN.view_show_arrows),
-            ("view_auto_complete", ZH_CN.view_auto_complete),
-            ("settings_trim_on_save", ZH_CN.settings_trim_on_save),
-            ("indent_from_editorconfig", ZH_CN.indent_from_editorconfig),
-            ("indent_use_spaces", ZH_CN.indent_use_spaces),
-            ("indent_use_tabs", ZH_CN.indent_use_tabs),
-            ("indent_tab_width_item", ZH_CN.indent_tab_width_item),
-            ("indent_convert_spaces", ZH_CN.indent_convert_spaces),
-            ("indent_convert_tabs", ZH_CN.indent_convert_tabs),
-            ("toolbar_btn_pin", ZH_CN.toolbar_btn_pin),
-            ("toolbar_btn_line_numbers", ZH_CN.toolbar_btn_line_numbers),
-            ("toolbar_btn_auto_complete", ZH_CN.toolbar_btn_auto_complete),
-            ("toolbar_btn_split_view", ZH_CN.toolbar_btn_split_view),
-            ("btn_edit", ZH_CN.btn_edit),
-            ("btn_view_code", ZH_CN.btn_view_code),
-            ("btn_view_hex", ZH_CN.btn_view_hex),
-            ("btn_view_image", ZH_CN.btn_view_image),
-            ("btn_view_table", ZH_CN.btn_view_table),
-            ("btn_view_raw", ZH_CN.btn_view_raw),
-            ("settings_backdrop", ZH_CN.settings_backdrop),
-            ("settings_backdrop_none", ZH_CN.settings_backdrop_none),
-            ("settings_backdrop_mica", ZH_CN.settings_backdrop_mica),
-            ("settings_backdrop_acrylic", ZH_CN.settings_backdrop_acrylic),
-            ("settings_opacity", ZH_CN.settings_opacity),
-            ("dlg_opacity_title", ZH_CN.dlg_opacity_title),
-            ("dlg_opacity_desc", ZH_CN.dlg_opacity_desc),
-            ("dlg_opacity_reset", ZH_CN.dlg_opacity_reset),
-            ("tip_pin_jumplist", ZH_CN.tip_pin_jumplist),
-            ("tip_unpin_jumplist", ZH_CN.tip_unpin_jumplist),
-            ("file_pin", ZH_CN.file_pin),
-            ("file_unpin", ZH_CN.file_unpin),
-            ("msg_pin_failed", ZH_CN.msg_pin_failed),
-            ("msg_unpin_failed", ZH_CN.msg_unpin_failed),
-            ("msg_unpin_done", ZH_CN.msg_unpin_done),
-            ("msg_pin_save_first", ZH_CN.msg_pin_save_first),
-            ("msg_pin_already", ZH_CN.msg_pin_already),
-            ("msg_pin_done", ZH_CN.msg_pin_done),
-            ("file_no_recent", ZH_CN.file_no_recent),
-            ("file_clear_recent", ZH_CN.file_clear_recent),
-            ("file_pin_recent_submenu", ZH_CN.file_pin_recent_submenu),
-            ("ctx_close_this_pane", ZH_CN.ctx_close_this_pane),
-            ("tab_close_others", ZH_CN.tab_close_others),
-            ("tab_close_right", ZH_CN.tab_close_right),
-            ("tab_close_left", ZH_CN.tab_close_left),
-            ("tab_close_all", ZH_CN.tab_close_all),
-            ("settings_open_in_existing", ZH_CN.settings_open_in_existing),
-            ("settings_autosave", ZH_CN.settings_autosave),
-            ("view_split_markdown", ZH_CN.view_split_markdown),
-            ("view_split_tabs", ZH_CN.view_split_tabs),
-            ("tree_open", ZH_CN.tree_open),
-            ("tree_open_new_window", ZH_CN.tree_open_new_window),
-            ("tree_reveal_explorer", ZH_CN.tree_reveal_explorer),
-            ("tree_copy_path", ZH_CN.tree_copy_path),
-            ("tree_new_file", ZH_CN.tree_new_file),
-            ("tree_delete", ZH_CN.tree_delete),
-            ("btn_split_view", ZH_CN.btn_split_view),
-            ("split_single", ZH_CN.split_single),
-            ("split_columns", ZH_CN.split_columns),
-            ("split_rows", ZH_CN.split_rows),
-            ("split_grid", ZH_CN.split_grid),
-            ("split_bsp", ZH_CN.split_bsp),
-            ("split_main_stack", ZH_CN.split_main_stack),
-            ("split_add_pane", ZH_CN.split_add_pane),
-            ("split_close_pane", ZH_CN.split_close_pane),
-            ("tree_display_in_split", ZH_CN.tree_display_in_split),
-            ("tree_split_pane", ZH_CN.tree_split_pane),
-            ("tree_split_new_pane", ZH_CN.tree_split_new_pane),
-            ("explorer_filter_placeholder", ZH_CN.explorer_filter_placeholder),
-            ("explorer_filter_tip", ZH_CN.explorer_filter_tip),
-            ("explorer_filter_showing", ZH_CN.explorer_filter_showing),
-            ("explorer_filter_none", ZH_CN.explorer_filter_none),
-            ("explorer_filter_searching", ZH_CN.explorer_filter_searching),
-            ("setup_scope_me", ZH_CN.setup_scope_me),
-            ("setup_scope_all", ZH_CN.setup_scope_all),
-            ("setup_desktop", ZH_CN.setup_desktop),
-            ("setup_edit_with", ZH_CN.setup_edit_with),
-            ("setup_pins", ZH_CN.setup_pins),
-            ("setup_launch", ZH_CN.setup_launch),
-            ("setup_install", ZH_CN.setup_install),
-            ("uninstall_confirm", ZH_CN.uninstall_confirm),
-            ("uninstall_button", ZH_CN.uninstall_button),
-        ] {
-            assert!(has_cjk(val), "ZH_CN.{name} must contain localized Chinese text, got: {val}");
-        }
-        // Every image editor string is translated.
-        for (name, val) in zh.iter().filter(|(k, _)| k.starts_with("img_")) {
-            assert!(has_cjk(val), "ZH_CN.{name} must contain localized Chinese text, got: {val}");
-        }
-        assert!(zh.iter().filter(|(k, _)| k.starts_with("img_")).count() >= 50);
-        // Every PDF ribbon string is translated.
-        for (name, val) in zh.iter().filter(|(k, _)| k.starts_with("pdf_")) {
-            assert!(has_cjk(val), "ZH_CN.{name} must contain localized Chinese text, got: {val}");
-        }
-        assert!(zh.iter().filter(|(k, _)| k.starts_with("pdf_")).count() >= 28);
     }
 
     #[test]
-    fn menu_accelerators_are_unique_per_menu_in_en_and_zh_cn() {
-        fn mnemonic(s: &str) -> Option<char> {
-            let mut chars = s.chars();
-            while let Some(c) = chars.next() {
-                if c == '\t' { break; }
-                if c == '&' {
-                    let n = chars.next()?;
-                    if n == '&' { continue; }
-                    return Some(n.to_ascii_uppercase());
-                }
+    fn every_text_is_filled() {
+        for lang in ALL {
+            for (k, v) in strings_for(lang).entries() {
+                assert!(!v.trim().is_empty() && !v.contains('\0'), "{lang:?} {k}: {v:?}");
             }
-            None
         }
+    }
+
+    /// The {names} of a text, sorted.
+    fn placeholders(s: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = s.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn placeholders_lists_and_shortcuts_are_as_in_english() {
+        for lang in ALL {
+            let s = strings_for(lang);
+            for ((k, en), (_, v)) in EN.entries().into_iter().zip(s.entries()) {
+                assert_eq!(placeholders(v), placeholders(en), "{lang:?} {k}: {v:?}");
+                assert_eq!(v.split('|').count(), en.split('|').count(), "{lang:?} {k}: {v:?}");
+                let key = |t: &'static str| t.split_once('\t').map(|p| p.1);
+                assert_eq!(key(v).map(str::to_string), key(en).map(|e| s.shortcut(e)), "{lang:?} {k}: {v:?}");
+                let label = |t: &'static str| t.split('\t').next().unwrap_or("").ends_with("...");
+                assert_eq!(label(v), label(en), "{lang:?} {k}: the ... at the end: {v:?}");
+                assert!(access_key(v).is_some() || access_key(en).is_none(), "{lang:?} {k}: an access key as in English: {v:?}");
+                assert!(access_key(v).is_none_or(|c| c == '{' || c.is_ascii_alphanumeric()), "{lang:?} {k}: a letter that each keyboard has: {v:?}");
+            }
+        }
+    }
+
+    /// Texts that may stay as in English: signs, units and names of Windows, Vim
+    /// and Helix in each language, then words that a language shares with English.
+    fn same_as_english(lang: Lang) -> Vec<&'static str> {
+        let mut ok = vec![
+            "status_indent_ec_mark", "status_eol_crlf", "status_eol_lf", "status_eol_cr", "dlg_name_in_suffix", "img_size_px", "pdf_font_pt", "docx_missing_suffix",
+            "docx_read_failed_suffix", "table_read_sheet_suffix", "file_too_large_suffix", "status_cursor_px", "status_size_px", "status_page_pt",
+            "key_ctrl", "key_shift", "key_del", "key_enter", "settings_modal_vim", "settings_modal_helix", "status_of",
+        ];
+        ok.extend_from_slice(match lang {
+            Lang::En => &[],
+            Lang::ZhCn => &["key_plus", "key_minus"],
+            Lang::Ja => &["dlg_ok"],
+            Lang::De => &[
+                "view_zoom", "settings_backdrop_mica", "split_bsp", "dlg_name_in_prefix", "mode_vim_normal", "mode_helix_normal", "dlg_ok", "find_mode_normal", "about_version_prefix", "img_group_tools",
+                "img_tool_text", "img_brush_marker", "pdf_tool_text", "img_resize_horizontal", "zip_col_name", "dlg_new_image_transparent", "prop_format", "assoc_col_status", "filter_bmp", "key_plus", "key_minus",
+            ],
+            Lang::Es => &[
+                "view_zoom", "settings_backdrop_mica", "split_bsp", "mode_vim_normal", "mode_vim_visual", "mode_helix_normal", "mode_helix_insert", "mode_helix_select", "dlg_no", "find_mode_normal",
+                "img_color1", "img_color2", "img_resize_horizontal", "img_resize_vertical",
+            ],
+            Lang::PtBr => &[
+                "view_zoom", "settings_backdrop_mica", "split_bsp", "status_ln", "status_col", "mode_vim_normal", "mode_vim_visual", "mode_helix_normal", "mode_helix_insert", "mode_helix_select", "dlg_ok",
+                "find_mode_normal", "explorer_link_suffix", "img_resize_pixels", "img_resize_horizontal", "img_resize_vertical", "assoc_col_status", "filter_bmp",
+            ],
+        });
+        ok
+    }
+
+    #[test]
+    fn no_text_is_left_in_english() {
+        let plain = |s: &str| s.split('\t').next().unwrap_or("").replace('&', "");
+        // Kana, and the Chinese characters that Japanese uses too.
+        let cjk = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        for lang in ALL.into_iter().filter(|&l| l != Lang::En) {
+            let ok = same_as_english(lang);
+            for ((k, en), (_, v)) in EN.entries().into_iter().zip(strings_for(lang).entries()) {
+                let left = plain(v) == plain(en) || matches!(lang, Lang::ZhCn | Lang::Ja) && !cjk(v);
+                assert!(!left || ok.contains(&k), "{lang:?} {k} is in English: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn access_keys_are_unique_per_menu_and_dialog() {
         fn check(lang: Lang, group: &str, items: &[(&str, &str)]) {
             let mut seen: Vec<(char, &str)> = Vec::new();
             for (name, text) in items {
-                if let Some(m) = mnemonic(text) {
+                if let Some(m) = access_key(text) {
                     if let Some((_, prev)) = seen.iter().find(|(c, _)| *c == m) {
                         panic!("{lang:?} {group}: accelerator {m} duplicated: {prev} and {name} ({text})");
                     }
@@ -992,12 +988,13 @@ mod tests {
                 }
             }
         }
-        for lang in [Lang::En, Lang::ZhCn] {
+        for lang in ALL {
             let s = strings_for(lang);
             // Pin and Unpin are one menu item that changes its label: one mnemonic.
-            assert_eq!(mnemonic(s.file_unpin), mnemonic(s.file_pin), "{lang:?}: file_unpin must keep file_pin's mnemonic");
+            assert_eq!(access_key(s.file_unpin), access_key(s.file_pin), "{lang:?}: file_unpin must keep file_pin's mnemonic");
             assert_ne!(s.tip_pin_jumplist, s.tip_unpin_jumplist, "{lang:?}: pin and unpin tooltips must differ");
-            check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about)]);
+            assert_ne!(s.tip_pin, s.tip_unpin, "{lang:?}: pin and unpin tooltips must differ");
+            check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view)]);
             check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_reopen_tab", s.file_reopen_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit), ("file_new_image", s.file_new_image), ("file_new_image_clipboard", s.file_new_image_clipboard), ("file_reveal_explorer", s.file_reveal_explorer), ("file_properties", s.file_properties)]);
             check(lang, "tab", &[("file_close_tab", s.file_close_tab), ("tab_close_others", s.tab_close_others), ("tab_close_right", s.tab_close_right), ("tab_close_left", s.tab_close_left), ("tab_close_all", s.tab_close_all), ("file_reopen_tab", s.file_reopen_tab)]);
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
@@ -1007,15 +1004,16 @@ mod tests {
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
             check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about", s.settings_about)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
-            check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
+            let mut languages = vec![("settings_lang_auto", s.settings_lang_auto)];
+            languages.extend(CHOICES.map(|(_, name)| (name, name)));
+            check(lang, "language", &languages);
+            check(lang, "recent", &[("file_clear_recent", s.file_clear_recent), ("file_pin_recent_submenu", s.file_pin_recent_submenu)]);
+            check(lang, "associations", &[("assoc_add_ext", s.assoc_add_ext), ("assoc_remove", s.assoc_remove), ("assoc_win_defaults", s.assoc_win_defaults), ("dlg_save", s.dlg_save)]);
+            check(lang, "save-prompt", &[("dlg_save", s.dlg_save), ("dlg_dont_save", s.dlg_dont_save)]);
+            check(lang, "yes-no", &[("dlg_yes", s.dlg_yes), ("dlg_no", s.dlg_no)]);
             check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
             let tw2 = s.indent_tab_width_item.replace("{n}", "2");
             check(lang, "indent", &[("indent_use_spaces", s.indent_use_spaces), ("indent_use_tabs", s.indent_use_tabs), ("indent_convert_spaces", s.indent_convert_spaces), ("indent_convert_tabs", s.indent_convert_tabs), ("indent_tab_width_item", tw2.as_str())]);
-            for k in ["status_indent_spaces", "status_indent_tab", "indent_tab_width_item"] {
-                let v = s.entries().into_iter().find(|(n, _)| *n == k).map(|(_, v)| v).unwrap_or_default();
-                assert!(v.contains("{n}"), "{lang:?} {k} must keep the {{n}} placeholder: {v}");
-            }
-            assert!(s.status_indent_ec_mark.contains("{label}"), "{lang:?} status_indent_ec_mark must keep {{label}}");
             check(lang, "modal", &[("settings_modal_off", s.settings_modal_off), ("settings_modal_vim", s.settings_modal_vim), ("settings_modal_helix", s.settings_modal_helix)]);
             check(lang, "tree-file", &[("tree_open", s.tree_open), ("tree_display_in_split", s.tree_display_in_split), ("tree_open_new_window", s.tree_open_new_window), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
             check(lang, "tree-dir", &[("tree_collapse", s.tree_collapse), ("tree_expand", s.tree_expand), ("tree_set_root", s.tree_set_root), ("tree_reveal_explorer", s.tree_reveal_explorer), ("tree_copy_path", s.tree_copy_path), ("tree_copy_rel_path", s.tree_copy_rel_path), ("tree_new_file", s.tree_new_file), ("tree_new_folder", s.tree_new_folder), ("tree_rename", s.tree_rename), ("tree_delete", s.tree_delete)]);
@@ -1037,11 +1035,15 @@ mod tests {
             // Replace dialog: EN keeps classic Notepad's Re&place with:, &Replace, Replace &All and W&rap around.
             // Note: &Replace and W&rap around share Alt+R here, exactly as in classic Windows 10/11 Notepad;
             // the dialog uses the first match (the checkbox), and pressing Alt+R again reaches the button.
-            // zh-CN Replace has no shared letter: 替换(&R) is unique (循环 uses (&G)).
-            check(lang, "replace-dialog", &[("replace_with", s.replace_with), ("find_match_case", s.find_match_case), ("find_in_selection", s.find_in_selection), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+            // The other languages have no shared letter, so there the checkbox is in the check.
+            let mut replace = vec![("replace_with", s.replace_with), ("find_match_case", s.find_match_case), ("find_in_selection", s.find_in_selection), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)];
+            if lang != Lang::En {
+                replace.push(("find_wrap_around", s.find_wrap_around));
+            }
+            check(lang, "replace-dialog", &replace);
             // The Find-what label carries no mnemonic: its old &N collided with &Normal in both dialogs (Replace-with keeps classic Re&place with:).
             if lang == Lang::En {
-                assert!(mnemonic(s.find_what).is_none() && mnemonic(s.replace_with) == Some('P'));
+                assert!(access_key(s.find_what).is_none() && access_key(s.replace_with) == Some('P'));
             }
         }
     }
@@ -1121,8 +1123,7 @@ mod tests {
     /// sentence that ends with a full stop. No mnemonic, tab or shortcut.
     #[test]
     fn every_toolbar_tooltip_has_a_name_and_a_sentence() {
-        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-        for (lang, s) in [(Lang::En, &EN), (Lang::ZhCn, &ZH_CN)] {
+        for (lang, s) in ALL.map(|l| (l, strings_for(l))) {
             let tips: Vec<_> = s.entries().into_iter().filter(|(k, _)| k.starts_with("tip_") && !k.ends_with("_jumplist")).collect();
             assert_eq!(tips.len(), 22, "{lang:?}: the toolbar has 21 tooltip texts, the split pane header's x 1");
             for (k, v) in tips {
@@ -1132,15 +1133,10 @@ mod tests {
                 assert!(!name.trim().is_empty() && name.trim() == name, "{lang:?} {k}: name {name:?}");
                 assert!(!name.contains(['&', '\t', '(', ')', '（', '）']), "{lang:?} {k}: the name has no mnemonic or shortcut: {name:?}");
                 assert!(!sentence.contains(['&', '\t']), "{lang:?} {k}: {sentence:?}");
-                let stop = if lang == Lang::En { '.' } else { '。' };
+                let stop = if matches!(lang, Lang::ZhCn | Lang::Ja) { '。' } else { '.' };
                 assert!(sentence.ends_with(stop), "{lang:?} {k}: the sentence ends with {stop:?}: {sentence:?}");
-                if lang == Lang::ZhCn {
-                    assert!(has_cjk(name) && has_cjk(sentence), "{k}: the zh-CN tooltip is in Chinese: {v:?}");
-                }
             }
         }
-        assert_ne!(EN.tip_pin, EN.tip_unpin);
-        assert_ne!(ZH_CN.tip_pin, ZH_CN.tip_unpin);
     }
 
     #[test]

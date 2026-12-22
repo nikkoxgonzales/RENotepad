@@ -111,8 +111,8 @@ const IDM_OPACITY_85: u16 = 74;
 const IDM_OPACITY_80: u16 = 75;
 const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
-const IDM_LANG_EN: u16 = 78;
-const IDM_LANG_ZH_CN: u16 = 79;
+/// The items of i18n::CHOICES.
+const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175];
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 const IDM_SPLIT_OFF: u16 = 82;
@@ -1190,8 +1190,9 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
         add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
-        add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
-        add(lang_menu, IDM_LANG_ZH_CN, tr.settings_lang_zh_cn);
+        for (id, (_, name)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
+            add(lang_menu, id, name);
+        }
         let lw = wide(tr.settings_language);
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
@@ -2621,6 +2622,25 @@ impl App {
         ti.uId = CHROME_TIP_ID;
         ti.lpszText = -1isize as *mut u16; // LPSTR_TEXTCALLBACKW
         ti
+    }
+
+    /// The fonts of the DPI and the language, and all that is measured with them.
+    fn set_ui_fonts(&mut self) {
+        self.chrome.set_dpi(self.dpi);
+        self.style_chrome_tip();
+        self.status.set_dpi(self.dpi);
+        self.explorer.set_dpi(self.dpi);
+        for d in &self.docs {
+            if !d.table_view.is_null() {
+                table_view::set_dpi(d.table_view, self.dpi);
+            }
+            if !d.pdf_view.is_null() {
+                pdf_view::set_dpi(d.pdf_view, self.dpi);
+            }
+            if !d.image_view.is_null() {
+                unsafe { InvalidateRect(d.image_view, std::ptr::null(), 0) };
+            }
+        }
     }
 
     /// The look of the chrome tooltip: line 2 wraps at CHROME_TIP_WIDTH (scaled
@@ -5244,8 +5264,9 @@ impl App {
             ck(IDM_OPACITY_80, self.settings.opacity == 80);
             ck(IDM_OPACITY_70, self.settings.opacity == 70);
             ck(IDM_LANG_AUTO, self.settings.language == i18n::LangPref::Auto);
-            ck(IDM_LANG_EN, self.settings.language == i18n::LangPref::En);
-            ck(IDM_LANG_ZH_CN, self.settings.language == i18n::LangPref::ZhCn);
+            for (id, (pref, _)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
+                ck(id, self.settings.language == pref);
+            }
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
@@ -5613,12 +5634,8 @@ impl App {
                         theme::apply_opacity(hwnd, prev);
                     }
                 }
-                IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
-                    let pref = match id {
-                        IDM_LANG_EN => i18n::LangPref::En,
-                        IDM_LANG_ZH_CN => i18n::LangPref::ZhCn,
-                        _ => i18n::LangPref::Auto,
-                    };
+                id if id == IDM_LANG_AUTO || IDM_LANG.contains(&id) => {
+                    let pref = IDM_LANG.iter().position(|&l| l == id).map_or(i18n::LangPref::Auto, |i| i18n::CHOICES[i].0);
                     self.settings.language = pref;
                     i18n::set_language(pref);
                     for m in self.menus {
@@ -5630,8 +5647,10 @@ impl App {
                     self.menus = menus;
                     self.recent_menu = recent_menu;
                     self.sync_update_menu_dot();
-                    self.chrome.set_dpi(self.dpi);
+                    // The font follows the language, so the text is measured again.
+                    self.set_ui_fonts();
                     self.explorer.apply_strings();
+                    self.layout();
                     self.update_title();
                     self.update_status();
                     self.invalidate_chrome();
@@ -6505,22 +6524,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_SYSCOMMAND if (wparam & 0xFFF0) as u32 == SC_KEYMENU => {
             // Alt+letter / F10 with no real menu bar: open ours. Alt+Space stays the system menu.
-            match char::from_u32(lparam as u32).map(|c| c.to_ascii_lowercase()) {
-                Some(' ') => DefWindowProcW(hwnd, msg, wparam, lparam),
-                Some('f') | Some('\0') => {
-                    a.track_menu(0, true);
-                    0
-                }
-                Some('e') => {
-                    a.track_menu(1, true);
-                    0
-                }
-                Some('v') => {
-                    a.track_menu(2, true);
-                    0
-                }
-                _ => 0,
+            let key = char::from_u32(lparam as u32).map(|c| c.to_ascii_uppercase());
+            if key == Some(' ') {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
+            let menu = if key == Some('\0') { Some(0) } else { (0..chrome::SETTINGS_MENU).find(|&i| chrome::menu_key(i18n::tr(), i) == key) };
+            if let Some(i) = menu {
+                a.track_menu(i, true);
+            }
+            0
         }
         WM_MENUSELECT => {
             let flags = (wparam >> 16) as u32 & 0xFFFF;
@@ -6948,18 +6960,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.dpi = ((wparam >> 16) & 0xFFFF) as u32;
             let r = &*(lparam as *const RECT);
             SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            a.chrome.set_dpi(a.dpi);
-            a.style_chrome_tip();
-            a.status.set_dpi(a.dpi);
-            a.explorer.set_dpi(a.dpi);
-            for d in &a.docs {
-                if !d.table_view.is_null() {
-                    table_view::set_dpi(d.table_view, a.dpi);
-                }
-                if !d.pdf_view.is_null() {
-                    pdf_view::set_dpi(d.pdf_view, a.dpi);
-                }
-            }
+            a.set_ui_fonts();
             a.make_font();
             if a.update_available {
                 a.sync_update_menu_dot();
@@ -8096,21 +8097,20 @@ mod tooltip_tests {
     }
 
     /// Each shortcut that a chrome tooltip shows is a real key: an entry of the
-    /// accelerator table for the command that the button runs, or for Alt+F/E/V
-    /// the mnemonic of that menu in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
+    /// accelerator table for the command that the button runs, or for a menu
+    /// its access key in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
     #[test]
     fn tooltip_shortcuts_match_the_accelerator_table() {
         let table = accel_list(false);
         let mut checked = 0;
         for hit in TIP_BUTTONS {
-            let Some(key) = chrome::tip_shortcut(hit) else { continue };
+            let Some(key) = chrome::tip_shortcut(&i18n::EN, hit) else { continue };
             checked += 1;
             if let Hit::Menu(i) = hit {
-                let letter = key.strip_prefix("Alt+").unwrap_or_else(|| panic!("{hit:?}: a menu shows Alt+letter, not {key:?}"));
-                for lang in [i18n::Lang::En, i18n::Lang::ZhCn] {
+                for lang in i18n::ALL {
                     let s = i18n::strings_for(lang);
-                    let label = [s.menu_file, s.menu_edit, s.menu_view][i];
-                    assert!(label.contains(&format!("&{letter}")), "{lang:?}: menu {i} ({label:?}) has the mnemonic {letter}");
+                    let key = chrome::menu_key(s, i).unwrap_or_else(|| panic!("{lang:?}: menu {i} has no access key"));
+                    assert_eq!(chrome::tip_shortcut(s, hit), Some(format!("Alt+{key}")), "{lang:?}");
                 }
                 continue;
             }
@@ -8121,12 +8121,12 @@ mod tooltip_tests {
                 Hit::Preview => IDM_PREVIEW,
                 h => panic!("{h:?} shows {key:?}: add its command to this test"),
             };
-            let (flags, vk) = parse_key(key);
+            let (flags, vk) = parse_key(&key);
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
         assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
         for hit in [Hit::TabList, Hit::AutoComplete, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
-            assert_eq!(chrome::tip_shortcut(hit), None, "{hit:?} has no shortcut of its own");
+            assert_eq!(chrome::tip_shortcut(&i18n::EN, hit), None, "{hit:?} has no shortcut of its own");
         }
     }
 }

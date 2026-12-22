@@ -1032,31 +1032,37 @@ fn check_item(t: &mut dialogs::Template, text: &str, id: u16, radio: bool, group
 
 fn install_template(offer_pins: bool) -> dialogs::Template {
     let tr = i18n::tr();
-    let w: i16 = 290;
     let mut checks = vec![(tr.setup_desktop, ID_DESKTOP), (tr.setup_edit_with, ID_EDITWITH)];
     if offer_pins {
         checks.push((tr.setup_pins, ID_PINS));
     }
     checks.push((tr.setup_default_apps, ID_DEFAULTAPPS));
     checks.push((tr.setup_launch, ID_LAUNCH));
+    // The dialog grows with its widest text, and each button with its own.
+    let r = dialogs::Ruler::new();
+    let heading = tr.setup_heading.replace("{version}", env!("CARGO_PKG_VERSION"));
+    let labels = checks.iter().map(|c| c.0).chain([tr.setup_scope_me, tr.setup_scope_all]).map(|text| 16 + 13 + r.text(text) + 10);
+    let w = labels.chain([40 + r.title(&heading) + 10, 40 + r.text(tr.setup_subtitle) + 10]).fold(290, i16::max);
+    let browse = r.button(tr.setup_browse, 54);
+    // Install has the shield of Windows beside its text for all users.
+    let button = r.button(tr.setup_install, 48).max(r.button(tr.dlg_cancel, 48)) + 12;
     let y_checks: i16 = 116;
     let y_btn = y_checks + checks.len() as i16 * 13 + 10;
     let mut t = dialogs::Template::new(tr.setup_window_title, DS_CENTER as u32 | WS_MINIMIZEBOX, w, y_btn + 14 + 10);
     t.item(dialogs::STATIC, "#1", ID_ICON, SS_ICON_REALSIZE, 10, 9, 22, 22);
-    let heading = tr.setup_heading.replace("{version}", env!("CARGO_PKG_VERSION"));
     t.item(dialogs::STATIC, &heading, ID_TITLE, SS_NOPREFIX, 40, 7, w - 50, 15);
     t.item(dialogs::STATIC, tr.setup_subtitle, ID_SUB, SS_NOPREFIX, 40, 23, w - 50, 10);
     t.label(tr.setup_scope, 10, 42, w - 20, 10);
     check_item(&mut t, tr.setup_scope_me, ID_ME, true, true, 16, 55, w - 26);
     check_item(&mut t, tr.setup_scope_all, ID_ALL, true, false, 16, 68, w - 26);
     t.label(tr.setup_dir, 10, 85, w - 20, 10);
-    t.item(dialogs::EDIT, "", ID_DIR, WS_BORDER | WS_TABSTOP | WS_GROUP | ES_AUTOHSCROLL as u32, 10, 96, w - 20 - 58, 14);
-    t.item(dialogs::BUTTON, tr.setup_browse, ID_BROWSE, WS_TABSTOP | BS_PUSHBUTTON as u32, w - 10 - 54, 96, 54, 14);
+    t.item(dialogs::EDIT, "", ID_DIR, WS_BORDER | WS_TABSTOP | WS_GROUP | ES_AUTOHSCROLL as u32, 10, 96, w - 20 - browse - 4, 14);
+    t.item(dialogs::BUTTON, tr.setup_browse, ID_BROWSE, WS_TABSTOP | BS_PUSHBUTTON as u32, w - 10 - browse, 96, browse, 14);
     for (i, (text, id)) in checks.iter().enumerate() {
         check_item(&mut t, text, *id, false, i == 0, 16, y_checks + i as i16 * 13, w - 26);
     }
-    t.item(dialogs::BUTTON, tr.setup_install, IDOK as u16, WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON as u32, w - 10 - 60 - 6 - 60, y_btn, 60, 14);
-    t.item(dialogs::BUTTON, tr.dlg_cancel, IDCANCEL as u16, WS_TABSTOP | BS_PUSHBUTTON as u32, w - 10 - 60, y_btn, 60, 14);
+    t.item(dialogs::BUTTON, tr.setup_install, IDOK as u16, WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON as u32, w - 10 - button - 6 - button, y_btn, button, 14);
+    t.item(dialogs::BUTTON, tr.dlg_cancel, IDCANCEL as u16, WS_TABSTOP | BS_PUSHBUTTON as u32, w - 10 - button, y_btn, button, 14);
     t
 }
 
@@ -1378,10 +1384,12 @@ fn message(title: &str, text: &str, buttons: &[(&str, i32)]) -> i32 {
     let mut t = dialogs::Template::new(title, DS_CENTER as u32, w, 62);
     t.item(dialogs::STATIC, text, ID_TEXT, SS_NOPREFIX, 12, 12, w - 24, 10);
     let n = buttons.len() as i16;
+    let r = dialogs::Ruler::new();
+    let cx = buttons.iter().map(|b| r.button(b.0, 60)).max().unwrap_or(60);
     for (i, (caption, id)) in buttons.iter().enumerate() {
-        let x = w - 10 - (n - i as i16) * 60 - (n - 1 - i as i16) * 6;
+        let x = w - 10 - (n - i as i16) * cx - (n - 1 - i as i16) * 6;
         let style = WS_TABSTOP | if i == 0 { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON } as u32;
-        t.item(dialogs::BUTTON, caption, *id as u16, style, x, 38, 60, 14);
+        t.item(dialogs::BUTTON, caption, *id as u16, style, x, 38, cx, 14);
     }
     let words = t.build();
     let r = unsafe { DialogBoxIndirectParamW(dialogs::hinstance(), words.as_ptr().cast(), std::ptr::null_mut(), Some(message_proc), 0) };
@@ -1391,6 +1399,16 @@ fn message(title: &str, text: &str, buttons: &[(&str, i32)]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_text_of_setup_is_cut_in_any_language() {
+        i18n::in_each_language(|lang| {
+            let heading = i18n::tr().setup_heading.replace("{version}", env!("CARGO_PKG_VERSION"));
+            for pins in [true, false] {
+                dialogs::assert_layout_fits(&install_template(pins), &heading, &format!("{lang:?} Setup, pins {pins}"));
+            }
+        });
+    }
 
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|a| a.to_string()).collect()

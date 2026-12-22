@@ -299,7 +299,7 @@ fn register() {
     });
 }
 
-fn measure(font: HFONT, text: &[u16], width: Option<i32>) -> (i32, i32) {
+pub fn measure(font: HFONT, text: &[u16], width: Option<i32>) -> (i32, i32) {
     unsafe {
         let hdc = GetDC(std::ptr::null_mut());
         let old = SelectObject(hdc, font);
@@ -334,7 +334,8 @@ impl State {
         let link_url: Vec<u16> = spec.link.map(|(_, u)| wide(u)).unwrap_or_default();
         let link_w = if link_label.is_empty() { 0 } else { measure(text_font, &link_label, None).0 };
         let content_need = measure(text_font, &text, None).0.max(link_w).max(measure(title_font, &title, None).0 + icon_off).max(buttons_need);
-        let w = (content_need + s(PAD) * 2).clamp(s(MIN_W), s(MAX_W));
+        // Only the captions can not wrap: long ones make the dialog wider than WinUI's.
+        let w = (content_need + s(PAD) * 2).clamp(s(MIN_W), s(MAX_W).max(buttons_need + s(PAD) * 2));
         let content = w - s(PAD) * 2;
 
         let title_h = if spec.icon { s(ICON) } else { s(TITLE_H) };

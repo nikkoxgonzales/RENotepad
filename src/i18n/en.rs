@@ -153,8 +153,6 @@ pub const EN: Strings = Strings {
     ctx_close_this_pane: "Close this pane",
     settings_language: "&Language",
     settings_lang_auto: "&Auto (System)",
-    settings_lang_en: "&English",
-    settings_lang_zh_cn: "简体中文 (&Chinese)",
     settings_check_updates: "Check for &updates",
     settings_auto_updates: "Check for updates at &startup",
     settings_format_json: "&Format minified JSON files on open",
@@ -284,8 +282,7 @@ pub const EN: Strings = Strings {
     assoc_win_defaults: "&Windows Default Apps...",
 
     prompt_save: "Do you want to save changes to {name}?",
-    prompt_create_missing_1: "Cannot find the",
-    prompt_create_missing_2: "file.\n\nDo you want to create a new file?",
+    prompt_create_file: "Do you want to create a new file?",
     prompt_reload_body: "This file has been modified by another program.\nDo you want to reload it?",
     prompt_overwrite_body: "This file has been modified by another program since you opened it.\nSaving will overwrite those changes.",
     prompt_overwrite_deleted_body: "This file was deleted or moved by another program since you opened it.\nSaving will recreate it.",

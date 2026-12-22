@@ -111,6 +111,45 @@ pub fn group_font(dpi: u32) -> HFONT {
     theme::font(theme::ui_face(), 12, dpi)
 }
 
+/// The width of a group label in px, measured once for each text and DPI.
+fn label_width(name: &'static str, dpi: u32) -> i32 {
+    thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<(&'static str, u32), i32>> = Default::default());
+    SEEN.with_borrow_mut(|seen| {
+        *seen.entry((name, dpi)).or_insert_with(|| {
+            let font = group_font(dpi);
+            let w = crate::content_dialog::measure(font, &name.replace('&', "").encode_utf16().collect::<Vec<_>>(), None).0;
+            unsafe { DeleteObject(font) };
+            w
+        })
+    })
+}
+
+/// The width of a group with `content` px of buttons. A long label makes it wider,
+/// up to 4 px (at 96 DPI) from its separators.
+pub fn group_width(name: &'static str, content: i32, dpi: u32) -> i32 {
+    content.max(label_width(name, dpi) - crate::muldiv(8, dpi as i32, 96))
+}
+
+/// Moves the buttons of a group to its middle and gives its width back.
+pub fn fit_group<H>(items: &mut [(H, RECT)], name: &'static str, content: i32, dpi: u32) -> i32 {
+    let w = group_width(name, content, dpi);
+    let dx = (w - content) / 2;
+    for (_, r) in items {
+        r.left += dx;
+        r.right += dx;
+    }
+    w
+}
+
+/// Panics when a group label is wider than its place in `paint_groups`.
+#[cfg(test)]
+pub fn assert_labels_fit(groups: &[(&'static str, i32, i32)], dpi: u32) {
+    for (name, x0, x1) in groups {
+        let (need, has) = (label_width(name, dpi), x1 - x0 + 2 * crate::muldiv(6, dpi as i32, 96));
+        assert!(need <= has, "{name:?} needs {need} px at {dpi} DPI, it has {has}");
+    }
+}
+
 /// Group labels under the groups and a separator between two groups.
 /// A group is (label, left, right) in px; `&` marks in a label are dropped.
 pub fn paint_groups(dc: HDC, groups: &[(&str, i32, i32)], font: HFONT, dpi: u32) {

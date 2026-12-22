@@ -1226,7 +1226,7 @@ impl TableState {
             lf.lfHeight = -muldiv(95, self.dpi as i32, 720);
             lf.lfWeight = 400;
             lf.lfQuality = CLEARTYPE_QUALITY;
-            for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+            for (d, s) in lf.lfFaceName.iter_mut().zip(theme::dialog_face().encode_utf16()) {
                 *d = s;
             }
             self.font = CreateFontIndirectW(&lf);

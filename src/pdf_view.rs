@@ -221,7 +221,9 @@ fn ribbon_layout(width: i32, dpi: u32, scroll: i32) -> RibbonLayout {
     let mut groups = Vec::new();
     let mut x = s(6);
     let mut group = |items: &mut Items, x: &mut i32, label: &'static str, f: &dyn Fn(&mut Items, i32) -> i32| {
-        let w = f(items, *x);
+        let first = items.len();
+        let content = f(items, *x);
+        let w = ribbon::fit_group(&mut items[first..], label, content, dpi);
         groups.push((label, *x, *x + w));
         *x += w + gap * 2;
     };
@@ -3684,6 +3686,17 @@ mod tests {
         let l = ribbon_layout(560, 96, l.scroll_max);
         let (_, r) = l.items.iter().find(|(h, _)| *h == Hit::Print).expect("Print shows at the far end");
         assert!(r.right <= l.clip.right && r.left >= l.clip.left);
+    }
+
+    #[test]
+    fn no_group_label_is_cut_in_any_language() {
+        i18n::in_each_language(|lang| {
+            for dpi in [96, 120, 144, 192] {
+                let l = ribbon_layout(muldiv(952, dpi as i32, 96), dpi, 0);
+                assert_eq!(l.scroll_max, 0, "{lang:?} at {dpi}: every group shows in a normal window");
+                ribbon::assert_labels_fit(&l.groups, dpi);
+            }
+        });
     }
 
     #[test]

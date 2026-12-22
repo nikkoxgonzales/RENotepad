@@ -281,20 +281,24 @@ pub struct Chrome {
 }
 
 /// The shortcut of a chrome button, as its tooltip shows it after the name.
-/// Alt+F/E/V are the menu mnemonics. `app`'s tests check each one against the
-/// accelerator table and the menu labels.
-pub fn tip_shortcut(hit: Hit) -> Option<&'static str> {
-    match hit {
-        Hit::Pane => Some("Ctrl+B"),
-        Hit::NewTab => Some("Ctrl+N"),
-        Hit::TabClose(_) => Some("Ctrl+W"),
-        Hit::Menu(0) => Some("Alt+F"),
-        Hit::Menu(1) => Some("Alt+E"),
-        Hit::Menu(2) => Some("Alt+V"),
+/// A menu shows Alt and the access key of its label. `app`'s tests check the others
+/// against the accelerator table.
+pub fn tip_shortcut(s: &crate::i18n::Strings, hit: Hit) -> Option<String> {
+    let key = match hit {
+        Hit::Pane => "Ctrl+B",
+        Hit::NewTab => "Ctrl+N",
+        Hit::TabClose(_) => "Ctrl+W",
+        Hit::Menu(i) if i < SETTINGS_MENU => return menu_key(s, i).map(|k| format!("Alt+{k}")),
         // IDM_PREVIEW toggles each mode: Markdown, image and table.
-        Hit::Preview => Some("Ctrl+Shift+M"),
-        _ => None,
-    }
+        Hit::Preview => "Ctrl+Shift+M",
+        _ => return None,
+    };
+    Some(s.shortcut(key))
+}
+
+/// The access key of menu `i` of the menu bar (File, Edit, View).
+pub fn menu_key(s: &crate::i18n::Strings, i: usize) -> Option<char> {
+    crate::i18n::access_key([s.menu_file, s.menu_edit, s.menu_view][i])
 }
 
 /// A chrome button's tooltip: the title (line 1, the name and the shortcut) and
@@ -692,8 +696,8 @@ impl Chrome {
             _ => return None,
         };
         let (name, text) = both.split_once('\n')?;
-        let title = match tip_shortcut(hit) {
-            Some(key) => format!("{name} ({})", s.shortcut(key)),
+        let title = match tip_shortcut(s, hit) {
+            Some(key) => format!("{name} ({key})"),
             None => name.to_string(),
         };
         Some(Tip { title, text })
@@ -1685,8 +1689,7 @@ mod tests {
             Hit::DefaultApp,
             Hit::Pane,
         ];
-        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-        for lang in [Lang::En, Lang::ZhCn] {
+        for lang in crate::i18n::ALL {
             let s = strings_for(lang);
             for hit in buttons {
                 let r = chrome.button_rect(&l, hit).unwrap_or_else(|| panic!("{hit:?} must show at 1400 px"));
@@ -1697,9 +1700,6 @@ mod tests {
                     assert!(!line.trim().is_empty() && !line.contains(['&', '\t', '\n']), "{lang:?} {hit:?}: {tip:?}");
                 }
                 assert_eq!(tip.joined().lines().count(), 2, "{lang:?} {hit:?}: two lines");
-                if lang == Lang::ZhCn {
-                    assert!(has_cjk(&tip.title) && has_cjk(tip.text), "{hit:?}: the zh-CN tooltip is in Chinese: {tip:?}");
-                }
             }
             assert_eq!(chrome.tooltip(s, Hit::Tab(tab0)), None);
             assert_eq!(chrome.tooltip(s, Hit::Caption), None);

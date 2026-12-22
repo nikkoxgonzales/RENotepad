@@ -277,56 +277,58 @@ impl App {
 pub(super) fn find_template(replace: bool) -> Template {
     let tr = crate::i18n::tr();
     let combo_style = CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP;
-    let mut t = Template::new(
-        if replace { tr.replace_title } else { tr.find_title },
-        0,
-        294,
-        if replace { 140 } else { 126 },
-    );
-    t.label(tr.find_what, 6, 9, 54, 9);
-    t.item(COMBOBOX, "", IDC_FIND_TEXT, combo_style, 62, 7, 152, 90);
+    // The English layout is the smallest one. Each column grows with its texts.
+    let r = dialogs::Ruler::new();
+    let label = 54.max(r.text(tr.find_what)).max(if replace { r.text(tr.replace_with) } else { 0 });
+    let wide_combo = 62 + (label - 54);
+    let left = r.check(tr.find_match_case, 100).max(r.check(tr.find_wrap_around, 100)).max(if replace { 0 } else { r.check(tr.find_in_selection, 100) });
+    let col2 = 6 + left + 6;
+    let (up, down) = (r.check(tr.find_up, 46), r.check(tr.find_down, 52));
+    let in_selection = r.check(tr.find_in_selection, 102);
+    let normal = r.check(tr.find_mode_normal, 66);
+    let extended = r.check(tr.find_mode_extended, 142);
+    let regex = r.check(tr.find_mode_regex, 110);
+    let dot = r.check(tr.find_dot_newline, 98);
+    let row2 = if replace { col2 + in_selection } else { col2 + (up + 2 + down).max(r.text(tr.find_direction)) };
+    // The right edge of everything left of the buttons.
+    let edge = 216.max(wide_combo + 152).max(row2).max(6 + normal + 2 + extended).max(6 + regex + 2 + dot);
+    let mut captions = vec![(tr.find_next_btn, IDOK as u16), (tr.find_count_btn, IDC_COUNT), (tr.dlg_cancel, IDCANCEL as u16)];
     if replace {
-        t.label(tr.replace_with, 6, 27, 54, 9);
-        t.item(COMBOBOX, "", IDC_REPLACE_TEXT, combo_style, 62, 25, 152, 90);
-
-        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 46, 100);
-        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 112, 46, 102);
-        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 60, 100);
-
-        t.label(tr.find_search_mode, 6, 76, 100, 9);
-        t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, 88, 66);
-        t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 74, 88, 142);
-        t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, 102, 110);
-        t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 118, 102, 98);
-
-        t.button_sized(tr.find_next_btn, IDOK as u16, true, 222, 6, 66);
-        t.button_sized(tr.find_replace_btn, IDC_REPLACE_ONE, false, 222, 24, 66);
-        t.button_sized(tr.find_replace_all_btn, IDC_REPLACE_ALL, false, 222, 42, 66);
-        t.button_sized(tr.find_count_btn, IDC_COUNT, false, 222, 60, 66);
-        t.button_sized(tr.dlg_cancel, IDCANCEL as u16, false, 222, 78, 66);
-
-        t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, 122, 282, 10);
-    } else {
-        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 28, 100);
-        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 41, 100);
-        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, 54, 100);
-
-        t.label(tr.find_direction, 112, 28, 90, 9);
-        t.check(tr.find_up, IDC_UP, true, true, 112, 41, 46);
-        t.check(tr.find_down, IDC_DOWN, true, false, 160, 41, 52);
-
-        t.label(tr.find_search_mode, 6, 70, 100, 9);
-        t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, 82, 66);
-        t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 74, 82, 142);
-        t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, 96, 110);
-        t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 118, 96, 98);
-
-        t.button_sized(tr.find_next_btn, IDOK as u16, true, 222, 6, 66);
-        t.button_sized(tr.find_count_btn, IDC_COUNT, false, 222, 24, 66);
-        t.button_sized(tr.dlg_cancel, IDCANCEL as u16, false, 222, 42, 66);
-
-        t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, 111, 282, 10);
+        captions.splice(1..1, [(tr.find_replace_btn, IDC_REPLACE_ONE), (tr.find_replace_all_btn, IDC_REPLACE_ALL)]);
     }
+    let button = captions.iter().map(|(text, _)| r.button(text, 66)).max().unwrap_or(66);
+    let (width, height) = (edge + 6 + button + 6, if replace { 140 } else { 126 });
+
+    let mut t = Template::new(if replace { tr.replace_title } else { tr.find_title }, 0, width, height);
+    t.label(tr.find_what, 6, 9, label, 9);
+    t.item(COMBOBOX, "", IDC_FIND_TEXT, combo_style, wide_combo, 7, edge - 2 - wide_combo, 90);
+    if replace {
+        t.label(tr.replace_with, 6, 27, label, 9);
+        t.item(COMBOBOX, "", IDC_REPLACE_TEXT, combo_style, wide_combo, 25, edge - 2 - wide_combo, 90);
+
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 46, left);
+        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, col2, 46, in_selection);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 60, left);
+    } else {
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 28, left);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 41, left);
+        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, 54, left);
+
+        t.label(tr.find_direction, col2, 28, 90.max(r.text(tr.find_direction)), 9);
+        t.check(tr.find_up, IDC_UP, true, true, col2, 41, up);
+        t.check(tr.find_down, IDC_DOWN, true, false, col2 + up + 2, 41, down);
+    }
+    let y = if replace { 76 } else { 70 };
+    t.label(tr.find_search_mode, 6, y, 100.max(r.text(tr.find_search_mode)), 9);
+    t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, y + 12, normal);
+    t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 6 + normal + 2, y + 12, extended);
+    t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, y + 26, regex);
+    t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 6 + regex + 2, y + 26, dot);
+
+    for (i, (text, id)) in captions.into_iter().enumerate() {
+        t.button_sized(text, id, i == 0, edge + 6, 6 + i as i16 * 18, button);
+    }
+    t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, height - if replace { 18 } else { 15 }, width - 12, 10);
     t
 }
 
@@ -495,5 +497,17 @@ pub(super) fn open_url(hwnd: HWND, url: &str) {
     let (verb, target) = (wide("open"), wide(url));
     unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(hwnd, verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_text_of_find_or_replace_is_cut_in_any_language() {
+        crate::i18n::in_each_language(|lang| {
+            for replace in [false, true] {
+                crate::dialogs::assert_layout_fits(&super::find_template(replace), "", &format!("{lang:?} replace {replace}"));
+            }
+        });
     }
 }
