@@ -462,6 +462,11 @@ impl App {
 
     /// Reload an unmodified file in Follow tail mode and scroll to its end.
     pub(super) fn reload_tail(&mut self, path: &str) {
+        if self.overlay_active() || self.view_only() {
+            // The text of a viewer or a hex view is not what shows: load the view again.
+            self.doc_mut().disk_stamp = file_stamp(path);
+            return self.reload(path);
+        }
         let Ok(meta) = std::fs::metadata(path) else { return };
         if meta.len() >= MAX_FILE {
             return;
@@ -501,7 +506,7 @@ impl App {
             unsafe { KillTimer(self.hwnd, TAIL_TIMER) };
             return;
         }
-        if !self.doc().follow_tail || self.modified() || !self.preview().is_null() {
+        if !self.doc().follow_tail || self.modified() || !self.preview().is_null() || !self.gate().is_null() {
             return;
         }
         let Some(path) = self.doc().path.clone() else { return };
@@ -633,7 +638,7 @@ impl App {
     pub(super) fn save(&mut self) -> bool {
         if !self.pdf_view().is_null() {
             return match self.doc().path.clone() {
-                Some(p) => self.save_pdf_to(&p),
+                Some(p) => self.guard_external_change(&p) && self.save_pdf_to(&p),
                 None => self.save_as(),
             };
         }
