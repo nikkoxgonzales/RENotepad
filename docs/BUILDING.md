@@ -67,7 +67,7 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/content_dialog.rs`, `src/dialogs.rs` | Windows 11 style dialogs, Find and Replace |
 | `src/split.rs`, `src/pane_overlay.rs` | Split view layout, pane headers, "Open here" and "Closes this pane" |
 | `src/dragdrop.rs`, `src/drag_picture.rs` | Drag and drop with the drag picture of Windows |
-| `src/i18n.rs` | English and Simplified Chinese |
+| `src/i18n/` | English and Simplified Chinese |
 | `src/markdown.rs`, `src/preview.rs`, `src/frontmatter.rs`, `src/mdhtml.rs`, `src/highlight.rs` | Markdown to RTF, and the read-only RichEdit that shows it |
 | `src/org.rs`, `src/outline.rs` | Org-mode, and the outline of headings |
 | `src/explorer.rs` | Folder tree, listing in the background, and the `ReadDirectoryChangesW` watcher |
