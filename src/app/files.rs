@@ -20,16 +20,15 @@ impl App {
         }
         let p = path.to_string_lossy().into_owned();
         if path.exists() {
-            self.load(&p, forced);
+            // In a tab of its own: the active tab can hold a draft that the session gave back.
+            self.open_path(&p, forced);
             return;
         }
         let tr = crate::i18n::tr();
         let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
-                Ok(_) => {
-                    self.load(&p, forced);
-                }
+                Ok(_) => self.open_path(&p, forced),
                 Err(e) => self.error(&format!("{p}\n{e}")),
             },
             IDCANCEL => unsafe {

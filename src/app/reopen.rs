@@ -164,6 +164,7 @@ impl App {
         let d = self.doc_mut();
         d.shadow = text.to_vec();
         d.hist.reset();
+        d.hist.forget_saved();
         d.rev = d.rev.wrapping_add(1);
         d.detect_indent(def);
     }
