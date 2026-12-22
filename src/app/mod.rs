@@ -954,7 +954,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             };
             a.starting_up = true;
             for f in &args.files {
-                a.open_from_command_line(f, forced);
+                if !a.open_from_command_line(f, forced) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
             }
             a.starting_up = false;
         }
@@ -1916,9 +1918,20 @@ impl App {
         }
     }
 
+    /// The live preview split ends: each tab loses the preview pane that it gave
+    /// it. Only a Word tab's is its viewer.
+    /// Ceiling: a full preview that the user opened in another tab before the split goes too.
+    fn drop_live_previews(&mut self) {
+        for k in 0..self.docs.len() {
+            if self.docs[k].kind != DocKind::Docx {
+                self.drop_live_preview(k);
+            }
+        }
+    }
+
     fn turn_off_split(&mut self) {
         if self.view_split.is_markdown_live() {
-            self.drop_live_preview(self.cur);
+            self.drop_live_previews();
         }
         self.view_split.close();
         self.apply_split_visibility();
@@ -1927,7 +1940,7 @@ impl App {
 
     fn set_split_layout(&mut self, layout: split::SplitLayout) {
         if self.view_split.is_markdown_live() {
-            self.drop_live_preview(self.cur);
+            self.drop_live_previews();
         }
         self.destroy_split_clone_edit();
         let mut panes = if self.view_split.is_multi() {
@@ -2216,7 +2229,7 @@ impl App {
             return;
         }
         if self.view_split.is_markdown_live() {
-            self.drop_live_preview(self.cur);
+            self.drop_live_previews();
         }
         self.destroy_split_clone_edit();
         let start = if was_multi {
@@ -2332,6 +2345,7 @@ impl App {
             if !SUPPRESS.with(|f| f.get()) {
                 self.capture(Route::Record);
             }
+            self.schedule_autosave();
             self.update_title();
             self.update_status();
             self.update_brackets();
@@ -2367,7 +2381,7 @@ impl App {
             self.render_preview(self.cur);
             unsafe { SetFocus(self.edit()) };
         } else {
-            self.drop_live_preview(self.cur);
+            self.drop_live_previews();
             self.apply_split_visibility();
             unsafe { SetFocus(self.view()) };
         }
@@ -2378,7 +2392,7 @@ impl App {
 
     fn toggle_tab_split(&mut self) {
         if self.view_split.is_markdown_live() {
-            self.drop_live_preview(self.cur);
+            self.drop_live_previews();
         }
         self.view_split.toggle_tab_split(self.cur, self.docs.len());
         if self.view_split.is_same_doc() {
@@ -3629,7 +3643,9 @@ impl App {
         let Some(snap) = session::load_snapshot_from(&dir) else { return };
         let mut restored = 0usize;
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
-        for t in &snap.tabs {
+        // The tab to show. A tab that does not come back moves the numbers of the next ones.
+        let mut active = 0usize;
+        for (k, t) in snap.tabs.iter().enumerate() {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
                     if restored > 0 || !self.is_pristine(self.cur) {
@@ -3673,12 +3689,22 @@ impl App {
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
+                    if k <= snap.active_tab {
+                        active = self.cur;
+                    }
                     continue;
                 }
             }
             if let Some(ref p) = t.path {
                 if std::path::Path::new(p).exists() {
                     self.open_path(p, None);
+                    if !self.doc().path.as_deref().is_some_and(|q| q.eq_ignore_ascii_case(p)) {
+                        continue; // it did not open: the active tab is another file
+                    }
+                    // The user opened the same bytes in another encoding than the detected one.
+                    if self.doc().encoding != t.encoding && t.stamp.is_some() && t.stamp == self.doc().disk_stamp && !self.view_only() && !self.overlay_active() {
+                        self.load(p, Some(t.encoding));
+                    }
                     let len = self.doc().shadow.len();
                     let s = t.caret.min(len);
                     let end = t.sel_end.min(len).max(s);
@@ -3692,12 +3718,14 @@ impl App {
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
+                    if k <= snap.active_tab {
+                        active = self.cur;
+                    }
                 }
             }
         }
         if restored > 0 {
-            let target = snap.active_tab.min(self.docs.len().saturating_sub(1));
-            self.switch_to(target);
+            self.switch_to(active);
             for (tab_idx, first_line) in restored_scrolls {
                 if first_line > 0 && tab_idx < self.docs.len() {
                     let e = self.docs[tab_idx].edit;
@@ -3906,15 +3934,10 @@ impl App {
         let prev_cur = self.cur;
         self.cur = i;
         if self.view_split.is_markdown_live() && !self.live_preview_fits(i) {
-            // A viewer takes the whole place: the split ends, and each tab loses
-            // the preview pane that it gave them. Only a Word tab's is its viewer.
+            // A viewer takes the whole place: the split ends.
             unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
             self.view_split.close();
-            for k in 0..self.docs.len() {
-                if self.docs[k].kind != DocKind::Docx {
-                    self.drop_live_preview(k);
-                }
-            }
+            self.drop_live_previews();
         }
         self.view_split.on_active_tab_changed(prev_cur, i, self.docs.len());
         if self.view_split.is_same_doc() { self.ensure_split_clone_edit(); }
@@ -5485,6 +5508,7 @@ impl App {
                     } else if self.view_split.is_markdown_live() {
                         self.view_split.close();
                         self.set_preview(false);
+                        self.drop_live_previews();
                     } else {
                         self.set_preview(self.preview().is_null());
                     }
@@ -6656,6 +6680,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         } else {
                             None
                         };
+                        // The sender waits 3 s for the answer: a question or a slow file takes longer,
+                        // and it would open the same files again.
+                        ReplyMessage(1);
                         for p in &payload.paths {
                             let path = std::path::Path::new(p);
                             if path.is_dir() {
@@ -6663,7 +6690,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             } else if path.exists() {
                                 a.open_path(p, forced);
                             } else {
-                                a.open_from_command_line(p, forced);
+                                a.open_from_command_line(p, forced); // Cancel: this window stays
                             }
                         }
                         if IsIconic(hwnd) != 0 {

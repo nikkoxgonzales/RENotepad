@@ -464,7 +464,7 @@ fn dot_groups(t: &str) -> bool {
 }
 
 /// Splits signs, currency and percent off a numeric-looking cell, in any order
-/// ("-$5", "$-5"): (negative, the digits).
+/// ("-$5", "$-5", "12,50 €"): (negative, the digits).
 fn strip_number(s: &str) -> (bool, &str) {
     let mut t = s.trim();
     let mut neg = false;
@@ -472,7 +472,7 @@ fn strip_number(s: &str) -> (bool, &str) {
         neg ^= c == '-';
         t = t[c.len_utf8()..].trim_start();
     }
-    (neg, t.strip_suffix('%').map_or(t, str::trim_end))
+    (neg, t.strip_suffix(['%', '$', '€', '£', '¥', '₱']).map_or(t, str::trim_end))
 }
 
 /// True if the comma of the cell can only be a decimal comma ("12,5", "0,125", "1.234,56").
@@ -637,6 +637,22 @@ fn write_excel_serial(out: &mut String, serial: f64) {
     }
 }
 
+fn write_duration(out: &mut String, negative: bool, secs: u64) {
+    let sign = if negative && secs > 0 { "-" } else { "" };
+    let _ = write!(out, "{sign}{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+}
+
+/// The seconds of an ODS time ("PT36H00M00S", "-PT1H30M", "PT0H0M1.5S").
+fn iso_duration_secs(s: &str) -> Option<u64> {
+    let mut rest = s.trim_start_matches('-').strip_prefix("PT")?;
+    let mut secs = 0.0;
+    while let Some(i) = rest.find(['H', 'M', 'S']) {
+        secs += rest[..i].parse::<f64>().ok()? * match rest.as_bytes()[i] { b'H' => 3600.0, b'M' => 60.0, _ => 1.0 };
+        rest = &rest[i + 1..];
+    }
+    rest.is_empty().then_some(secs.round() as u64)
+}
+
 /// A date, a time of day (a serial below 1 has no date) or a duration ([h]:mm:ss).
 fn write_excel_datetime(out: &mut String, dt: &calamine::ExcelDateTime) {
     let v = dt.as_f64();
@@ -645,9 +661,7 @@ fn write_excel_datetime(out: &mut String, dt: &calamine::ExcelDateTime) {
         if !v.is_finite() || v.abs() > 10_000_000.0 {
             return;
         }
-        let secs = (v.abs() * 86400.0).round() as u64;
-        let sign = if v < 0.0 && secs > 0 { "-" } else { "" };
-        let _ = write!(out, "{sign}{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+        write_duration(out, v < 0.0, (v.abs() * 86400.0).round() as u64);
         return;
     }
     // The 1904 date system starts 1462 days later. calamine keeps its flag private, so compare
@@ -667,7 +681,12 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
     use calamine::Data;
     match cell {
         Data::Empty => {}
-        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => out.push_str(s),
+        Data::String(s) => out.push_str(s),
+        Data::DateTimeIso(s) => out.push_str(&s.replacen('T', " ", 1)),
+        Data::DurationIso(s) => match iso_duration_secs(s) {
+            Some(secs) => write_duration(out, s.starts_with('-'), secs),
+            None => out.push_str(s),
+        },
         Data::Int(i) => {
             let _ = write!(out, "{i}");
         }
@@ -675,13 +694,19 @@ fn push_calamine_cell(out: &mut String, cell: &calamine::Data) {
             if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 {
                 let _ = write!(out, "{f:.0}");
             } else {
+                let from = out.len();
                 let _ = write!(out, "{f}");
+                // Excel shows 15 digits: 0.1+0.2 is 0.3, not 0.30000000000000004.
+                if out.len() - from > 16 {
+                    out.truncate(from);
+                    let _ = write!(out, "{}", format!("{f:.14e}").parse::<f64>().unwrap_or(*f));
+                }
             }
         }
         Data::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
         Data::DateTime(dt) => write_excel_datetime(out, dt),
         Data::Error(e) => {
-            let _ = write!(out, "#ERR({e:?})");
+            let _ = write!(out, "{e}"); // as Excel: #DIV/0!
         }
     }
 }
@@ -2802,6 +2827,7 @@ David,50,Davao
         assert_eq!(order("v;n\n12,5;a\n2,25;b\n1.234,56;c\n1,500;d\n"), vec![3, 1, 0, 2]);
         assert_eq!(order("v;n\n12.000.000,00;a\n9.500.000,00;b\n1.234.567,89;c\n2.000.000;d\n"), vec![2, 3, 1, 0]);
         assert_eq!(order("v;n\n$100;a\n-$5.00;b\n$-7;c\n"), vec![2, 1, 0]);
+        assert_eq!(order("v;n\n100,00 €;a\n12,50 €;b\n9,50 €;c\n"), vec![2, 1, 0]);
         assert_eq!(order("v;n\n100:00:00;a\n36:00:00;b\n-01:00:00;c\n"), vec![2, 1, 0]);
         assert_eq!(order("v;n\n12,500;a\n2;b\n1,250.5;c\n"), vec![1, 2, 0]);
     }
@@ -2821,6 +2847,23 @@ David,50,Davao
         assert_eq!(show(43830.0, DateTime, true), "2024-01-01");
         assert_eq!(show(43830.5, DateTime, true), "2024-01-01 12:00:00");
         assert_eq!(show(1.0, DateTime, true), "1904-01-02");
+    }
+
+    #[test]
+    fn a_cell_shows_what_excel_shows() {
+        use calamine::Data;
+        let show = |d: Data| {
+            let mut s = String::new();
+            push_calamine_cell(&mut s, &d);
+            s
+        };
+        assert_eq!(show(Data::Float(0.1 + 0.2)), "0.3");
+        assert_eq!(show(Data::Float(-1234.5)), "-1234.5");
+        assert_eq!(show(Data::Float(1.0 / 3.0)), "0.333333333333333");
+        assert_eq!(show(Data::Error(calamine::CellErrorType::Div0)), "#DIV/0!");
+        assert_eq!(show(Data::DurationIso("PT36H00M00S".into())), "36:00:00");
+        assert_eq!(show(Data::DurationIso("-PT1H30M".into())), "-01:30:00");
+        assert_eq!(show(Data::DateTimeIso("2024-01-02T03:04:05".into())), "2024-01-02 03:04:05");
     }
 
     #[test]

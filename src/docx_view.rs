@@ -415,9 +415,23 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run: Option<Run> = None;
     let mut in_text = false;
+    let mut skip = 0usize; // as in parse_paragraphs_and_tables
 
     loop {
         match reader.read_event() {
+            Ok(Event::Start(ref e)) if SKIPPED.contains(&e.name().as_ref()) => skip += 1,
+            Ok(Event::End(ref e)) if SKIPPED.contains(&e.name().as_ref()) => skip = skip.saturating_sub(1),
+            Ok(ref e) if skip > 0 && !matches!(e, Event::Eof) => {}
+            Ok(Event::Empty(ref e)) => {
+                if let Some(ref mut r) = cur_run {
+                    match e.name().as_ref() {
+                        "w:br" | "w:cr" => r.text.push('\n'),
+                        "w:tab" => r.text.push('\t'),
+                        "w:noBreakHyphen" => r.text.push('\u{2011}'),
+                        _ => {}
+                    }
+                }
+            }
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
                 "w:footnote" | "w:endnote" => {
                     let kind = attr_val(e, ":type").or_else(|| attr_val(e, "type"));
@@ -490,9 +504,9 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
     for p in &paragraphs {
         if let (Some(num_id), Some(lvl)) = (p.numbering_id, p.numbering_level) {
             let list_type = numbering_defs.get(&(num_id, lvl)).copied().unwrap_or(ListType::Bullet);
+            // An item starts the numbers of its deeper levels again.
+            counters.retain(|&(id, l), _| id != num_id || l <= lvl);
             let number = if list_type == ListType::Numbered {
-                // An item starts the numbers of its deeper levels again.
-                counters.retain(|&(id, l), _| id != num_id || l <= lvl);
                 let c = counters.entry((num_id, lvl)).or_insert(0);
                 *c += 1;
                 Some(c.to_string())
@@ -930,7 +944,7 @@ mod tests {
         assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
     }
 
-    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet) and one endnote.
+    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet), list 2 (bullet, decimal) and one endnote.
     fn doc_of(body: &str) -> Document {
         let mut buf = Cursor::new(Vec::new());
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -938,9 +952,9 @@ mod tests {
         zw.start_file("word/document.xml", opts).unwrap();
         write!(zw, "<w:document><w:body>{body}</w:body></w:document>").unwrap();
         zw.start_file("word/numbering.xml", opts).unwrap();
-        zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#).unwrap();
+        zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#).unwrap();
         zw.start_file("word/endnotes.xml", opts).unwrap();
-        zw.write_all(b"<w:endnotes><w:endnote w:id=\"1\"><w:p><w:r><w:t>the end</w:t></w:r></w:p></w:endnote></w:endnotes>").unwrap();
+        zw.write_all(b"<w:endnotes><w:endnote w:id=\"1\"><w:p><w:moveFrom><w:r><w:t>gone</w:t></w:r></w:moveFrom><w:r><w:t>the</w:t><w:tab/><w:t>end</w:t></w:r></w:p></w:endnote></w:endnotes>").unwrap();
         zw.finish().unwrap();
         parse_docx_reader(buf).unwrap()
     }
@@ -1004,7 +1018,15 @@ mod tests {
         let doc = doc_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"2\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>");
         assert_eq!(doc.lists[0].list_type, ListType::Bullet);
         assert_eq!(doc.paragraphs[0].to_text(), "555\u{2011}1234");
-        assert_eq!(doc.footnotes[0].paragraphs[0].to_text(), "the end");
+        assert_eq!(doc.footnotes[0].paragraphs[0].to_text(), "the\tend");
+    }
+
+    #[test]
+    fn a_bullet_starts_the_numbers_below_it_again() {
+        let item = |id: i64, lvl: i64| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{lvl}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>");
+        let doc = doc_of(&[item(2, 0), item(2, 1), item(2, 1), item(2, 0), item(2, 1)].concat());
+        let numbers: Vec<_> = doc.lists.iter().map(|l| l.number.as_deref()).collect();
+        assert_eq!(numbers, [None, Some("1"), Some("2"), None, Some("1")]);
     }
 
     #[test]

@@ -1747,7 +1747,10 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            button_up(hwnd, st);
+            // Another button is still down (MK_LBUTTON, MK_RBUTTON, MK_MBUTTON): the drag goes on.
+            if wp & 0x13 == 0 {
+                button_up(hwnd, st);
+            }
             Some(0)
         }
         WM_CAPTURECHANGED => {

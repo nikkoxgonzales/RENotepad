@@ -9,6 +9,11 @@
 #   - a reload shows in both panes of one file; a file sent during a question opens elsewhere;
 #   - Follow tail shows new rows of a CSV; PDF Save asks about an outside change;
 #   - Save of an image with no edits writes nothing; undo during a curve drops only it;
+#   - "Keep mine" makes a text unsaved, also after undo;
+#   - typing in the second pane of one file reaches the session; a binary file is read-only in both;
+#   - the end of the live split leaves each tab in its editor;
+#   - the session gives back the chosen encoding and the active tab;
+#   - Cancel of "create the file?" from a second start keeps the window;
 #   - a folder argument wins over the folder of the last session.
 # (Save of an untouched viewer tab: viewer_save.ps1. Reload: viewer_reload.ps1.)
 # Usage: pwsh tests/ui/viewer_edits.ps1 [-Exe target\release\RENotepad.exe]
@@ -22,12 +27,14 @@ using System; using System.Runtime.InteropServices;
 public static class Ipc {
   [StructLayout(LayoutKind.Sequential)] struct CDS { public IntPtr dwData; public int cbData; public IntPtr lpData; }
   [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, ref CDS l);
+  public static long Ms;
   public static void Open(IntPtr h, string path) {
     var b = System.Text.Encoding.UTF8.GetBytes(path); var ms = new System.IO.MemoryStream(); ms.WriteByte(1); ms.WriteByte(0);
     ms.Write(BitConverter.GetBytes(1u), 0, 4); ms.Write(BitConverter.GetBytes((uint)b.Length), 0, 4); ms.Write(b, 0, b.Length);
     var bytes = ms.ToArray(); var mem = Marshal.AllocHGlobal(bytes.Length); Marshal.Copy(bytes, 0, mem, bytes.Length);
     var c = new CDS { dwData = (IntPtr)0x52454E50, cbData = bytes.Length, lpData = mem };
-    SendMessageW(h, 0x4A, IntPtr.Zero, ref c); Marshal.FreeHGlobal(mem);
+    var t = System.Diagnostics.Stopwatch.StartNew(); SendMessageW(h, 0x4A, IntPtr.Zero, ref c); Ms = t.ElapsedMilliseconds; Marshal.FreeHGlobal(mem);
+    var n = new CDS(); SendMessageW(h, 0, IntPtr.Zero, ref n); // the app answers first and opens then: wait for that
   }
 }
 '@
@@ -53,6 +60,11 @@ function Mouse($msg, $at) { [Q]::SendMessageW($script:v, $msg, [IntPtr][int]($ms
 function Drag($map, $x0, $y0, $x1, $y1) { $a = V $map ($x0 -bor ($y0 -shl 16)); $b = V $map ($x1 -bor ($y1 -shl 16)); Mouse 0x201 $a; Mouse 0x200 $b; Mouse 0x202 $b; Start-Sleep -Milliseconds 100 }
 function Use-Image($main) { $script:v = [T.VR]::Find($main, 'RENotepadImageView', $true); $script:wm = 0x8000 + 50 }
 function Use-Pdf($main) { $script:v = [T.VR]::Find($main, 'RENotepadPdfView', $true); $script:wm = 0x8000 + 52 }
+function Shown-Edits($main) {
+  $script:edits = @(); [Q]::EnumChildWindows($main, { param($h, $l) $c = New-Object Text.StringBuilder 64; [void][Q]::GetClassNameW($h, $c, 64)
+    if ("$c" -eq 'Edit' -and ([Q]::GetWindowLongPtrW($h, -16).ToInt64() -band 0x10000000)) { $script:edits += $h }; $true }, [IntPtr]::Zero) | Out-Null
+  $script:edits
+}
 # Save: does it ask? The answer is Cancel.
 function Save-Asks($main) { Cmd $main 4; $d = Dialog 20; if ($d -eq [IntPtr]::Zero) { return $false }; Answer $d $CANCEL; $true }
 
@@ -155,8 +167,7 @@ try {
   # One file in two panes: a reload shows in both.
   Settings 0; $f = Join-Path $Dir 'both.txt'; [IO.File]::WriteAllText($f, 'old'); $m = Open $f; Show-Ghost $m; Cmd $m 81; Cmd $m 60
   $g = Join-Path $Dir 'both-new.txt'; [IO.File]::WriteAllText($g, 'new text'); Replace-File $f $g; Start-Sleep -Milliseconds 1800
-  $script:texts = @(); [Q]::EnumChildWindows($m, { param($h, $l) $c = New-Object Text.StringBuilder 64; [void][Q]::GetClassNameW($h, $c, 64)
-    if ("$c" -eq 'Edit' -and ([Q]::GetWindowLongPtrW($h, -16).ToInt64() -band 0x10000000)) { $script:texts += Text $h }; $true }, [IntPtr]::Zero) | Out-Null
+  $texts = Shown-Edits $m | % { Text $_ }
   Check 'two panes of one file: both show the new text' ($texts -join '|') 'new text|new text'
   Close-App
 
@@ -189,11 +200,60 @@ try {
   V 1 2 | Out-Null; $a = V 17 (100 -bor (90 -shl 16)); $b = V 17 (160 -bor (90 -shl 16)); Mouse 0x201 $a; Mouse 0x200 $b; Mouse 0x207 $b; Mouse 0x202 $b; Mouse 0x202 $b; Start-Sleep -Milliseconds 300
   Check 'image: a middle click in a stroke keeps the edit' ((Title $m).StartsWith('*')) $true
   Cmd $m 4; Cancel-All
+  # The right button in a stroke: the stroke goes on.
+  $c = V 17 (160 -bor (30 -shl 16)); $a = V 17 (100 -bor (30 -shl 16)); $b = V 17 (120 -bor (30 -shl 16)); $was = V 14 (150 -bor (30 -shl 16))
+  Mouse 0x201 $a; Mouse 0x200 $b; [Q]::SendMessageW($script:v, 0x204, [IntPtr]3, [IntPtr]$b) | Out-Null; [Q]::SendMessageW($script:v, 0x205, [IntPtr]1, [IntPtr]$b) | Out-Null; Mouse 0x200 $c; Mouse 0x202 $c; Start-Sleep -Milliseconds 200
+  Check 'image: a right click in a stroke keeps the stroke' ((V 14 (150 -bor (30 -shl 16))) -ne $was) $true
+  Cmd $m 4; Cancel-All
   # Another program writes the file, and the user keeps this picture.
   $o = Join-Path $Dir 'other.jpg'; Copy-Item (Join-Path $Fix 'image-small.png') $o; Replace-File $f $o; $h = Hash $f
   [Q]::PostMessageW($m, 0x1C, [IntPtr]1, [IntPtr]::Zero) | Out-Null; $d = Dialog 30; Answer $d $NO
   Check 'image: Keep mine is an unsaved picture' (Close-Asks $m) $true
   Cmd $m 4; Cancel-All; Check 'image: Save after Keep mine writes it' ((Hash $f) -ne $h) $true
+  Close-App
+
+  # A text that another program changed, and the user keeps this one.
+  Settings 0; $f = Join-Path $Dir 'keep.txt'; $g = Join-Path $Dir 'keep-new.txt'; [IO.File]::WriteAllText($f, 'mine'); [IO.File]::WriteAllText($g, 'theirs')
+  $m = Open $f; Show-Ghost $m; Replace-File $f $g
+  [Q]::PostMessageW($m, 0x1C, [IntPtr]1, [IntPtr]::Zero) | Out-Null; $d = Dialog 30; Answer $d $NO
+  Check 'Keep mine: the text is unsaved' ((Title $m).StartsWith('*')) $true
+  Type-Text (Editor $m) 'x'; Cmd $m 16; Check 'Keep mine: undo keeps the mark' "$(Text (Editor $m)) $((Title $m).StartsWith('*'))" 'mine True'
+  Check 'Keep mine: closing asks' (Close-Asks $m) $true
+  Close-App
+
+  # Typing in the second pane only, then the process dies.
+  Settings 1; $f = Join-Path $Dir 'pane.txt'; [IO.File]::WriteAllText($f, 'text'); $m = Open $f; Show-Ghost $m; Start-Sleep -Milliseconds 2500; $first = Editor $m; Cmd $m 81
+  $second = @(Shown-Edits $m | ? { $_ -ne $first }); Check 'one file in two panes' $second.Count 1; $second = $second[0]
+  Type-Text $second 'typed '; Start-Sleep -Milliseconds 3000; Close-App
+  $m = Open $null; Show-Ghost $m; Check 'the text typed in the second pane is back after a crash' (Text ([Q]::VisibleEdit($m))) 'typed text'
+  Close-App
+
+  # A binary file as text, in two panes.
+  Settings 0; $m = Open $f; Show-Ghost $m; Cmd $m 81; [Ipc]::Open($m, (Join-Path $Fix 'data-small.bin')); [void](Wait-View $m 'gate')
+  [Q]::PostMessageW($m, 0x8008, [T.VR]::Find($m, 'RENotepadGate', $true), [IntPtr]::Zero) | Out-Null; [void](Wait-View $m 'text')
+  $ro = @(Shown-Edits $m | % { [bool]([Q]::GetWindowLongPtrW($_, -16).ToInt64() -band 0x800) }); Check 'a binary file is read-only in each pane' (($ro -contains $false) -or $ro.Count -eq 0) $false
+  Close-App
+
+  # Two tabs in the live split, then its end.
+  foreach ($off in 80, 82, 54) {
+    Settings 0; $m = Open $md; Show-Ghost $m; Cmd $m 80; [Ipc]::Open($m, $f); Start-Sleep -Milliseconds 400; Cmd $m $off; [Ipc]::Open($m, $md); Start-Sleep -Milliseconds 400
+    Check "live split ended by command ${off}: the first tab shows its editor" "$([Q]::VisibleEdit($m) -ne [IntPtr]::Zero) $([T.VR]::Find($m, 'RICHEDIT50W', $true))" 'True 0'
+    Close-App
+  }
+
+  # The session: a chosen encoding, and the active tab after an empty one.
+  Settings 1; $f = Join-Path $Dir 'accent.txt'; [IO.File]::WriteAllText($f, "caf$([char]0xE9)"); $m = Open $f '/A'; Show-Ghost $m; $want = Text (Editor $m)
+  Check 'the file is read as ANSI' ($want.Length) 5
+  [void](Close-Quiet $m); Close-App; $m = Open $null; Show-Ghost $m
+  Check 'the session gives the chosen encoding back' ((Text ([Q]::VisibleEdit($m))) -ceq $want) $true
+  Close-App
+  Settings 1; foreach ($n in 'a', 'b', 'c') { [IO.File]::WriteAllText((Join-Path $Dir "$n.txt"), $n) }
+  $m = Open (Join-Path $Dir 'a.txt'); Show-Ghost $m; Cmd $m 1; [Ipc]::Open($m, (Join-Path $Dir 'a.txt')); foreach ($n in 'b', 'c', 'b') { [Ipc]::Open($m, (Join-Path $Dir "$n.txt")) }
+  Start-Sleep -Milliseconds 400; [void](Close-Quiet $m); Close-App; $m = Open $null; Show-Ghost $m
+  Check 'the session gives the active tab back' (Text ([Q]::VisibleEdit($m))) 'b'
+  # A second start with a file that is not there.
+  [Ipc]::Open($m, (Join-Path $Dir 'missing.txt')); $d = Dialog 30; Check 'a missing file asks' ($d -ne [IntPtr]::Zero) $true; Answer $d $CANCEL
+  Check 'Cancel keeps the window' $script:p.HasExited $false
   Close-App
 
   # A folder argument against the folder of the last session.

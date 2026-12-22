@@ -8,12 +8,13 @@ pub(super) fn properties_text(rows: &[(&str, String)]) -> String {
 impl App {
     // ------------------------------------------------------------ files
 
-    pub(super) fn open_from_command_line(&mut self, arg: &str, forced: Option<Encoding>) {
+    /// False = the user cancelled: the start that asked for the file ends.
+    pub(super) fn open_from_command_line(&mut self, arg: &str, forced: Option<Encoding>) -> bool {
         let mut path = std::path::absolute(arg).unwrap_or_else(|_| arg.into());
         if path.is_dir() {
             // A folder (Notepad fails on one) opens in the folder pane.
             self.set_folder(Some(path));
-            return;
+            return true;
         }
         if !path.exists() && path.extension().is_none() {
             path.set_extension("txt");
@@ -22,7 +23,7 @@ impl App {
         if path.exists() {
             // In a tab of its own: the active tab can hold a draft that the session gave back.
             self.open_path(&p, forced);
-            return;
+            return true;
         }
         let tr = crate::i18n::tr();
         let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
@@ -31,11 +32,10 @@ impl App {
                 Ok(_) => self.open_path(&p, forced),
                 Err(e) => self.error(&format!("{p}\n{e}")),
             },
-            IDCANCEL => unsafe {
-                PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
-            },
+            IDCANCEL => return false,
             _ => {}
         }
+        true
     }
 
     /// Open a file in its own tab: switch to it if already open, reuse an untouched Untitled tab.
@@ -173,7 +173,12 @@ impl App {
 
     /// The active tab's text is a binary file, decoded: to look at, not to edit.
     pub(super) fn set_binary_readonly(&mut self) {
-        unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 1, 0) };
+        unsafe {
+            SendMessageW(self.edit(), EM_SETREADONLY, 1, 0);
+            if !self.split_clone_edit.is_null() {
+                SendMessageW(self.split_clone_edit, EM_SETREADONLY, 1, 0); // the second pane of the same tab
+            }
+        }
         self.doc_mut().binary_readonly = true;
         self.update_status();
     }
@@ -558,6 +563,12 @@ impl App {
             self.reload(&path);
         } else if !self.image_view().is_null() {
             image_view::mark_unsaved(self.image_view());
+        } else if !self.view_only() {
+            // The text is not what is on disk now: it is unsaved, and no undo step makes it saved.
+            self.doc_mut().hist.forget_saved();
+            unsafe { SendMessageW(self.edit(), EM_SETMODIFY, 1, 0) };
+            self.schedule_autosave();
+            self.update_title();
         }
     }
 

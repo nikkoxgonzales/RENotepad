@@ -165,6 +165,30 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     }
 }
 
+/// Drops @import and @charset, and the blocks of @media, @font-face and the like:
+/// their rules hold only for a print, a dark page and so on.
+/// Ceiling: `@media screen` is dropped too.
+fn strip_css_at_rules(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let (mut depth, mut at_rule) = (0usize, false);
+    for c in css.chars() {
+        at_rule |= depth == 0 && c == '@';
+        if !at_rule {
+            out.push(c);
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                at_rule &= depth > 0;
+            }
+            ';' => at_rule &= depth > 0,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Strip CSS `/* ... */` comments from a `<style>` block body.
 fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
@@ -273,15 +297,13 @@ pub fn inline_svg_styles(svg: &str) -> String {
         let Some(open_rel) = after_tag.find('>') else { break };
         let body_start = s_start + 6 + open_rel + 1;
         let Some(end_rel) = scan[body_start..].find("</style>") else { break };
-        let css = strip_css_comments(&scan[body_start..body_start + end_rel]).replace("<![CDATA[", "").replace("]]>", "");
+        let css = strip_css_at_rules(&strip_css_comments(&scan[body_start..body_start + end_rel]).replace("<![CDATA[", "").replace("]]>", ""));
         for block in css.split('}') {
             let Some((sel, body)) = block.split_once('{') else { continue };
             let decls = body.trim().replace("!important", "");
             if decls.is_empty() {
                 continue;
             }
-            // An @import or @charset before the first rule is not a part of its selector.
-            let sel = sel.rsplit(';').next().unwrap_or(sel);
             for s in sel.split(',') {
                 let s = s.trim();
                 if let Some(cls) = s.strip_prefix('.') {
@@ -1689,6 +1711,12 @@ mod tests {
     #[test]
     fn format_hex_footer_counts_the_whole_file() {
         assert!(format_hex_with_total(&[0u8; 32], 5000, 16).contains("(5000 bytes total)"));
+    }
+
+    #[test]
+    fn inline_svg_styles_leaves_out_media_rules() {
+        let out = inline_svg_styles("<svg><style>.a{fill:red}@media print{.a{fill:#fff}.b{fill:#fff}}.c{fill:blue}</style><g class=\"a\"/><g class=\"b\"/><g class=\"c\"/></svg>");
+        assert!(out.ends_with("<g class=\"a\" style=\"fill:red\"/><g class=\"b\"/><g class=\"c\" style=\"fill:blue\"/></svg>"), "{out}");
     }
 
     #[test]
