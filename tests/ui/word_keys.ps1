@@ -8,7 +8,8 @@
 # - Alt+Up and Alt+Down move lines with their selection and their own line breaks.
 # - AltGr, a read-only (hex) tab and the Vim normal mode do nothing.
 # - The second pane of the same file, also with Tab, Shift+Tab, the Org keys and a
-#   typed character: each acts at that pane's own caret. And the Find, Go to, Quick open, filter and
+#   typed character, the Edit menu commands and the Vim and Helix keys: each acts
+#   at that pane's own caret. And the Find, Go to, Quick open, filter and
 #   rename boxes. The saved bytes are right.
 # - With word wrap on, 500 KB: the time of a press beside a plain Backspace.
 # Usage: pwsh tests/ui/word_keys.ps1 [-Exe target\release\RENotepad.exe]
@@ -229,6 +230,52 @@ try {
   Check 'second pane : a typed character' (State $clone) 'xaxa|4-4'
   Send-Cmd $IDM_UNDO
   Check 'and undo takes that character back' (Text $e) 'xax'
+  Stop-App
+
+  # Edit menu commands and the Vim and Helix keys act in the pane with the focus,
+  # and the other pane keeps its caret and its view.
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
+  $Two = Join-Path $Dir 'two.txt'; $TwoText = "one a`r`ntwo b`r`nbbb`r`naaa`r`none z"
+  [IO.File]::WriteAllText($Two, $TwoText)
+  Start-App $Two
+  Cmd $main $IDM_SPLIT_TABS
+  $clone = [Wk]::ByClass($main, 'Edit') | Where-Object { $_ -ne $e -and (Text $_) -eq (Text $e) } | Select-Object -First 1
+  Check 'the text file shows in a second pane' ([bool]$clone) $true
+  function Focus($h) { [void][Q]::SendMessageW($h, 7, [IntPtr]::Zero, [IntPtr]::Zero) } # WM_SETFOCUS: the pane tells the app
+  function Vim-Keys($s) { foreach ($c in $s.ToCharArray()) { [void][Wk]::Send($clone, 0x102, [int]$c, 1) } }
+  $VIM = $IDM_VIM; $HELIX = 95; $NOKEYS = 93
+  foreach ($c in @(
+      @{ Name = 'Duplicate line'; Sel = 8, 8; Do = { Send-Cmd 29 }; Want = 'one a\r\ntwo b\r\ntwo b\r\nbbb\r\naaa\r\none z|15-15' }
+      @{ Name = 'Delete'; Sel = 14, 19; Do = { Send-Cmd 20 }; Want = 'one a\r\ntwo b\r\naaa\r\none z|14-14' }
+      @{ Name = 'Select all'; Sel = 8, 8; Do = { Send-Cmd 26 }; Want = "$(Show $TwoText)|0-29" }
+      @{ Name = 'Vim x'; Sel = 7, 7; Mode = $VIM; Do = { Vim-Keys 'x' }; Want = 'one a\r\nwo b\r\nbbb\r\naaa\r\none z|7-7' }
+      @{ Name = 'Vim dd'; Sel = 8, 8; Mode = $VIM; Do = { Vim-Keys 'dd' }; Want = 'one a\r\nbbb\r\naaa\r\none z|7-7' }
+      @{ Name = 'Vim ddu'; Sel = 8, 8; Mode = $VIM; Do = { Vim-Keys 'ddu' }; Want = "$(Show $TwoText)|*" }
+      @{ Name = 'Vim j'; Sel = 7, 7; Mode = $VIM; Do = { Vim-Keys 'j' }; Want = "$(Show $TwoText)|14-14" }
+      @{ Name = 'Vim i types'; Sel = 7, 7; Mode = $VIM; Do = { Vim-Keys 'iQ' }; Want = 'one a\r\nQtwo b\r\nbbb\r\naaa\r\none z|8-8' }
+      @{ Name = 'Helix x selects the line'; Sel = 8, 8; Mode = $HELIX; Do = { Vim-Keys 'x' }; Want = "$(Show $TwoText)|7-14" }
+      @{ Name = 'Helix xd'; Sel = 8, 8; Mode = $HELIX; Do = { Vim-Keys 'xd' }; Want = 'one a\r\nbbb\r\naaa\r\none z|*' }
+    )) {
+    Send-Cmd $NOKEYS
+    Set-Text $e $TwoText; Set-Sel $e 2; Set-Sel $clone $c.Sel[0] $c.Sel[1]; Focus $clone
+    if ($c.Mode) { Send-Cmd $c.Mode }
+    & $c.Do
+    $got = State $clone; if ($c.Want.EndsWith('|*')) { $got = ($got -split '\|')[0] + '|*' }
+    Check "second pane : $($c.Name)" "$got $((Text $e) -ceq (Text $clone)) $(Sel $e)" "$($c.Want) True 2-2"
+  }
+  Send-Cmd $NOKEYS
+  Set-Text $e $TwoText; Set-Sel $e 2; Set-Sel $clone 7; Focus $clone; Send-Cmd 27
+  $t = Text $clone
+  Check 'second pane : Time/Date' "$($t.StartsWith("one a`r`n")) $($t.Substring(7) -match '^\d.*two b') $(Sel $e)" 'True True 2-2'
+  Send-Cmd $IDM_UNDO
+  Check 'and undo leaves the caret there' (State $clone) "$(Show $TwoText)|7-7"
+  Set-Sel $clone 0 3; Focus $clone; Send-Cmd $IDM_FIND
+  $find = [Q]::Top($p.Id, '#32770', [NullString]::Value)
+  if ($find -ne [IntPtr]::Zero) { [void][Q]::SendMessageW($find, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
+  Focus $clone; Send-Cmd 22
+  Check 'second pane : Find takes its selection and Find next moves there' "$(Sel $clone) $(Sel $e)" '24-27 2-2'
+  Focus $e; Set-Sel $e 8; Send-Cmd 29
+  Check 'with the focus in the first pane the command acts there' "$(State $e) $(Sel $clone)" 'one a\r\ntwo b\r\ntwo b\r\nbbb\r\naaa\r\none z|15-15 24-27'
   Stop-App
 
   # The line breaks of a file with mixed ones stay as they are.

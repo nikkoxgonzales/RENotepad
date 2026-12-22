@@ -6,7 +6,7 @@ use crate::{theme, wide};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, IsWindowEnabled, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -127,7 +127,7 @@ pub fn forward_label_click(dlg: HWND, id: u16, code: u32) -> bool {
     if code == STN_CLICKED && id > LABEL_OFFSET && id != 0xFFFF {
         unsafe {
             let target = GetDlgItem(dlg, (id - LABEL_OFFSET) as i32);
-            if !target.is_null() && theme::is_check_or_radio(target) {
+            if !target.is_null() && theme::is_check_or_radio(target) && IsWindowEnabled(target) != 0 {
                 SendMessageW(target, BM_CLICK, 0, 0);
                 return true;
             }
@@ -149,7 +149,7 @@ pub fn check_mnemonic(dlg: HWND, msg: &MSG) -> bool {
             let id = GetDlgCtrlID(child) as u16;
             if id > LABEL_OFFSET && id != 0xFFFF {
                 let target = GetDlgItem(dlg, (id - LABEL_OFFSET) as i32);
-                if !target.is_null() && theme::is_check_or_radio(target) {
+                if !target.is_null() && theme::is_check_or_radio(target) && IsWindowEnabled(target) != 0 {
                     let text = get_text(child);
                     let hot = text.split('&').nth(1).and_then(|s| s.chars().next()).map(|c| c.to_lowercase().next().unwrap_or(c));
                     if hot.is_some() && hot == key {

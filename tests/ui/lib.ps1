@@ -90,6 +90,16 @@ function Text($e) {
 }
 function Title($h) { $sb = New-Object Text.StringBuilder 256; [Q]::GetWindowTextW($h, $sb, 256) | Out-Null; $sb.ToString() }
 function Cmd($h, $id) { [Q]::PostMessageW($h, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 400 }
+# The middle of a toolbar button as a mouse lParam, asked from the app (WM_CHROME_TIP),
+# so a new button does not move the click. 0: it does not show. $k is its place in
+# TIP_BUTTONS (src/app/mod.rs), for example 4 Preview, 7 Pin.
+Add-Type -Name Atoms -Namespace Lib -MemberDefinition '[DllImport("kernel32.dll")] public static extern ushort GlobalDeleteAtom(ushort a);'
+function Button-At($main, $k) {
+  $r = [Q]::SendMessageW($main, 0x8000 + 62, [IntPtr]$k, [IntPtr]::Zero).ToInt64()
+  if ($r -eq 0) { return [IntPtr]::Zero }
+  [Lib.Atoms]::GlobalDeleteAtom([uint16]($r -band 0xFFFF)) | Out-Null # the tooltip text
+  [IntPtr]((($r -shr 32) -band 0xFFFF) -shl 16 -bor (($r -shr 16) -band 0xFFFF))
+}
 # Type as if by keyboard: replaces the selection and marks the document modified.
 function Type-Text($e, $s) { [Q]::SendMessageW($e, 0xC2, [IntPtr]1, $s) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Check($name, $got, $want) {

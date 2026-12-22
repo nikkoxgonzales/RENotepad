@@ -18,27 +18,6 @@ Add-Type -Name UxHelp -Namespace Z -MemberDefinition @'
 [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetMenuStringW(IntPtr m, uint id, System.Text.StringBuilder s, int max, uint flags);
 [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr m, int pos);
-[DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
-[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetDC(IntPtr h);
-[DllImport("user32.dll")] public static extern IntPtr ReleaseDC(IntPtr h, IntPtr dc);
-[DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
-[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateFontW(int h, int w, int esc, int orient, int weight, uint italic, uint underline, uint strike, uint charset, uint precision, uint clip, uint quality, uint pitch, string face);
-[DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int DrawTextW(IntPtr dc, string text, int count, int[] rect, uint flags);
-public static int MeasureTextW(string face, int px, uint dpi, string text) {
-  try {
-    var f = CreateFontW(-(int)System.Math.Round(px * dpi / 96.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face);
-    if (f == IntPtr.Zero) return 0;
-    var dc = GetDC(IntPtr.Zero);
-    var old = SelectObject(dc, f);
-    var r = new int[] { 0, 0, 0, 0 };
-    DrawTextW(dc, text, -1, r, 0x0400 | 0x0000);
-    SelectObject(dc, old);
-    ReleaseDC(IntPtr.Zero, dc);
-    DeleteObject(f);
-    return r[2];
-  } catch { return 0; }
-}
 [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr hMenu, uint id, int[] rc);
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, int[] pt);
 [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h);
@@ -170,24 +149,7 @@ try {
   Show-Ghost $main2 960 640
   Start-Sleep -Milliseconds 200
 
-  # Compute Pin button center in client coords. The app's right-to-left chain
-  # (src/chrome.rs layout) is Settings, SplitView (36), LineNumbers (36),
-  # Preview (wide: 2*pad 10 + icon 16 + gap 8 + label), Pin (36). Pin sits
-  # LEFT of Preview so Preview is never crowded out. Measure the Preview
-  # label with the same GDI call the app uses (14px menu font, DrawTextW
-  # DT_CALCRECT) instead of guessing its width, so this math tracks the app.
-  $dpi = [Z.UxHelp]::GetDpiForWindow($main2)
-  function Sc([int]$v) { [int][math]::Round($v * $dpi / 96.0) }
-  $mr = New-Object int[] 4; [Z.UxHelp]::GetWindowRect($main2, $mr) | Out-Null
-  $w = $mr[2] - $mr[0]
-  $previewLabelW = [Z.UxHelp]::MeasureTextW('Segoe UI', 14, $dpi, 'Preview')
-  $previewW = 2 * (Sc 10) + (Sc 16) + (Sc 8) + $previewLabelW
-  # Pin right = Preview.left - gap; Preview right = LineNumbers.left - gap.
-  $previewRight = $w - (Sc 44) - (Sc 8) - (Sc 36) - (Sc 8) - (Sc 36) - (Sc 8)
-  $pinRight = $previewRight - $previewW - (Sc 8)
-  $pinX = $pinRight - [int]((Sc 36) / 2)
-  $pinY = (Sc 42) + [int]((Sc 32) / 2)
-  $lp = [IntPtr](($pinY -shl 16) -bor ($pinX -band 0xFFFF))
+  $lp = Button-At $main2 7 # Pin
   [Q]::SendMessageW($main2, 0x0201, [IntPtr]1, $lp) | Out-Null # WM_LBUTTONDOWN
   [Q]::SendMessageW($main2, 0x0202, [IntPtr]0, $lp) | Out-Null # WM_LBUTTONUP
   $deadline = (Get-Date).AddSeconds(10)

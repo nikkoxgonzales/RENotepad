@@ -76,7 +76,7 @@ RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`
 | `src/quick_open.rs`、`src/commands.rs` | 快速打开与命令搜索 |
 | `src/syntax.rs` | 配置文件与代码文件的语法高亮 |
 | `src/encoding.rs`、`src/text.rs`、`src/lines.rs`、`src/json.rs`、`src/undo.rs` | 编码、文本规则、行命令、JSON、撤销 |
-| `src/editorconfig.rs`、`src/whitespace.rs`、`src/arrows.rs`、`src/bookmarks.rs`、`src/vim.rs` | `.editorconfig`、显示空白字符、显示箭头、书签、Vim 与 Helix 按键 |
+| `src/editorconfig.rs`、`src/whitespace.rs`、`src/arrows.rs`、`src/complete.rs`、`src/bookmarks.rs`、`src/vim.rs` | `.editorconfig`、显示空白字符、显示箭头、自动补全、书签、Vim 与 Helix 按键 |
 | `src/session.rs`、`src/closed_tabs.rs` | 会话恢复、重新打开关闭的标签页 |
 | `src/pdf_view.rs`、`src/pdf_edit.rs` | PDF 查看器与批注 |
 | `src/image_view.rs`、`src/image_view/`、`src/image_edit.rs`、`src/ribbon.rs` | 图片与 SVG 查看器、图片编辑器、功能区 |
@@ -84,7 +84,7 @@ RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`
 | `src/theme.rs`、`src/smooth_scroll.rs`、`src/print.rs`、`src/filedlg.rs`、`src/settings.rs`、`src/assoc.rs`、`src/jumplist.rs`、`src/ipc.rs` | 深色模式、滚动、打印、文件对话框、设置、文件类型、跳转列表、单窗口打开文件 |
 | `src/update.rs`、`src/setup.rs` | 更新程序、安装与卸载程序 |
 | `src/invariants.rs`、`src/perf.rs` | 使用可重复随机输入的规则测试，以及内存使用上限 |
-| `assets/` | 应用图标与 emoji 列表，以及生成它们的脚本 |
+| `assets/` | 应用图标、emoji 列表与自动补全的英语单词表，以及生成它们的脚本 |
 | `scripts/` | 发布打包、Scoop 与 Winget 清单、测试文件、README 图片 |
 | `tests/ui/`、`tests/perf/` | UI 测试与速度测试 |
 | `docs/` | 本页、功能列表、性能数据与行为规范 |

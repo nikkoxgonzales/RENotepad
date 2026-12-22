@@ -93,6 +93,7 @@ Windows 11 记事本经常变化。此表是我们在 2026 年 12 月所了解�
 - 20 多种配置与编程语言的语法高亮，深色与浅色均可用。
 - 制表符宽度可选 2、4 或 8，可用空格或制表符缩进，并支持 [`.editorconfig`](docs/FEATURES.zh-CN.md#editorconfig)。
 - 显示空白字符、保存时清除行尾空白、格式化 JSON。
+- 自动补全：输入时以灰色显示单词的其余部分，按 `Tab` 采用。不使用 AI，不联网，也不会为此保存你输入的任何内容。
 - 输入的 `->`、`=>` 等显示为真正的箭头，文本内容不变。
 - 可选的 Vim 或 Helix 按键。
 
@@ -286,3 +287,5 @@ cargo test --locked
 ## 许可证
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
+
+自动补全所用的常用英语单词表（`assets/words-en.txt`）来自 [Google Books Ngram Corpus](https://storage.googleapis.com/books/ngrams/books/datasetsv3.html)，经由 [google-books-ngram-frequency](https://github.com/orgtre/google-books-ngram-frequency) 整理，采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可。改动：合并列表、去除冒犯性词语、对频率取整。
