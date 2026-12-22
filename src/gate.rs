@@ -43,10 +43,11 @@ pub fn threshold() -> u64 {
 }
 
 fn body_text(kind: GateKind) -> &'static str {
+    let tr = crate::i18n::tr();
     match kind {
-        GateKind::Large => "This file is very large and may take a moment to load. Syntax highlighting and JSON auto-formatting will be turned off to keep editing responsive.",
-        GateKind::Binary { also_large: false } => "This file is binary or uses an unsupported text encoding, so it will not display cleanly as text. Opening it as text is read-only to prevent corrupting the file.",
-        GateKind::Binary { also_large: true } => "This file is binary and very large. You can inspect it safely in hex, or open it as read-only text with syntax highlighting turned off.",
+        GateKind::Large => tr.gate_large,
+        GateKind::Binary { also_large: false } => tr.gate_binary,
+        GateKind::Binary { also_large: true } => tr.gate_binary_large,
     }
 }
 
@@ -464,7 +465,8 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     let bw = wide(body);
     DrawTextW(mem, bw.as_ptr(), -1, &mut r_body, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-    let open_label = if is_binary { "Open as text" } else { "Open file" };
+    let tr = crate::i18n::tr();
+    let open_label = if is_binary { tr.gate_open_text } else { tr.gate_open_file };
 
     let open_bg = match (st.hover == Btn::Open, st.pressed == Btn::Open, dark) {
         (_, true, true) => theme::rgb(78, 178, 224),
@@ -483,9 +485,9 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     DrawTextW(mem, ow.as_ptr(), -1, &mut r_open, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if is_binary {
-        paint_secondary_btn(mem, st.hex_rect, "View hex", s(4), st.hover == Btn::Hex, st.pressed == Btn::Hex, dark, card_bg, border, p.text);
+        paint_secondary_btn(mem, st.hex_rect, tr.btn_view_hex, s(4), st.hover == Btn::Hex, st.pressed == Btn::Hex, dark, card_bg, border, p.text);
     }
-    paint_secondary_btn(mem, st.close_rect, "Close tab", s(4), st.hover == Btn::Close, st.pressed == Btn::Close, dark, card_bg, border, p.text);
+    paint_secondary_btn(mem, st.close_rect, tr.gate_close_tab, s(4), st.hover == Btn::Close, st.pressed == Btn::Close, dark, card_bg, border, p.text);
 
     SelectObject(mem, old_font);
     DeleteObject(title_font);

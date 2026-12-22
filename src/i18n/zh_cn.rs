@@ -190,7 +190,7 @@ pub const ZH_CN: Strings = Strings {
     tree_split_new_pane: "在新的分屏窗格中打开",
     settings_import_pins: "从记事本导入固定文件(&I)",
     settings_file_assoc: "文件关联(&T)...",
-    settings_about_prefix: "关于(&G)",
+    settings_about: "关于(&G) {app}",
 
     dlg_goto_title: "转到行",
     dlg_goto_label: "行号",
@@ -266,10 +266,9 @@ pub const ZH_CN: Strings = Strings {
     find_matches_one: "1 个匹配",
     find_matches_many_suffix: "个匹配",
     find_replaced_one: "已替换 1 处",
-    find_replaced_prefix: "已替换",
-    find_replaced_suffix: "处",
+    find_replaced_many: "已替换 {n} 处",
     find_invalid_regex_prefix: "无效的正则表达式:",
-    find_cannot_find_prefix: "找不到",
+    find_cannot_find: "找不到 \"{text}\"",
     find_wrapped_top: "已从顶部查找下一个",
     find_wrapped_bottom: "已从底部查找下一个",
 
@@ -286,7 +285,7 @@ pub const ZH_CN: Strings = Strings {
     assoc_remove: "移除(&R)",
     assoc_win_defaults: "Windows 默认应用(&W)...",
 
-    prompt_save_prefix: "是否将更改保存到",
+    prompt_save: "是否将更改保存到 {name}?",
     prompt_create_missing_1: "找不到文件",
     prompt_create_missing_2: "。\n\n是否创建新文件？",
     prompt_reload_body: "此文件已被其他程序修改。\n是否重新加载？",
@@ -297,7 +296,7 @@ pub const ZH_CN: Strings = Strings {
     dlg_import_pins_title: "从记事本导入固定文件",
     dlg_update_avail_title: "发现新版本",
     dlg_check_updates_title: "检查更新",
-    msg_update_avail_1: "已发布，当前版本为",
+    msg_update_avail_1: "{app} {new} 已发布，当前版本为 {current}.",
     msg_update_avail_2: "点击“立即更新”将自动下载、校验并安装新版本。",
     msg_update_up_to_date: "已是最新版本。",
     msg_update_failed: "无法检查更新。",
@@ -538,4 +537,94 @@ pub const ZH_CN: Strings = Strings {
     prop_not_saved: "尚未保存",
     prop_rows: "行数",
     prop_columns: "列数",
+
+    // Files that are not there, names of new files
+    msg_file_not_found: "找不到文件 {path}。",
+    msg_recent_removed: "已将其从最近使用的文件中移除。",
+    msg_cannot_read: "无法读取 {path}",
+    name_invalid: "请输入有效的 Windows 文件名（不能包含 \\ / : * ? \" < > |，也不能使用保留名称）。",
+    name_exists: "此文件夹中已存在“{name}”。",
+    name_bad_rename: "文件名不能为空，不能是 CON 或 NUL 等保留名称，也不能包含下列任何字符：\n\\ / : * ? \" < > |",
+
+    // The report of the import of pinned files
+    pins_failed: "无法导入记事本的固定文件。",
+    pins_done_one: "已从记事本固定 1 个文件。右键单击任务栏上的 {app} 即可查看。",
+    pins_done_many: "已从记事本固定 {n} 个文件。右键单击任务栏上的 {app} 即可查看。",
+    pins_already_one: "1 个文件此前已固定。",
+    pins_already_many: "{n} 个文件此前已固定。",
+    pins_missing_one: "已跳过 1 个文件：它已不在记事本上次记录的位置（已移动、已删除或所在驱动器未连接）。",
+    pins_missing_many: "已跳过 {n} 个文件：它们已不在记事本上次记录的位置（已移动、已删除或所在驱动器未连接）。",
+    pins_none: "记事本没有固定的文件。",
+
+    // File associations
+    assoc_col_ext: "扩展名",
+    assoc_col_desc: "说明",
+    assoc_col_status: "状态",
+    assoc_state_default: "默认",
+    assoc_state_registered: "已注册",
+    assoc_state_off: "关闭",
+    assoc_custom_ext: "自定义扩展名",
+    assoc_type_names: "文本文档|日志文件|配置文件|配置文件|配置文件|Markdown 文档|逗号分隔值|制表符分隔值|JSON 文档|JSON Lines|换行分隔的 JSON|XML 文档|YAML 文档|YAML 文档|TOML 配置|信息文件|字幕文件",
+    file_type_name: "文本文档",
+    shell_edit_with: "使用 {app} 编辑",
+
+    // Open and Save dialogs
+    filter_txt: "文本文档",
+    filter_all: "所有文件",
+    filter_pdf: "PDF 文档",
+    filter_img: "图片",
+    filter_bmp: "位图",
+    dlg_encoding: "编码(&E):",
+    enc_auto_detect: "自动检测",
+    enc_utf8_bom: "带有 BOM 的 UTF-8",
+
+    // The card before a large or binary file
+    gate_large: "此文件非常大，加载可能需要一些时间。为保持编辑流畅，将关闭语法高亮和 JSON 自动格式化。",
+    gate_binary: "此文件是二进制文件，或使用了不支持的文本编码，无法正常显示为文本。以文本方式打开时为只读，以防损坏文件。",
+    gate_binary_large: "此文件是二进制文件，且非常大。您可以用十六进制安全查看，也可以将其作为只读文本打开（关闭语法高亮）。",
+    gate_open_text: "以文本打开",
+    gate_open_file: "打开文件",
+    gate_close_tab: "关闭标签页",
+    hex_showing: "显示前 {shown}，共 {total}（总计 {bytes} 字节）",
+
+    // Print
+    print_no_printer: "没有可用的打印机。",
+    print_cannot_open: "无法打开打印机。",
+    print_margins: "页边距过大，没有留出文本空间。",
+    print_cannot_start: "无法开始打印。",
+    print_failed: "打印失败。",
+    print_no_image: "没有可打印的图像。",
+    print_no_pages: "没有可打印的页面。",
+
+    // Tables
+    table_rows: "{n} 行",
+    table_rows_matched: "{m} / {n} 行",
+    table_no_match: "没有匹配的行",
+    table_filter_cue: "筛选行…（按 Esc 关闭）",
+    table_no_rows: "没有可显示的行。",
+    table_column: "列 {n}",
+
+    // PDF and image errors
+    pdf_unavailable: "此 Windows 系统不支持查看 PDF",
+    pdf_open_failed_prefix: "无法打开 PDF：",
+    pdf_cancelled: "PDF 受密码保护（已取消）。",
+    pdf_wrong_password: "密码不正确，请重试。",
+    pdf_no_page: "没有可放置图片的 PDF 页面。",
+    pdf_write_failed_prefix: "无法写入 PDF：",
+    img_file_empty: "图像文件为空。",
+    img_bad_file_prefix: "图像不受支持或已损坏：",
+    img_nothing_to_save: "没有可保存的图像。",
+
+    // Update check errors
+    upd_no_release: "尚未发布任何版本。",
+    upd_rate_limited: "GitHub 当前限制了请求次数，请稍后重试。",
+    upd_http: "GitHub 返回了 HTTP {n}。",
+
+    // Names of keys in shown text. The shortcuts in the menus use the same names
+    key_ctrl: "Ctrl",
+    key_shift: "Shift",
+    key_del: "Del",
+    key_enter: "Enter",
+    key_plus: "Plus",
+    key_minus: "Minus",
 };

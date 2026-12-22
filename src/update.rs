@@ -975,9 +975,9 @@ fn get(host: &str, path: &str) -> Result<String, String> {
         }
         match status {
             200 => Ok(String::from_utf8_lossy(&body).into_owned()),
-            404 => Err("No release has been published yet.".into()),
-            403 | 429 => Err("GitHub is limiting requests right now. Try again later.".into()),
-            s => Err(format!("GitHub answered with HTTP {s}.")),
+            404 => Err(crate::i18n::tr().upd_no_release.into()),
+            403 | 429 => Err(crate::i18n::tr().upd_rate_limited.into()),
+            s => Err(crate::i18n::tr().upd_http.replace("{n}", &s.to_string())),
         }
     }
 }

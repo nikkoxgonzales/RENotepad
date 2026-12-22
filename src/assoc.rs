@@ -15,25 +15,8 @@ const APP_REG_NAME: &str = "RENotepad";
 const CAP_SUBKEY: &str = r"Nikko Gonzales\RENotepad\Capabilities";
 
 /// The 17 built-in extensions registered by the installer.
-pub const BUILTIN_EXTS: &[(&str, &str)] = &[
-    ("txt", "Text document"),
-    ("log", "Log file"),
-    ("ini", "Configuration file"),
-    ("cfg", "Config file"),
-    ("conf", "Config file"),
-    ("md", "Markdown document"),
-    ("csv", "Comma-separated values"),
-    ("tsv", "Tab-separated values"),
-    ("json", "JSON document"),
-    ("jsonl", "JSON Lines"),
-    ("ndjson", "Newline-delimited JSON"),
-    ("xml", "XML document"),
-    ("yaml", "YAML document"),
-    ("yml", "YAML document"),
-    ("toml", "TOML config"),
-    ("nfo", "Info file"),
-    ("srt", "Subtitle file"),
-];
+/// i18n::Strings::assoc_type_names has their names, in this order.
+pub const BUILTIN_EXTS: &[&str] = &["txt", "log", "ini", "cfg", "conf", "md", "csv", "tsv", "json", "jsonl", "ndjson", "xml", "yaml", "yml", "toml", "nfo", "srt"];
 
 /// Optional HKCU prefix override for isolated tests (e.g. "Software\RENotepad.Test\Assoc").
 fn root_prefix() -> String {
@@ -267,7 +250,7 @@ pub fn ensure_registered_base() {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "RENotepad.exe".into());
     let prog_key = format!(r"{prefix}\Classes\{PROG_ID}");
-    reg_set_string(HKEY_CURRENT_USER, &prog_key, "", "Text Document");
+    reg_set_string(HKEY_CURRENT_USER, &prog_key, "", crate::i18n::tr().file_type_name);
     reg_set_string(HKEY_CURRENT_USER, &prog_key, "AppUserModelID", jumplist::APP_ID);
     reg_set_string(HKEY_CURRENT_USER, &format!(r"{prog_key}\DefaultIcon"), "", &file_icon(&exe));
     reg_set_string(HKEY_CURRENT_USER, &format!(r"{prog_key}\shell\open\command"), "", &format!("\"{exe}\" \"%1\""));
@@ -315,7 +298,7 @@ pub fn open_default_apps() {
         "ms-settings:defaultapps?registeredAppMachine=RENotepad"
     } else {
         // Portable / unregistered run: register built-in types in HKCU first.
-        let defaults: Vec<String> = BUILTIN_EXTS.iter().map(|(e, _)| (*e).to_string()).collect();
+        let defaults: Vec<String> = BUILTIN_EXTS.iter().map(|e| (*e).to_string()).collect();
         set_registered_exts(&defaults);
         "ms-settings:defaultapps?registeredAppUser=RENotepad"
     };
@@ -349,22 +332,22 @@ struct DlgState {
 fn build_rows() -> Vec<Row> {
     let reg = registered_exts();
     let mut rows = Vec::new();
-    for (ext, desc) in BUILTIN_EXTS {
+    for (ext, desc) in BUILTIN_EXTS.iter().zip(crate::i18n::tr().assoc_type_names.split('|')) {
         let checked = reg.iter().any(|r| r == ext);
         rows.push(Row {
             ext: (*ext).to_string(),
-            desc: (*desc).to_string(),
+            desc: desc.to_string(),
             custom: false,
             checked,
             is_default: is_default_for(ext),
         });
     }
     for ext in reg {
-        if !BUILTIN_EXTS.iter().any(|(b, _)| *b == ext) {
+        if !BUILTIN_EXTS.contains(&ext.as_str()) {
             rows.push(Row {
                 is_default: is_default_for(&ext),
                 ext,
-                desc: "Custom extension".to_string(),
+                desc: crate::i18n::tr().assoc_custom_ext.to_string(),
                 custom: true,
                 checked: true,
             });
@@ -389,7 +372,8 @@ unsafe fn populate_list(lv: HWND, rows: &[Row]) {
         sub1.pszText = desc_w.as_mut_ptr();
         SendMessageW(lv, LVM_SETITEMTEXTW, i, &sub1 as *const _ as LPARAM);
 
-        let status = if r.is_default { "Default" } else if r.checked { "Registered" } else { "Off" };
+        let tr = crate::i18n::tr();
+        let status = if r.is_default { tr.assoc_state_default } else if r.checked { tr.assoc_state_registered } else { tr.assoc_state_off };
         let mut st_w = wide(status);
         let mut sub2: LVITEMW = std::mem::zeroed();
         sub2.iSubItem = 2;
@@ -462,7 +446,7 @@ unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 st.rows.push(Row {
                                     is_default: is_default_for(&ext),
                                     ext,
-                                    desc: "Custom extension".to_string(),
+                                    desc: crate::i18n::tr().assoc_custom_ext.to_string(),
                                     custom: true,
                                     checked: true,
                                 });

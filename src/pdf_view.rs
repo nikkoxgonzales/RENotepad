@@ -494,7 +494,7 @@ fn load_pdf_create_renderer_from(
         );
         if lib.is_null() {
             return Err(format!(
-                "PDF viewing is not available on this Windows installation ({dll_name} not found)."
+                "{} ({dll_name}).", i18n::tr().pdf_unavailable
             ));
         }
         let Some(proc) = GetProcAddress(lib, proc_name.as_ptr()) else {
@@ -502,7 +502,7 @@ fn load_pdf_create_renderer_from(
             let sym = std::str::from_utf8(&proc_name[..proc_name.len() - 1])
                 .unwrap_or("PdfCreateRenderer");
             return Err(format!(
-                "PDF viewing is not available on this Windows installation ({sym} not found in {dll_name})."
+                "{} ({dll_name}: {sym}).", i18n::tr().pdf_unavailable
             ));
         };
         Ok(std::mem::transmute::<
@@ -1343,7 +1343,7 @@ impl PdfState {
         let (img_w, img_h, rgba) = decode_image_rgba(path)?;
         let total = self.page_count();
         if total == 0 {
-            return Err("There is no PDF page to place the image on.".into());
+            return Err(i18n::tr().pdf_no_page.into());
         }
         let page = self.current_page.min(total - 1);
         let (pw, ph) = self.page_sizes[page];
@@ -2150,9 +2150,9 @@ fn resize_image_rect(
 }
 
 fn pick_image_file(owner: HWND) -> Option<String> {
-    let mut filter: Vec<u16> = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) *.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp All Files (*.*) *.*  "
-        .encode_utf16()
-        .collect();
+    let t = i18n::tr();
+    let types = "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp";
+    let mut filter: Vec<u16> = format!("{} ({types})\0{types}\0{} (*.*)\0*.*\0\0", t.filter_img, t.filter_all).encode_utf16().collect();
     let title = wide(i18n::tr().pdf_insert_image);
     let mut buf = vec![0u16; 4096];
     unsafe {
@@ -2179,7 +2179,7 @@ fn pick_image_file(owner: HWND) -> Option<String> {
 /// Decodes an image file via Windows Imaging Component (WIC) into straight 32bpp RGBA,
 /// preserving full 8-bit alpha transparency and downscaling oversized images cleanly.
 fn decode_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Could not read image: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}\n{e}"))?;
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
@@ -2190,7 +2190,7 @@ fn decode_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
             .map_err(|e| format!("WIC memory init failed: {e}"))?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
+            .map_err(|e| format!("{}{e}", i18n::tr().img_bad_file_prefix))?;
         let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
         let mut w = 0u32;
         let mut h = 0u32;
@@ -2500,9 +2500,9 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
         .into_owned();
     let hpath = HSTRING::from(&abs);
     let file = StorageFile::GetFileFromPathAsync(&hpath)
-        .map_err(|e| format!("Could not open PDF file: {e}"))?
+        .map_err(|e| format!("{}{e}", i18n::tr().pdf_open_failed_prefix))?
         .join()
-        .map_err(|e| format!("Could not access PDF file: {e}"))?;
+        .map_err(|e| format!("{}{e}", i18n::tr().pdf_open_failed_prefix))?;
 
     match PdfDocument::LoadFromFileAsync(&file).and_then(|op| op.join()) {
         Ok(doc) => Ok(doc),
@@ -2510,7 +2510,7 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
             let code = err.code().0 as u32;
             let needs_pw = matches!(code, 0x8007_052B | 0x8007_0056 | 0x8007_0005);
             if !needs_pw {
-                return Err(format!("Could not open PDF: {err}"));
+                return Err(format!("{}{err}", i18n::tr().pdf_open_failed_prefix));
             }
             let name = std::path::Path::new(path)
                 .file_name()
@@ -2519,14 +2519,14 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
             let mut prompt_err: Option<String> = None;
             loop {
                 let Some(pw) = dialogs::prompt_password(parent, name, prompt_err.as_deref()) else {
-                    return Err("PDF is password-protected (cancelled).".into());
+                    return Err(i18n::tr().pdf_cancelled.into());
                 };
                 match PdfDocument::LoadFromFileWithPasswordAsync(&file, &HSTRING::from(&pw))
                     .and_then(|op| op.join())
                 {
                     Ok(doc) => return Ok(doc),
                     Err(_) => {
-                        prompt_err = Some("Incorrect password. Please try again.".into());
+                        prompt_err = Some(i18n::tr().pdf_wrong_password.into());
                     }
                 }
             }
@@ -2815,7 +2815,7 @@ pub fn print_document(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result
         st.commit_pending_text(hwnd);
         let page_count = st.page_count() as u32;
         if page_count == 0 || st.doc.is_none() || st.engine.is_none() {
-            return Err(st.error.clone().unwrap_or_else(|| "There are no PDF pages to print.".into()));
+            return Err(st.error.clone().unwrap_or_else(|| i18n::tr().print_no_pages.into()));
         }
 
         let anns = st.annotations.clone();
@@ -3749,7 +3749,7 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(
-            err.contains("nonexistent_renotepad_pdf_dll_17.dll not found"),
+            err.contains("(nonexistent_renotepad_pdf_dll_17.dll)"),
             "unexpected error: {err}"
         );
     }
@@ -3766,7 +3766,7 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(
-            err.contains("RENotepadNonExistentPdfCreateRenderer not found in kernel32.dll"),
+            err.contains("(kernel32.dll: RENotepadNonExistentPdfCreateRenderer)"),
             "unexpected error: {err}"
         );
     }

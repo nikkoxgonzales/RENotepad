@@ -152,12 +152,12 @@ pub fn print(owner: HWND, job: &Job, ask: bool) -> Result<(), String> {
         }
         if PrintDlgW(&mut pd) == 0 {
             discard_dialog_handles(pd.hDevMode, pd.hDevNames);
-            return if CommDlgExtendedError() == 0 { Ok(()) } else { Err("No printer is available.".into()) };
+            return if CommDlgExtendedError() == 0 { Ok(()) } else { Err(crate::i18n::tr().print_no_printer.into()) };
         }
         adopt_handles(ask, pd.hDevMode, pd.hDevNames);
         let hdc = pd.hDC;
         if hdc.is_null() {
-            return Err("Could not open the printer.".into());
+            return Err(crate::i18n::tr().print_cannot_open.into());
         }
         let r = print_dc(hdc, job);
         DeleteDC(hdc);
@@ -205,7 +205,7 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
     if page.bottom - page.top < line_h {
         SelectObject(hdc, old);
         DeleteObject(font);
-        return Err("The page margins leave no room for text.".into());
+        return Err(crate::i18n::tr().print_margins.into());
     }
 
     let name = wide(job.title);
@@ -214,13 +214,13 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
     doc.lpszDocName = name.as_ptr();
     let mut result = Ok(());
     if StartDocW(hdc, &doc) <= 0 {
-        result = Err("Printing could not start.".into());
+        result = Err(crate::i18n::tr().print_cannot_start.into());
     } else {
         let mut rest = job.text;
         let mut n = 1;
         loop {
             if StartPage(hdc) <= 0 {
-                result = Err("Printing failed.".into());
+                result = Err(crate::i18n::tr().print_failed.into());
                 break;
             }
             let title: Vec<u16> = job.title.encode_utf16().collect();
@@ -236,7 +236,7 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
                 DrawTextExW(hdc, rest.as_ptr() as *mut u16, rest.len() as i32, &mut body, flags, &mut params as *mut DRAWTEXTPARAMS); // the API writes uiLengthDrawn
             }
             if EndPage(hdc) <= 0 {
-                result = Err("Printing failed.".into());
+                result = Err(crate::i18n::tr().print_failed.into());
                 break;
             }
             let drawn = params.uiLengthDrawn as usize;
@@ -247,7 +247,7 @@ unsafe fn print_dc(hdc: HDC, job: &Job) -> Result<(), String> {
             n += 1;
         }
         if !end_job(hdc, result.is_ok()) && result.is_ok() {
-            result = Err("Printing failed.".into());
+            result = Err(crate::i18n::tr().print_failed.into());
         }
     }
     SelectObject(hdc, old);
@@ -332,7 +332,7 @@ pub fn print_bgra_image(
     ask: bool,
 ) -> Result<(), String> {
     if width <= 0 || height <= 0 || pbgra_top_down.len() < (width as usize * height as usize * 4) {
-        return Err("There is no image to print.".into());
+        return Err(crate::i18n::tr().print_no_image.into());
     }
     let flat = composite_pbgra_on_white(pbgra_top_down);
     print_pages(owner, title, 1, ask, |_page_idx, _dpi_x, _dpi_y, hdc, rect| {
@@ -356,7 +356,7 @@ where
     F: FnMut(u32, i32, i32, HDC, RECT) -> Result<(), String>,
 {
     if page_count == 0 {
-        return Err("There are no pages to print.".into());
+        return Err(crate::i18n::tr().print_no_pages.into());
     }
     let max_p = page_count.min(u16::MAX as u32) as u16;
     unsafe {
@@ -390,13 +390,13 @@ where
             return if CommDlgExtendedError() == 0 {
                 Ok(())
             } else {
-                Err("No printer is available.".into())
+                Err(crate::i18n::tr().print_no_printer.into())
             };
         }
         adopt_handles(ask, pd.hDevMode, pd.hDevNames);
         let hdc = pd.hDC;
         if hdc.is_null() {
-            return Err("Could not open the printer.".into());
+            return Err(crate::i18n::tr().print_cannot_open.into());
         }
 
         let (from_page, to_page) = if page_count > 1 && (pd.Flags & PD_PAGENUMS) != 0 {
@@ -425,11 +425,11 @@ where
 
         let mut result = Ok(());
         if StartDocW(hdc, &doc) <= 0 {
-            result = Err("Printing could not start.".into());
+            result = Err(crate::i18n::tr().print_cannot_start.into());
         } else {
             for p in from_page..=to_page {
                 if StartPage(hdc) <= 0 {
-                    result = Err("Printing failed.".into());
+                    result = Err(crate::i18n::tr().print_failed.into());
                     break;
                 }
                 if let Err(e) = render_page(p - 1, dpi_x, dpi_y, hdc, page_rect) {
@@ -439,12 +439,12 @@ where
                     break;
                 }
                 if EndPage(hdc) <= 0 {
-                    result = Err("Printing failed.".into());
+                    result = Err(crate::i18n::tr().print_failed.into());
                     break;
                 }
             }
             if !end_job(hdc, result.is_ok()) && result.is_ok() {
-                result = Err("Printing failed.".into());
+                result = Err(crate::i18n::tr().print_failed.into());
             }
         }
         DeleteDC(hdc);

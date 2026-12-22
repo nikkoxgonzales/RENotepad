@@ -173,10 +173,10 @@ impl App {
             .unwrap_or_else(|| dir.to_string_lossy().into_owned());
         let check = |typed: &str| {
             let Some(name) = explorer::valid_name(typed) else {
-                return Err("Enter a valid Windows file name (no \\ / : * ? \" < > | or reserved names).".into());
+                return Err(crate::i18n::tr().name_invalid.into());
             };
             if dir.join(&name).exists() {
-                return Err(format!("\"{name}\" already exists in this folder.")); 
+                return Err(crate::i18n::tr().name_exists.replace("{name}", &name)); 
             }
             Ok(())
         };

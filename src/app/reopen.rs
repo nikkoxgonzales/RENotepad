@@ -58,7 +58,7 @@ impl App {
         let t = match self.closed_tabs.pop(|p| std::path::Path::new(p).is_file()) {
             Reopen::Empty => return,
             Reopen::Gone(p) => {
-                self.error(&format!("Cannot find the {p} file."));
+                self.error(&crate::i18n::tr().msg_file_not_found.replace("{path}", &p));
                 return;
             }
             Reopen::Tab(t) => t,

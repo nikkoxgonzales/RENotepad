@@ -693,7 +693,7 @@ impl Chrome {
         };
         let (name, text) = both.split_once('\n')?;
         let title = match tip_shortcut(hit) {
-            Some(key) => format!("{name} ({key})"),
+            Some(key) => format!("{name} ({})", s.shortcut(key)),
             None => name.to_string(),
         };
         Some(Tip { title, text })

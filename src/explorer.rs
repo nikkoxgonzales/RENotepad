@@ -1074,7 +1074,7 @@ impl Explorer {
     pub fn rename(&mut self, id: isize, typed: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
         let Some(n) = self.nodes.get(&id) else { return Ok(None) };
         let Some(name) = valid_name(typed) else {
-            return Err(BAD_NAME.into());
+            return Err(crate::i18n::tr().name_bad_rename.into());
         };
         if name == n.name {
             return Ok(None);
@@ -1674,7 +1674,7 @@ impl Explorer {
     /// Rename the file of a row after its label edit. Ok(Some((old, new))) when it moved.
     pub fn rename_row(&mut self, row: usize, typed: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
         let Some(old) = self.filter.rows.get(row).cloned() else { return Ok(None) };
-        let Some(name) = valid_name(typed) else { return Err(BAD_NAME.into()) };
+        let Some(name) = valid_name(typed) else { return Err(crate::i18n::tr().name_bad_rename.into()) };
         if old.file_name().is_some_and(|n| n.to_string_lossy() == name) {
             return Ok(None);
         }
@@ -1752,8 +1752,6 @@ fn post<T>(hwnd: usize, msg: u32, b: Box<T>) {
     }
 }
 
-
-const BAD_NAME: &str = "A file name can't be empty, can't be a reserved name like CON or NUL, and can't contain any of these characters:\n\\ / : * ? \" < > |";
 
 /// Move a file or folder. No MOVEFILE_REPLACE_EXISTING: never overwrite a file of that name.
 fn move_path(old: &Path, new: &Path) -> Result<(), String> {

@@ -818,7 +818,7 @@ impl App {
         }
         let tr = crate::i18n::tr();
         let name = self.doc().path.clone().unwrap_or_else(|| tr.untitled.into());
-        let msg = format!("{} {name}?", tr.prompt_save_prefix);
+        let msg = tr.prompt_save.replace("{name}", &name);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_save, IDYES), (tr.dlg_dont_save, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => self.save(),
             IDNO => true,

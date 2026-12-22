@@ -190,7 +190,7 @@ pub const EN: Strings = Strings {
     tree_split_new_pane: "Open in new split pane",
     settings_import_pins: "&Import pinned files from Notepad",
     settings_file_assoc: "File associa&tions...",
-    settings_about_prefix: "&About",
+    settings_about: "&About {app}",
 
     dlg_goto_title: "Go to line",
     dlg_goto_label: "Line number",
@@ -264,10 +264,9 @@ pub const EN: Strings = Strings {
     find_matches_one: "1 match",
     find_matches_many_suffix: "matches",
     find_replaced_one: "Replaced 1 occurrence",
-    find_replaced_prefix: "Replaced",
-    find_replaced_suffix: "occurrences",
+    find_replaced_many: "Replaced {n} occurrences",
     find_invalid_regex_prefix: "Invalid regex:",
-    find_cannot_find_prefix: "Cannot find",
+    find_cannot_find: "Cannot find \"{text}\"",
     find_wrapped_top: "Found next from the top",
     find_wrapped_bottom: "Found next from the bottom",
 
@@ -284,7 +283,7 @@ pub const EN: Strings = Strings {
     assoc_remove: "&Remove",
     assoc_win_defaults: "&Windows Default Apps...",
 
-    prompt_save_prefix: "Do you want to save changes to",
+    prompt_save: "Do you want to save changes to {name}?",
     prompt_create_missing_1: "Cannot find the",
     prompt_create_missing_2: "file.\n\nDo you want to create a new file?",
     prompt_reload_body: "This file has been modified by another program.\nDo you want to reload it?",
@@ -295,7 +294,7 @@ pub const EN: Strings = Strings {
     dlg_import_pins_title: "Import pinned files from Notepad",
     dlg_update_avail_title: "Update available",
     dlg_check_updates_title: "Check for updates",
-    msg_update_avail_1: "is available. You have",
+    msg_update_avail_1: "{app} {new} is available. You have {current}.",
     msg_update_avail_2: "Update now to download, verify, and install automatically.",
     msg_update_up_to_date: "You're up to date.",
     msg_update_failed: "Couldn't check for updates.",
@@ -536,4 +535,94 @@ pub const EN: Strings = Strings {
     prop_not_saved: "Not saved yet",
     prop_rows: "Rows",
     prop_columns: "Columns",
+
+    // Files that are not there, names of new files
+    msg_file_not_found: "Cannot find the {path} file.",
+    msg_recent_removed: "It was removed from the recent files.",
+    msg_cannot_read: "Could not read {path}",
+    name_invalid: "Enter a valid Windows file name (no \\ / : * ? \" < > | or reserved names).",
+    name_exists: "\"{name}\" already exists in this folder.",
+    name_bad_rename: "A file name can't be empty, can't be a reserved name like CON or NUL, and can't contain any of these characters:\n\\ / : * ? \" < > |",
+
+    // The report of the import of pinned files
+    pins_failed: "Couldn't import Notepad's pinned files.",
+    pins_done_one: "Pinned 1 file from Notepad. Right-click {app} on the taskbar to see them.",
+    pins_done_many: "Pinned {n} files from Notepad. Right-click {app} on the taskbar to see them.",
+    pins_already_one: "1 file already pinned.",
+    pins_already_many: "{n} files already pinned.",
+    pins_missing_one: "Skipped 1 file that no longer exist where Notepad last saw them (moved, deleted, or on a drive that isn't connected).",
+    pins_missing_many: "Skipped {n} files that no longer exist where Notepad last saw them (moved, deleted, or on a drive that isn't connected).",
+    pins_none: "Notepad has no pinned files.",
+
+    // File associations
+    assoc_col_ext: "Extension",
+    assoc_col_desc: "Description",
+    assoc_col_status: "Status",
+    assoc_state_default: "Default",
+    assoc_state_registered: "Registered",
+    assoc_state_off: "Off",
+    assoc_custom_ext: "Custom extension",
+    assoc_type_names: "Text document|Log file|Configuration file|Config file|Config file|Markdown document|Comma-separated values|Tab-separated values|JSON document|JSON Lines|Newline-delimited JSON|XML document|YAML document|YAML document|TOML config|Info file|Subtitle file",
+    file_type_name: "Text Document",
+    shell_edit_with: "Edit with {app}",
+
+    // Open and Save dialogs
+    filter_txt: "Text Documents",
+    filter_all: "All Files",
+    filter_pdf: "PDF Documents",
+    filter_img: "Images",
+    filter_bmp: "Bitmap",
+    dlg_encoding: "&Encoding:",
+    enc_auto_detect: "Auto-Detect",
+    enc_utf8_bom: "UTF-8 with BOM",
+
+    // The card before a large or binary file
+    gate_large: "This file is very large and may take a moment to load. Syntax highlighting and JSON auto-formatting will be turned off to keep editing responsive.",
+    gate_binary: "This file is binary or uses an unsupported text encoding, so it will not display cleanly as text. Opening it as text is read-only to prevent corrupting the file.",
+    gate_binary_large: "This file is binary and very large. You can inspect it safely in hex, or open it as read-only text with syntax highlighting turned off.",
+    gate_open_text: "Open as text",
+    gate_open_file: "Open file",
+    gate_close_tab: "Close tab",
+    hex_showing: "Showing first {shown} of {total} ({bytes} bytes total)",
+
+    // Print
+    print_no_printer: "No printer is available.",
+    print_cannot_open: "Could not open the printer.",
+    print_margins: "The page margins leave no room for text.",
+    print_cannot_start: "Printing could not start.",
+    print_failed: "Printing failed.",
+    print_no_image: "There is no image to print.",
+    print_no_pages: "There are no pages to print.",
+
+    // Tables
+    table_rows: "{n} rows",
+    table_rows_matched: "{m} / {n} rows",
+    table_no_match: "No matching rows",
+    table_filter_cue: "Filter rows… (Esc to close)",
+    table_no_rows: "No rows to display.",
+    table_column: "Column {n}",
+
+    // PDF and image errors
+    pdf_unavailable: "PDF viewing is not available on this Windows installation",
+    pdf_open_failed_prefix: "Could not open PDF: ",
+    pdf_cancelled: "PDF is password-protected (cancelled).",
+    pdf_wrong_password: "Incorrect password. Please try again.",
+    pdf_no_page: "There is no PDF page to place the image on.",
+    pdf_write_failed_prefix: "Could not write PDF: ",
+    img_file_empty: "Empty image file.",
+    img_bad_file_prefix: "Unsupported or corrupt image: ",
+    img_nothing_to_save: "There is no image to save.",
+
+    // Update check errors
+    upd_no_release: "No release has been published yet.",
+    upd_rate_limited: "GitHub is limiting requests right now. Try again later.",
+    upd_http: "GitHub answered with HTTP {n}.",
+
+    // Names of keys in shown text. The shortcuts in the menus use the same names
+    key_ctrl: "Ctrl",
+    key_shift: "Shift",
+    key_del: "Del",
+    key_enter: "Enter",
+    key_plus: "Plus",
+    key_minus: "Minus",
 };

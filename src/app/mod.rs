@@ -1226,7 +1226,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
         sep(settings);
-        add(settings, IDM_ABOUT, &format!("{} {APP_NAME}", tr.settings_about_prefix));
+        add(settings, IDM_ABOUT, &tr.settings_about.replace("{app}", APP_NAME));
         ([file, edit, view, settings], recent)
     }
 }
@@ -3223,27 +3223,28 @@ impl App {
             return;
         }
         self.set_message("");
-        let files = |n: u32| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+        let tr = crate::i18n::tr();
+        let count = |n: u32, one: &str, many: &str| if n == 1 { one } else { many }.replace("{n}", &n.to_string()).replace("{app}", APP_NAME);
         let text = match result {
-            None => "Couldn't import Notepad's pinned files.".to_string(),
+            None => tr.pins_failed.to_string(),
             Some(t) => {
                 let mut lines = Vec::new();
                 if t.pinned > 0 {
-                    lines.push(format!("Pinned {} from Notepad. Right-click {APP_NAME} on the taskbar to see them.", files(t.pinned)));
+                    lines.push(count(t.pinned, tr.pins_done_one, tr.pins_done_many));
                 }
                 if t.already > 0 {
-                    lines.push(format!("{} already pinned.", files(t.already)));
+                    lines.push(count(t.already, tr.pins_already_one, tr.pins_already_many));
                 }
                 if t.missing > 0 {
-                    lines.push(format!("Skipped {} that no longer exist where Notepad last saw them (moved, deleted, or on a drive that isn't connected).", files(t.missing)));
+                    lines.push(count(t.missing, tr.pins_missing_one, tr.pins_missing_many));
                 }
                 if lines.is_empty() {
-                    lines.push("Notepad has no pinned files.".into());
+                    lines.push(tr.pins_none.into());
                 }
                 lines.join("\n\n")
             }
         };
-        let tr = crate::i18n::tr(); dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
+        dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
     }
 
     fn sync_update_menu_dot(&mut self) {
@@ -3290,7 +3291,7 @@ impl App {
             (Available { version, tag, url }, true) => {
                 self.update_available = true;
                 self.sync_update_menu_dot();
-                let text = format!("{APP_NAME} {version} {} {current}.\n\n{}", tr.msg_update_avail_1, tr.msg_update_avail_2);
+                let text = format!("{}\n\n{}", tr.msg_update_avail_1.replace("{app}", APP_NAME).replace("{new}", &version).replace("{current}", current), tr.msg_update_avail_2);
                 if dialogs::message_box_with_link(
                     self.hwnd,
                     tr.dlg_update_avail_title,
@@ -4567,7 +4568,7 @@ impl App {
             use std::io::Read;
             let _ = f.take(65536).read_to_end(&mut buf);
         } else {
-            self.error(&format!("Could not read {path}"));
+            self.error(&i18n::tr().msg_cannot_read.replace("{path}", path));
             return false;
         }
         self.clear_image_and_gate();
@@ -4704,7 +4705,7 @@ impl App {
                 if std::path::Path::new(&p).is_file() {
                     self.open_path(&p, None);
                 } else {
-                    self.error(&format!("Cannot find the {p} file."));
+                    self.error(&i18n::tr().msg_file_not_found.replace("{path}", &p));
                 }
             }
             markdown::Target::Details(n) => {
@@ -5113,9 +5114,9 @@ impl App {
             // missing from a folder that is there is removed.
             if p.parent().is_some_and(|d| d.is_dir()) {
                 settings::remove_recent(&path);
-                self.error(&format!("Cannot find the {path} file.\n\nIt was removed from the recent files."));
+                self.error(&format!("{}\n\n{}", i18n::tr().msg_file_not_found.replace("{path}", &path), i18n::tr().msg_recent_removed));
             } else {
-                self.error(&format!("Cannot find the {path} file."));
+                self.error(&i18n::tr().msg_file_not_found.replace("{path}", &path));
             }
             return;
         }

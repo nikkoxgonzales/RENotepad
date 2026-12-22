@@ -407,7 +407,7 @@ fn test_root() -> bool {
 }
 
 fn exts() -> impl Iterator<Item = &'static str> {
-    crate::assoc::BUILTIN_EXTS.iter().map(|(e, _)| *e)
+    crate::assoc::BUILTIN_EXTS.iter().copied()
 }
 
 fn write_registry(reg: &Reg, dir: &Path, exe: &Path, tasks: &Tasks) -> Result<(), String> {
@@ -419,7 +419,7 @@ fn write_registry(reg: &Reg, dir: &Path, exe: &Path, tasks: &Tasks) -> Result<()
     reg.sz(&format!(r"Microsoft\Windows\CurrentVersion\App Paths\{EXE}"), "", &exe_s)?;
 
     let prog = format!(r"Classes\{PROG_ID}");
-    reg.sz(&prog, "", "Text Document")?;
+    reg.sz(&prog, "", i18n::tr().file_type_name)?;
     reg.sz(&prog, "AppUserModelID", jumplist::APP_ID)?;
     let file_icon = crate::assoc::file_icon(&exe_s);
     reg.sz(&format!(r"{prog}\DefaultIcon"), "", &file_icon)?;
@@ -444,7 +444,7 @@ fn write_registry(reg: &Reg, dir: &Path, exe: &Path, tasks: &Tasks) -> Result<()
 
     let edit_with = r"Classes\*\shell\RENotepad";
     if tasks.edit_with {
-        reg.sz(edit_with, "", &format!("Edit with {APP_NAME}"))?;
+        reg.sz(edit_with, "", &i18n::tr().shell_edit_with.replace("{app}", APP_NAME))?;
         reg.sz(edit_with, "Icon", &icon)?;
         reg.sz(&format!(r"{edit_with}\command"), "", &open_cmd)?;
     } else {
@@ -775,7 +775,7 @@ fn initial_plan(o: &Options, offer_pins: bool) -> Plan {
 fn install(plan: &Plan) -> Result<(), String> {
     let dir = &plan.dir;
     if !dir.is_absolute() {
-        return Err(format!("{}: not a full path", dir.display()));
+        return Err(format!("{}: {}", dir.display(), i18n::tr().setup_bad_dir));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     remove_leftovers(dir);

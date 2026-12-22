@@ -111,6 +111,25 @@ macro_rules! strings {
     };
 }
 
+impl Strings {
+    /// An English shortcut such as "Ctrl+Shift+M" with the key names of this language.
+    pub fn shortcut(&self, en: &str) -> String {
+        let keys: Vec<&str> = en
+            .split('+')
+            .map(|k| match k {
+                "Ctrl" => self.key_ctrl,
+                "Shift" => self.key_shift,
+                "Del" => self.key_del,
+                "Enter" => self.key_enter,
+                "Plus" => self.key_plus,
+                "Minus" => self.key_minus,
+                k => k,
+            })
+            .collect();
+        keys.join("+")
+    }
+}
+
 strings! {
     // Menu bar
     menu_file,
@@ -319,7 +338,8 @@ strings! {
     tree_split_new_pane,
     settings_import_pins,
     settings_file_assoc,
-    settings_about_prefix,
+    /// {app} is the name of this app.
+    settings_about,
 
     // Dialogs
     dlg_goto_title,
@@ -399,10 +419,9 @@ strings! {
     find_matches_one,
     find_matches_many_suffix,
     find_replaced_one,
-    find_replaced_prefix,
-    find_replaced_suffix,
+    find_replaced_many,
     find_invalid_regex_prefix,
-    find_cannot_find_prefix,
+    find_cannot_find,
     find_wrapped_top,
     find_wrapped_bottom,
 
@@ -421,7 +440,7 @@ strings! {
     assoc_win_defaults,
 
     // Prompts (save, create, reload, unicode, delete, updates, pins)
-    prompt_save_prefix,
+    prompt_save,
     prompt_create_missing_1,
     prompt_create_missing_2,
     prompt_reload_body,
@@ -678,6 +697,100 @@ strings! {
     prop_not_saved,
     prop_rows,
     prop_columns,
+
+    // Files that are not there, names of new files
+    msg_file_not_found,
+    msg_recent_removed,
+    msg_cannot_read,
+    name_invalid,
+    name_exists,
+    name_bad_rename,
+
+    // The report of the import of pinned files
+    pins_failed,
+    /// {app} is the name of this app.
+    pins_done_one,
+    pins_done_many,
+    pins_already_one,
+    pins_already_many,
+    pins_missing_one,
+    pins_missing_many,
+    pins_none,
+
+    // File associations
+    assoc_col_ext,
+    assoc_col_desc,
+    assoc_col_status,
+    assoc_state_default,
+    assoc_state_registered,
+    assoc_state_off,
+    assoc_custom_ext,
+    /// One name for each of assoc::BUILTIN_EXTS, in its order, with | between them.
+    assoc_type_names,
+    /// The type of a text file in File Explorer.
+    file_type_name,
+    /// The item in the context menu of a file, written by Setup.
+    shell_edit_with,
+
+    // Open and Save dialogs
+    filter_txt,
+    filter_all,
+    filter_pdf,
+    filter_img,
+    filter_bmp,
+    dlg_encoding,
+    enc_auto_detect,
+    enc_utf8_bom,
+
+    // The card before a large or binary file
+    gate_large,
+    gate_binary,
+    gate_binary_large,
+    gate_open_text,
+    gate_open_file,
+    gate_close_tab,
+    hex_showing,
+
+    // Print
+    print_no_printer,
+    print_cannot_open,
+    print_margins,
+    print_cannot_start,
+    print_failed,
+    print_no_image,
+    print_no_pages,
+
+    // Tables
+    table_rows,
+    table_rows_matched,
+    table_no_match,
+    table_filter_cue,
+    table_no_rows,
+    table_column,
+
+    // PDF and image errors
+    pdf_unavailable,
+    pdf_open_failed_prefix,
+    pdf_cancelled,
+    pdf_wrong_password,
+    pdf_no_page,
+    pdf_write_failed_prefix,
+    img_file_empty,
+    img_bad_file_prefix,
+    img_nothing_to_save,
+
+    // Update check errors
+    upd_no_release,
+    upd_rate_limited,
+    upd_http,
+
+    // Names of keys in shown text. The shortcuts in the menus use the same names
+    key_ctrl,
+    key_shift,
+    key_del,
+    key_enter,
+    key_plus,
+    key_minus,
 }
 
 #[cfg(test)]
@@ -884,7 +997,7 @@ mod tests {
             // Pin and Unpin are one menu item that changes its label: one mnemonic.
             assert_eq!(mnemonic(s.file_unpin), mnemonic(s.file_pin), "{lang:?}: file_unpin must keep file_pin's mnemonic");
             assert_ne!(s.tip_pin_jumplist, s.tip_unpin_jumplist, "{lang:?}: pin and unpin tooltips must differ");
-            check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about_prefix)]);
+            check(lang, "top", &[("menu_file", s.menu_file), ("menu_edit", s.menu_edit), ("menu_view", s.menu_view), ("settings gear", s.settings_about)]);
             check(lang, "file", &[("file_new_tab", s.file_new_tab), ("file_new_window", s.file_new_window), ("file_open", s.file_open), ("file_open_folder", s.file_open_folder), ("file_quick_open", s.file_quick_open), ("file_recent", s.file_recent), ("file_save", s.file_save), ("file_save_as", s.file_save_as), ("file_save_all", s.file_save_all), ("file_pin", s.file_pin), ("file_page_setup", s.file_page_setup), ("file_print", s.file_print), ("file_close_tab", s.file_close_tab), ("file_reopen_tab", s.file_reopen_tab), ("file_close_window", s.file_close_window), ("file_exit", s.file_exit), ("file_new_image", s.file_new_image), ("file_new_image_clipboard", s.file_new_image_clipboard), ("file_reveal_explorer", s.file_reveal_explorer), ("file_properties", s.file_properties)]);
             check(lang, "tab", &[("file_close_tab", s.file_close_tab), ("tab_close_others", s.tab_close_others), ("tab_close_right", s.tab_close_right), ("tab_close_left", s.tab_close_left), ("tab_close_all", s.tab_close_all), ("file_reopen_tab", s.file_reopen_tab)]);
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
@@ -892,7 +1005,7 @@ mod tests {
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
             check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_show_arrows", s.view_show_arrows), ("view_auto_complete", s.view_auto_complete), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
-            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about_prefix", s.settings_about_prefix)]);
+            check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about", s.settings_about)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);
             check(lang, "language", &[("settings_lang_auto", s.settings_lang_auto), ("settings_lang_en", s.settings_lang_en), ("settings_lang_zh_cn", s.settings_lang_zh_cn)]);
             check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);

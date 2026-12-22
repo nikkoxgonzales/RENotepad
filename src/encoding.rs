@@ -30,7 +30,7 @@ impl Encoding {
             Encoding::Utf16Le => "UTF-16 LE",
             Encoding::Utf16Be => "UTF-16 BE",
             Encoding::Utf8 => "UTF-8",
-            Encoding::Utf8Bom => "UTF-8 with BOM",
+            Encoding::Utf8Bom => crate::i18n::tr().enc_utf8_bom,
         }
     }
 

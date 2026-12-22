@@ -567,7 +567,7 @@ pub fn parse_csv_tsv(text: &str, path: &str) -> TableModel {
     if max_cols == 0 || (max_cols == 1 && raw_headers[0].trim().is_empty() && sheet.row_count() == 0) {
         return TableModel {
             kind_label,
-            sheets: vec![SheetData::empty("Data".into(), vec!["Column 1".into()])],
+            sheets: vec![SheetData::empty("Data".into(), vec![crate::i18n::tr().table_column.replace("{n}", "1")])],
             active_sheet: 0,
             show_sheet_bar: false,
             footer_summary: None,
@@ -1484,13 +1484,13 @@ impl TableState {
 
             let total = self.model.sheets.get(self.model.active_sheet).map_or(0, |s| s.row_count());
             let label = if self.filter_text.trim().is_empty() {
-                format!("{total} rows")
+                crate::i18n::tr().table_rows.replace("{n}", &total.to_string())
             } else {
                 let matched = self.row_order.len();
                 if matched == 0 {
-                    "No matching rows".to_string()
+                    crate::i18n::tr().table_no_match.to_string()
                 } else {
-                    format!("{matched} / {total} rows")
+                    crate::i18n::tr().table_rows_matched.replace("{m}", &matched.to_string()).replace("{n}", &total.to_string())
                 }
             };
             let mut lrc = RECT {
@@ -2121,7 +2121,7 @@ pub fn open_filter(hwnd: HWND) {
             if !edit.is_null() {
                 SendMessageW(edit, WM_SETFONT, st.font as usize, 0);
                 theme::apply_control(edit, "DarkMode_CFD");
-                let cue = wide("Filter rows… (Esc to close)");
+                let cue = wide(crate::i18n::tr().table_filter_cue);
                 SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
                 SetWindowSubclass(edit, Some(filter_edit_proc), 1, hwnd as usize);
                 st.filter_edit = edit;
@@ -2590,7 +2590,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 SetBkMode(cd.nmcd.hdc, TRANSPARENT as i32);
                                 SetTextColor(cd.nmcd.hdc, tc.muted_text);
                                 let mut msg_rc = empty_rc;
-                                let msg = wide("No rows to display.");
+                                let msg = wide(crate::i18n::tr().table_no_rows);
                                 DrawTextW(
                                     cd.nmcd.hdc,
                                     msg.as_ptr(),

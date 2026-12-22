@@ -37,7 +37,7 @@ fn format_replaced_count(n: usize) -> String {
     if n == 1 {
         tr.find_replaced_one.to_string()
     } else {
-        format!("{} {n} {}", tr.find_replaced_prefix, tr.find_replaced_suffix)
+        tr.find_replaced_many.replace("{n}", &n.to_string())
     }
 }
 
@@ -105,7 +105,7 @@ impl App {
     pub(super) fn not_found(&self) {
         let owner = if self.find_dlg.is_null() { self.hwnd } else { self.find_dlg };
         let tr = crate::i18n::tr();
-        dialogs::message_box(owner, APP_NAME, &format!("{} \"{}\"", tr.find_cannot_find_prefix, self.settings.search), &[(tr.dlg_ok, IDOK)]);
+        dialogs::message_box(owner, APP_NAME, &tr.find_cannot_find.replace("{text}", &self.settings.search), &[(tr.dlg_ok, IDOK)]);
     }
 
     /// F3 / Shift+F3 / Find Next button.
