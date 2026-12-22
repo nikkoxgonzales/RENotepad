@@ -280,6 +280,8 @@ pub fn inline_svg_styles(svg: &str) -> String {
             if decls.is_empty() {
                 continue;
             }
+            // An @import or @charset before the first rule is not a part of its selector.
+            let sel = sel.rsplit(';').next().unwrap_or(sel);
             for s in sel.split(',') {
                 let s = s.trim();
                 if let Some(cls) = s.strip_prefix('.') {
@@ -1242,6 +1244,19 @@ pub fn is_modified(hwnd: HWND) -> bool {
     unsafe { state(hwnd).and_then(|st| st.ed.as_ref()).is_some_and(|e| e.editor.is_modified() || editor::pending(e)) }
 }
 
+/// The picture is not what is on disk (another program changed the file and the
+/// user keeps this one): it counts as an edit until the next Save.
+pub fn mark_unsaved(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd) {
+            if let Some(es) = st.ed.as_deref_mut() {
+                es.editor.mark_unsaved();
+            }
+            notify(hwnd, st);
+        }
+    }
+}
+
 /// Can the Edit menu command run now?
 pub fn can(hwnd: HWND, cmd: EditCmd) -> bool {
     unsafe { state(hwnd).is_some_and(|st| st.ed.is_some() && editor::can(st, cmd)) }
@@ -1535,8 +1550,10 @@ pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<()
         };
         if st.ed.is_some() {
             editor::settle(hwnd, st);
-            let es = st.ed.as_deref_mut().expect("editor");
-            let flat = es.editor.flatten();
+            // Stamp a floating selection on the screen bitmap too, as Save does.
+            st.ed.as_deref_mut().expect("editor").editor.commit_selection();
+            sync(st, None);
+            let flat = st.ed.as_deref_mut().expect("editor").editor.flatten();
             return crate::print::print_bgra_image(owner, title, flat.w, flat.h, &flat.px, ask);
         }
         if st.bitmap.is_null() || st.img_w <= 0 || st.img_h <= 0 {
@@ -1676,7 +1693,7 @@ mod tests {
 
     #[test]
     fn inline_svg_styles_reads_a_cdata_section() {
-        let out = inline_svg_styles("<svg><style><![CDATA[ .a{fill:red} /* it's */ ]]></style><rect class=\"a\"/></svg>");
+        let out = inline_svg_styles("<svg><style><![CDATA[ @import url(x.css); .a{fill:red} /* it's */ ]]></style><rect class=\"a\"/></svg>");
         assert!(out.contains("<rect class=\"a\" style=\"fill:red\"/>"), "{out}");
     }
 

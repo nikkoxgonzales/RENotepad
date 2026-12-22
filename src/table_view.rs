@@ -444,44 +444,33 @@ fn parse_delimited_into_sheet(text: &str, delim: u8) -> (Vec<String>, SheetData)
 
 /// Returns true if a trimmed cell string looks numeric (currency, percent, signed, grouped).
 pub fn is_numeric_cell(s: &str) -> bool {
-    let mut t = s.trim();
-    if t.is_empty() {
-        return false;
-    }
-    for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
-        if let Some(rest) = t.strip_prefix(prefix) {
-            t = rest.trim_start();
-        }
-    }
-    if let Some(rest) = t.strip_suffix('%') {
-        t = rest.trim_end();
-    }
-    if t.is_empty() {
-        return false;
-    }
+    let (_, t) = strip_number(s);
     let mut digits = 0usize;
-    let mut dots = 0usize;
     for b in t.bytes() {
         match b {
             b'0'..=b'9' => digits += 1,
-            b'.' => dots += 1,
-            b',' => {}
+            b'.' | b',' => {}
             b'e' | b'E' | b'+' | b'-' if digits > 0 => {}
             _ => return false,
         }
     }
-    digits > 0 && dots <= 1
+    digits > 0 && (t.bytes().filter(|&b| b == b'.').count() <= 1 || dot_groups(t))
 }
 
-/// Splits sign, currency and percent off a numeric-looking cell: (negative, the digits).
+/// "1.234.567" or "1.234.567,89": the dots stand before groups of three digits.
+fn dot_groups(t: &str) -> bool {
+    let whole = t.split_once(',').map_or(t, |(w, _)| w);
+    whole.contains('.') && whole.split('.').skip(1).all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Splits signs, currency and percent off a numeric-looking cell, in any order
+/// ("-$5", "$-5"): (negative, the digits).
 fn strip_number(s: &str) -> (bool, &str) {
     let mut t = s.trim();
     let mut neg = false;
-    for prefix in ["$", "€", "£", "¥", "₱", "+", "-"] {
-        if let Some(rest) = t.strip_prefix(prefix) {
-            neg ^= prefix == "-";
-            t = rest.trim_start();
-        }
+    while let Some(c) = t.chars().next().filter(|c| "$€£¥₱+-".contains(*c)) {
+        neg ^= c == '-';
+        t = t[c.len_utf8()..].trim_start();
     }
     (neg, t.strip_suffix('%').map_or(t, str::trim_end))
 }
@@ -498,16 +487,33 @@ fn has_decimal_comma(s: &str) -> bool {
 /// decimal_comma: the column writes 1.234,56 for 1,234.56.
 fn parse_sort_number(s: &str, decimal_comma: bool) -> Option<f64> {
     let (neg, t) = strip_number(s);
+    // The sizes of a ZIP listing (gate::format_size).
+    let (t, unit) = [(" B", 1.0), (" KB", 1024.0), (" MB", 1048576.0), (" GB", 1073741824.0)]
+        .into_iter()
+        .find_map(|(u, n)| Some((t.strip_suffix(u)?, n)))
+        .unwrap_or((t, 1.0));
     let v: f64 = if decimal_comma && t.contains(',') {
         t.replace('.', "").replace(',', ".").parse().ok()?
-    } else if decimal_comma && t.split_once('.').is_some_and(|(_, f)| f.len() == 3) {
+    } else if dot_groups(t) && (decimal_comma || t.matches('.').count() > 1) {
         t.replace('.', "").parse().ok()?
     } else if t.contains(',') {
         t.replace(',', "").parse().ok()?
     } else {
         t.parse().ok()?
     };
-    Some(if neg { -v } else { v })
+    Some(if neg { -v } else { v } * unit)
+}
+
+/// The seconds of a duration as write_excel_datetime shows it ("36:00:00", "-01:30:00").
+fn parse_duration(s: &str) -> Option<i64> {
+    let (neg, t) = s.trim().strip_prefix('-').map_or((false, s.trim()), |t| (true, t));
+    let mut parts = t.split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || m.len() != 2 || sec.len() != 2 {
+        return None;
+    }
+    let total = h.parse::<u32>().ok()? as i64 * 3600 + m.parse::<u32>().ok()? as i64 * 60 + sec.parse::<u32>().ok()? as i64;
+    Some(if neg { -total } else { total })
 }
 
 fn detect_right_align_sheet(col_count: usize, sheet: &SheetData) -> Vec<bool> {
@@ -701,6 +707,8 @@ fn sheet_prealloc_capacities(data_rows: usize, w: usize) -> (usize, usize, usize
 
 fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> SheetData {
     let (h, w) = range.get_size();
+    // The range starts at the first used cell: its first column can be C.
+    let col0 = range.start().map_or(0, |(_, c)| c as usize);
     if h == 0 || w == 0 {
         return SheetData::empty(name, vec!["A".into()]);
     }
@@ -734,7 +742,7 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
         for (c, s) in first_strs.into_iter().enumerate() {
             let t = s.trim();
             if t.is_empty() {
-                sheet.headers.push(excel_col_name(c));
+                sheet.headers.push(excel_col_name(col0 + c));
             } else if t.len() == s.len() {
                 sheet.headers.push(s);
             } else {
@@ -742,7 +750,7 @@ fn sheet_from_range(name: String, range: &calamine::Range<calamine::Data>) -> Sh
             }
         }
     } else {
-        sheet.headers = (0..w).map(excel_col_name).collect();
+        sheet.headers = (col0..col0 + w).map(excel_col_name).collect();
         for s in &first_strs {
             sheet.arena.push_str(s);
             sheet.finish_cell();
@@ -940,6 +948,8 @@ fn build_sorted_order(sheet: &SheetData, col: usize, dir: SortDir) -> Vec<u32> {
 fn sort_rows(sheet: &SheetData, order: &mut [u32], col: usize, dir: SortDir) {
     let numeric = sheet.right_align.get(col).copied().unwrap_or(false);
     let decimal_comma = numeric && (0..sheet.row_count()).any(|r| sheet.cell(r, col).is_some_and(|c| is_numeric_cell(c) && has_decimal_comma(c)));
+    // A column of durations only: as text, 100:00:00 comes before 36:00:00.
+    let durations = !numeric && (0..sheet.row_count()).all(|r| sheet.cell(r, col).is_none_or(|c| c.trim().is_empty() || parse_duration(c).is_some()));
     order.sort_by(|&a, &b| {
         let sa = sheet.cell(a as usize, col).unwrap_or("");
         let sb = sheet.cell(b as usize, col).unwrap_or("");
@@ -950,6 +960,8 @@ fn sort_rows(sheet: &SheetData, order: &mut [u32], col: usize, dir: SortDir) {
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => cmp_ascii_ci(sa, sb),
             }
+        } else if durations {
+            parse_duration(sa).cmp(&parse_duration(sb))
         } else {
             cmp_ascii_ci(sa, sb)
         };
@@ -2788,6 +2800,9 @@ David,50,Davao
     fn sort_reads_a_decimal_comma() {
         let order = |csv: &str| build_sorted_order(&parse_csv_tsv(csv, "t.csv").sheets[0], 0, SortDir::Asc);
         assert_eq!(order("v;n\n12,5;a\n2,25;b\n1.234,56;c\n1,500;d\n"), vec![3, 1, 0, 2]);
+        assert_eq!(order("v;n\n12.000.000,00;a\n9.500.000,00;b\n1.234.567,89;c\n2.000.000;d\n"), vec![2, 3, 1, 0]);
+        assert_eq!(order("v;n\n$100;a\n-$5.00;b\n$-7;c\n"), vec![2, 1, 0]);
+        assert_eq!(order("v;n\n100:00:00;a\n36:00:00;b\n-01:00:00;c\n"), vec![2, 1, 0]);
         assert_eq!(order("v;n\n12,500;a\n2;b\n1,250.5;c\n"), vec![1, 2, 0]);
     }
 
@@ -2806,6 +2821,27 @@ David,50,Davao
         assert_eq!(show(43830.0, DateTime, true), "2024-01-01");
         assert_eq!(show(43830.5, DateTime, true), "2024-01-01 12:00:00");
         assert_eq!(show(1.0, DateTime, true), "1904-01-02");
+    }
+
+    #[test]
+    fn zip_sizes_sort_by_size() {
+        let mut sheet = SheetData::empty("Archive".into(), vec!["Size".into()]);
+        for size in [1_258_291u64, 900, 10_240] {
+            sheet.arena.push_str(&gate::format_size(size));
+            sheet.finish_cell();
+            sheet.finish_row();
+        }
+        sheet.right_align = vec![true];
+        assert_eq!(build_sorted_order(&sheet, 0, SortDir::Asc), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn column_letters_start_at_the_first_used_column() {
+        let mut range = calamine::Range::new((4, 2), (5, 3));
+        for (r, c) in [(4, 2), (4, 3), (5, 2), (5, 3)] {
+            range.set_value((r, c), calamine::Data::Int(1));
+        }
+        assert_eq!(sheet_from_range("S".into(), &range).headers, ["C", "D"]);
     }
 
     #[test]

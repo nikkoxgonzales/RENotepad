@@ -1900,7 +1900,7 @@ impl App {
 
     /// The live preview split can show tab `i`: its editor holds the text.
     fn live_preview_fits(&self, i: usize) -> bool {
-        matches!(self.docs[i].kind, DocKind::Text | DocKind::Markdown | DocKind::Rtf)
+        self.docs[i].gate.is_null() && matches!(self.docs[i].kind, DocKind::Text | DocKind::Markdown | DocKind::Rtf)
     }
 
     /// The live preview split ends for tab `i`: its preview pane goes. An RTF
@@ -2497,7 +2497,8 @@ impl App {
             None
         } else if let Some(kind) = self.docs.get(self.cur).and_then(|d| d.image_kind) {
             if !self.image_view().is_null() {
-                Some(if kind.is_svg() { ModeButton::ViewCode } else { ModeButton::ViewHex })
+                let packed = self.doc().path.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".svgz"));
+                Some(if kind.is_svg() && !packed { ModeButton::ViewCode } else { ModeButton::ViewHex })
             } else {
                 Some(ModeButton::ViewImage)
             }
@@ -3659,6 +3660,7 @@ impl App {
                     d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
                     d.shadow = utf16;
                     d.hist.reset();
+                    d.hist.forget_saved(); // the draft is not the text on disk: undo never makes it saved
                     d.rev = 1;
                     d.detect_indent(def);
                     d.saved_session_rev = 1;
@@ -3904,12 +3906,12 @@ impl App {
         let prev_cur = self.cur;
         self.cur = i;
         if self.view_split.is_markdown_live() && !self.live_preview_fits(i) {
-            // A viewer takes the whole place: the split ends, and the texts lose
-            // the preview pane that it gave them.
+            // A viewer takes the whole place: the split ends, and each tab loses
+            // the preview pane that it gave them. Only a Word tab's is its viewer.
             unsafe { KillTimer(self.hwnd, LIVE_PREVIEW_TIMER) };
             self.view_split.close();
             for k in 0..self.docs.len() {
-                if self.live_preview_fits(k) {
+                if self.docs[k].kind != DocKind::Docx {
                     self.drop_live_preview(k);
                 }
             }
@@ -6642,7 +6644,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_COPYDATA => {
             if lparam != 0 {
                 let cds = &*(lparam as *const COPYDATASTRUCT);
-                if cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                // During a dialog the answer belongs to the tab that asked, so no other tab may
+                // come to the front: the sender opens a window of its own.
+                if windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(payload) = ipc::decode_payload(bytes) {
                         let forced = if payload.force_ansi {
@@ -6729,6 +6733,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 KillTimer(hwnd, AUTOSAVE_TIMER);
                 a.flush_session();
+                // The session could not be written (disk full, no access): ask about the texts too.
+                if a.session_dirty && !a.confirm_close(true) {
+                    return 0;
+                }
                 a.quit();
             } else if a.confirm_close(true) {
                 a.quit();

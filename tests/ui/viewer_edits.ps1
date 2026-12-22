@@ -4,7 +4,9 @@
 #     session keeps unsaved CSV and RTF text;
 #   - a restored draft asks before Save replaces a file that changed meanwhile;
 #   - SVG code with unsaved edits asks before the picture shows;
-#   - a viewer opened in the live Markdown split ends the split;
+#   - a viewer or a large file card opened in the live Markdown split ends the split;
+#   - a restored draft stays when the app starts with a file, and undo never makes it "saved";
+#   - a reload shows in both panes of one file; a file sent during a question opens elsewhere;
 #   - Follow tail shows new rows of a CSV; PDF Save asks about an outside change;
 #   - Save of an image with no edits writes nothing; undo during a curve drops only it;
 #   - a folder argument wins over the folder of the last session.
@@ -120,6 +122,44 @@ try {
   [Ipc]::Open($m, $md); Check 'live split: the text is back, with no split' (Wait-View $m 'text') 'text'
   Close-App
 
+  # Each viewer as the first one in the split, and a card.
+  [IO.File]::WriteAllBytes((Join-Path $Fix 'data-small.bin'), [byte[]](0..255))
+  foreach ($k in @(@{ F = 'docx-small.docx'; V = 'preview' }, @{ F = 'csv-small.csv'; V = 'table'; Raw = 1 }, @{ F = 'pdf-small.pdf'; V = 'pdf' }, @{ F = 'data-small.bin'; V = 'gate' })) {
+    Settings 0; $m = Open $md; Show-Ghost $m; Cmd $m 80; [Ipc]::Open($m, (Copy-Fixture $k.F))
+    Check "live split, then $($k.F): its viewer" (Wait-View $m $k.V) $k.V
+    Check "live split, then $($k.F): no empty editor" ([Q]::VisibleEdit($m)) 0
+    if ($k.V -ne 'preview') { Check "live split, then $($k.F): no stray preview" ([T.VR]::Find($m, 'RICHEDIT50W', $false)) 0 }
+    else { Check 'live split, then DOCX: its text shows' ((Text ([T.VR]::Find($m, 'RICHEDIT50W', $true))).Length -gt 100) $true }
+    if ($k.Raw) { Cmd $m 54; Check 'live split, then CSV: the text shows' (Wait-View $m 'text') 'text' }
+    Close-App
+  }
+  # RTF stays in the split, as RTF.
+  Settings 0; $m = Open $md; Show-Ghost $m; Cmd $m 80; [Ipc]::Open($m, (Copy-Fixture 'rtf-small.rtf')); Start-Sleep -Milliseconds 500
+  $t = Text ([T.VR]::Find($m, 'RICHEDIT50W', $true)); Check 'live split, then RTF: the preview is not its code' "$($t.Length -gt 20) $($t.Contains('\rtf1'))" 'True False'
+  Close-App
+
+  # A draft from the session, and a start with another file.
+  Settings 1; $f = Join-Path $Dir 'draft.txt'; $g = Join-Path $Dir 'other.txt'; [IO.File]::WriteAllText($f, 'disk'); [IO.File]::WriteAllText($g, 'other')
+  $m = Open $f; Show-Ghost $m; Type-Text (Editor $m) 'draft '; [void](Close-Quiet $m); Close-App
+  $m = Open $g; Show-Ghost $m; Check 'a start with a file shows the file' (Text ([Q]::VisibleEdit($m))) 'other'
+  $tabs = [int64][Q]::SendMessageW($m, 0x8000 + 71, [IntPtr]3, [IntPtr]0); Check 'a start with a file keeps the draft in its tab' $tabs 2
+  [Ipc]::Open($m, $f); Start-Sleep -Milliseconds 500; $e = [Q]::VisibleEdit($m); Check 'the draft is there' (Text $e) 'draft disk'
+  Type-Text $e 'x'; Cmd $m 16; Check 'undo gives the draft back' (Text $e) 'draft disk'
+  Check 'the draft keeps its unsaved mark after undo' ((Title $m).StartsWith('*')) $true
+  # A second start sends a file while the close question shows.
+  [Q]::PostMessageW($m, $WM_COMMAND, [IntPtr]10, [IntPtr]0) | Out-Null; $d = Dialog 30
+  [Ipc]::Open($m, (Copy-Fixture 'csv-small.csv')); Answer $d $YES
+  Check 'the question saves the tab that asked' ([IO.File]::ReadAllText($f)) 'draft disk'
+  Close-App
+
+  # One file in two panes: a reload shows in both.
+  Settings 0; $f = Join-Path $Dir 'both.txt'; [IO.File]::WriteAllText($f, 'old'); $m = Open $f; Show-Ghost $m; Cmd $m 81; Cmd $m 60
+  $g = Join-Path $Dir 'both-new.txt'; [IO.File]::WriteAllText($g, 'new text'); Replace-File $f $g; Start-Sleep -Milliseconds 1800
+  $script:texts = @(); [Q]::EnumChildWindows($m, { param($h, $l) $c = New-Object Text.StringBuilder 64; [void][Q]::GetClassNameW($h, $c, 64)
+    if ("$c" -eq 'Edit' -and ([Q]::GetWindowLongPtrW($h, -16).ToInt64() -band 0x10000000)) { $script:texts += Text $h }; $true }, [IntPtr]::Zero) | Out-Null
+  Check 'two panes of one file: both show the new text' ($texts -join '|') 'new text|new text'
+  Close-App
+
   # Follow tail on a CSV table.
   Settings 0; $f = Copy-Fixture 'csv-small.csv'; $m = Open $f; Show-Ghost $m; [void](Wait-View $m 'table'); $before = Rows $m
   Cmd $m 60; Replace-File $f (Join-Path $New 'csv-typical.csv'); for ($i = 0; $i -lt 40 -and (Rows $m) -le $before; $i++) { Start-Sleep -Milliseconds 100 }
@@ -145,6 +185,15 @@ try {
   Check 'image: typed text shows the unsaved mark' ((Title $m).StartsWith('*')) $true
   Check 'image: typed text asks at close' (Close-Asks $m) $true
   Cmd $m 4; Cancel-All; Check 'image: Save stamps and writes the text' ((Hash $f) -ne $h) $true
+  # The middle button in a stroke: the stroke stays one edit.
+  V 1 2 | Out-Null; $a = V 17 (100 -bor (90 -shl 16)); $b = V 17 (160 -bor (90 -shl 16)); Mouse 0x201 $a; Mouse 0x200 $b; Mouse 0x207 $b; Mouse 0x202 $b; Mouse 0x202 $b; Start-Sleep -Milliseconds 300
+  Check 'image: a middle click in a stroke keeps the edit' ((Title $m).StartsWith('*')) $true
+  Cmd $m 4; Cancel-All
+  # Another program writes the file, and the user keeps this picture.
+  $o = Join-Path $Dir 'other.jpg'; Copy-Item (Join-Path $Fix 'image-small.png') $o; Replace-File $f $o; $h = Hash $f
+  [Q]::PostMessageW($m, 0x1C, [IntPtr]1, [IntPtr]::Zero) | Out-Null; $d = Dialog 30; Answer $d $NO
+  Check 'image: Keep mine is an unsaved picture' (Close-Asks $m) $true
+  Cmd $m 4; Cancel-All; Check 'image: Save after Keep mine writes it' ((Hash $f) -ne $h) $true
   Close-App
 
   # A folder argument against the folder of the last session.

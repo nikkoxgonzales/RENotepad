@@ -220,6 +220,10 @@ fn flatten_table(table: Table) -> impl Iterator<Item = Paragraph> {
     })
 }
 
+/// Elements whose text or format does not show: the copy of a drawing for old programs, and the
+/// old place and the old format of a tracked change (a deleted text has its own w:delText).
+const SKIPPED: [&str; 4] = ["mc:Fallback", "w:moveFrom", "w:rPrChange", "w:pPrChange"];
+
 fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>), String> {
     let mut reader = Reader::from_str(xml);
     let mut paragraphs: Vec<Paragraph> = Vec::new();
@@ -230,8 +234,8 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
     let mut open_tables: Vec<OpenTable> = Vec::new();
     let mut in_text = false;
     let mut in_num_pr = false;
-    // Depth inside mc:Fallback, which repeats the text of mc:Choice for old programs.
-    let mut fallback = 0usize;
+    // Depth inside an element that does not show: SKIPPED.
+    let mut skip = 0usize;
 
     loop {
         let event = reader
@@ -239,9 +243,9 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
             .map_err(|e| format!("{}{e}", crate::i18n::tr().docx_parse_xml_failed_prefix))?;
         match &event {
             Event::Eof => break,
-            Event::Start(e) if e.name().as_ref() == "mc:Fallback" => fallback += 1,
-            Event::End(e) if e.name().as_ref() == "mc:Fallback" => fallback = fallback.saturating_sub(1),
-            _ if fallback > 0 => {}
+            Event::Start(e) if SKIPPED.contains(&e.name().as_ref()) => skip += 1,
+            Event::End(e) if SKIPPED.contains(&e.name().as_ref()) => skip = skip.saturating_sub(1),
+            _ if skip > 0 => {}
             Event::Start(e) | Event::Empty(e) => {
                 let opens = matches!(event, Event::Start(_));
                 let val = || attr_val(e, ":val").or_else(|| attr_val(e, "val"));
@@ -288,6 +292,7 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
                                     "w:u" => r.underline = flag_enabled(e),
                                     "w:br" | "w:cr" if !opens => r.text.push('\n'),
                                     "w:tab" if !opens => r.text.push('\t'),
+                                    "w:noBreakHyphen" if !opens => r.text.push('\u{2011}'),
                                     _ => {}
                                 }
                             }
@@ -355,78 +360,37 @@ fn parse_paragraphs_and_tables(xml: &str) -> Result<(Vec<Paragraph>, Vec<Table>)
     Ok((paragraphs, tables))
 }
 
-fn parse_numbering(xml: &str) -> HashMap<i64, ListType> {
-    let mut abstract_types: HashMap<i64, ListType> = HashMap::new();
+/// The list type of each (numId, level).
+fn parse_numbering(xml: &str) -> HashMap<(i64, i64), ListType> {
+    let mut types: HashMap<(i64, i64), ListType> = HashMap::new(); // (abstractNumId, level)
     let mut num_to_abstract: HashMap<i64, i64> = HashMap::new();
     let mut reader = Reader::from_str(xml);
-
     let mut cur_abstract: Option<i64> = None;
+    let mut cur_level = 0i64;
     let mut cur_num: Option<i64> = None;
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                "w:abstractNum" => {
-                    cur_abstract = attr_val(e, ":abstractNumId")
-                        .or_else(|| attr_val(e, "abstractNumId"))
-                        .and_then(|v| v.parse().ok());
-                }
-                "w:num" => {
-                    cur_num = attr_val(e, ":numId")
-                        .or_else(|| attr_val(e, "numId"))
-                        .and_then(|v| v.parse().ok());
-                }
-                "w:numFmt" => {
-                    if let Some(aid) = cur_abstract {
-                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            abstract_types.entry(aid).or_insert_with(|| {
-                                if fmt.eq_ignore_ascii_case("bullet") {
-                                    ListType::Bullet
-                                } else {
-                                    ListType::Numbered
-                                }
-                            });
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
+                let number = |name: &str| attr_val(e, name).and_then(|v| v.parse::<i64>().ok());
+                match e.name().as_ref() {
+                    "w:abstractNum" => cur_abstract = number("abstractNumId"),
+                    "w:lvl" => cur_level = number("ilvl").unwrap_or(0),
+                    "w:num" => cur_num = number("numId"),
+                    "w:numFmt" => {
+                        if let (Some(aid), Some(fmt)) = (cur_abstract, attr_val(e, "val")) {
+                            let bullet = fmt.eq_ignore_ascii_case("bullet");
+                            types.insert((aid, cur_level), if bullet { ListType::Bullet } else { ListType::Numbered });
                         }
                     }
-                }
-                "w:abstractNumId" => {
-                    if let Some(nid) = cur_num {
-                        if let Some(aid) = attr_val(e, ":val")
-                            .or_else(|| attr_val(e, "val"))
-                            .and_then(|v| v.parse().ok())
-                        {
+                    "w:abstractNumId" => {
+                        if let (Some(nid), Some(aid)) = (cur_num, number("val")) {
                             num_to_abstract.insert(nid, aid);
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                "w:numFmt" => {
-                    if let Some(aid) = cur_abstract {
-                        if let Some(fmt) = attr_val(e, ":val").or_else(|| attr_val(e, "val")) {
-                            abstract_types.entry(aid).or_insert_with(|| {
-                                if fmt.eq_ignore_ascii_case("bullet") {
-                                    ListType::Bullet
-                                } else {
-                                    ListType::Numbered
-                                }
-                            });
-                        }
-                    }
-                }
-                "w:abstractNumId" => {
-                    if let Some(nid) = cur_num {
-                        if let Some(aid) = attr_val(e, ":val")
-                            .or_else(|| attr_val(e, "val"))
-                            .and_then(|v| v.parse().ok())
-                        {
-                            num_to_abstract.insert(nid, aid);
-                        }
-                    }
-                }
-                _ => {}
-            },
+            }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
                 "w:abstractNum" => cur_abstract = None,
                 "w:num" => cur_num = None,
@@ -439,8 +403,7 @@ fn parse_numbering(xml: &str) -> HashMap<i64, ListType> {
 
     let mut defs = HashMap::new();
     for (nid, aid) in num_to_abstract {
-        let lt = abstract_types.get(&aid).copied().unwrap_or(ListType::Bullet);
-        defs.insert(nid, lt);
+        defs.extend(types.iter().filter(|((a, _), _)| *a == aid).map(|((_, lvl), t)| ((nid, *lvl), *t)));
     }
     defs
 }
@@ -456,7 +419,7 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                "w:footnote" => {
+                "w:footnote" | "w:endnote" => {
                     let kind = attr_val(e, ":type").or_else(|| attr_val(e, "type"));
                     if !matches!(kind.as_deref(), Some("separator" | "continuationSeparator")) {
                         cur_note = Some(Note::default());
@@ -497,7 +460,7 @@ fn parse_footnotes(xml: &str) -> Vec<Note> {
                         }
                     }
                 }
-                "w:footnote" => {
+                "w:footnote" | "w:endnote" => {
                     if let Some(n) = cur_note.take() {
                         if n.paragraphs.iter().any(|p| !p.to_text().trim().is_empty()) {
                             notes.push(n);
@@ -526,7 +489,7 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
     let mut counters: HashMap<(i64, i64), u32> = HashMap::new();
     for p in &paragraphs {
         if let (Some(num_id), Some(lvl)) = (p.numbering_id, p.numbering_level) {
-            let list_type = numbering_defs.get(&num_id).copied().unwrap_or(ListType::Bullet);
+            let list_type = numbering_defs.get(&(num_id, lvl)).copied().unwrap_or(ListType::Bullet);
             let number = if list_type == ListType::Numbered {
                 // An item starts the numbers of its deeper levels again.
                 counters.retain(|&(id, l), _| id != num_id || l <= lvl);
@@ -550,9 +513,10 @@ pub fn parse_docx_reader<R: Read + Seek>(reader: R) -> Result<Document, String> 
         }
     }
 
-    let footnotes = read_zip_entry(&mut archive, "word/footnotes.xml")
-        .map(|xml| parse_footnotes(&xml))
-        .unwrap_or_default();
+    let mut footnotes = Vec::new();
+    for name in ["word/footnotes.xml", "word/endnotes.xml"] {
+        footnotes.extend(read_zip_entry(&mut archive, name).map(|xml| parse_footnotes(&xml)).unwrap_or_default());
+    }
 
     Ok(Document { paragraphs, tables, lists, headers, footnotes })
 }
@@ -966,7 +930,7 @@ mod tests {
         assert_eq!(doc.tables[0].rows[0].cells[0].paragraphs[0].to_text(), "Cell A");
     }
 
-    /// Parses body as word/document.xml, with a decimal list 1.
+    /// Parses body as word/document.xml, with list 1 (decimal, decimal, bullet) and one endnote.
     fn doc_of(body: &str) -> Document {
         let mut buf = Cursor::new(Vec::new());
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -974,7 +938,9 @@ mod tests {
         zw.start_file("word/document.xml", opts).unwrap();
         write!(zw, "<w:document><w:body>{body}</w:body></w:document>").unwrap();
         zw.start_file("word/numbering.xml", opts).unwrap();
-        zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#).unwrap();
+        zw.write_all(br#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#).unwrap();
+        zw.start_file("word/endnotes.xml", opts).unwrap();
+        zw.write_all(b"<w:endnotes><w:endnote w:id=\"1\"><w:p><w:r><w:t>the end</w:t></w:r></w:p></w:endnote></w:endnotes>").unwrap();
         zw.finish().unwrap();
         parse_docx_reader(buf).unwrap()
     }
@@ -1019,6 +985,26 @@ mod tests {
         let numbers: Vec<&str> = doc.lists.iter().map(|l| l.number.as_deref().unwrap()).collect();
         assert_eq!(numbers, ["1", "1", "2", "2", "1"]);
         assert_eq!(doc.paragraphs[5].numbering_id, None);
+    }
+
+    #[test]
+    fn a_tracked_change_shows_the_new_place_and_format() {
+        let doc = doc_of(
+            "<w:p><w:moveFrom><w:r><w:t>moved</w:t></w:r></w:moveFrom></w:p>\
+             <w:p><w:pPr><w:pStyle w:val=\"Heading2\"/><w:pPrChange><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr></w:pPrChange></w:pPr>\
+             <w:moveTo><w:r><w:rPr><w:rPrChange><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr><w:t>moved</w:t></w:r></w:moveTo></w:p>",
+        );
+        assert_eq!(doc.paragraphs[0].to_text(), "");
+        assert_eq!((doc.paragraphs[1].to_text().as_str(), doc.paragraphs[1].style.as_deref()), ("moved", Some("Heading2")));
+        assert!(!doc.paragraphs[1].runs[0].bold);
+    }
+
+    #[test]
+    fn a_bullet_level_an_endnote_and_a_fixed_hyphen_show() {
+        let doc = doc_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"2\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>");
+        assert_eq!(doc.lists[0].list_type, ListType::Bullet);
+        assert_eq!(doc.paragraphs[0].to_text(), "555\u{2011}1234");
+        assert_eq!(doc.footnotes[0].paragraphs[0].to_text(), "the end");
     }
 
     #[test]

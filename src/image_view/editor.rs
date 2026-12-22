@@ -952,8 +952,8 @@ unsafe fn ribbon_click(hwnd: HWND, st: &mut State, hit: Hit, at: RECT, right: bo
             if es(st).editor.crop_to_selection() {
                 st.pan_x = 0.0;
                 st.pan_y = 0.0;
-                changed(hwnd, st, None);
             }
+            changed(hwnd, st, None); // also with no crop: the selection is stamped
         }
         Hit::Resize => resize_with_dialog(hwnd, st),
         Hit::Rotate => {
@@ -1163,9 +1163,9 @@ pub fn can(st: &mut State, cmd: EditCmd) -> bool {
     }
 }
 
-/// Text, a curve or a polygon waits to be stamped: Save would write it.
+/// Text, a curve, a polygon or a stroke is not finished: Save would write it.
 pub fn pending(es: &EditState) -> bool {
-    es.curve.is_some() || es.poly.is_some() || (!es.text_box.is_null() && !dialogs::get_text(es.text_box).trim().is_empty())
+    es.curve.is_some() || es.poly.is_some() || es.editor.in_op() || (!es.text_box.is_null() && !dialogs::get_text(es.text_box).trim().is_empty())
 }
 
 /// Before Save, zoom or a tab switch: stamp text and pending shapes.
@@ -1288,6 +1288,8 @@ unsafe fn commit_text(hwnd: HWND, st: &mut State, keep: bool) {
     if keep && !text.trim().is_empty() {
         let d = e.editor.draw_text(r, &text, px, color);
         changed(hwnd, st, Some(d));
+    } else {
+        notify(hwnd, st); // the unsaved mark goes with the text
     }
     SetFocus(hwnd);
 }
@@ -1341,6 +1343,10 @@ unsafe fn preview_poly(st: &mut State) -> Rect {
 
 unsafe fn button_down(hwnd: HWND, st: &mut State, x: i32, y: i32, right: bool, dbl: bool) {
     SetFocus(hwnd);
+    // A second button during a drag: the drag goes on, and its operation stays one step.
+    if !matches!(es(st).drag, Drag::None) {
+        return;
+    }
     if let Some(hit) = hit_test(hwnd, es(st), x, y) {
         if let Hit::Panel(p) = hit {
             if !right {
@@ -1619,6 +1625,7 @@ unsafe fn button_up(hwnd: HWND, st: &mut State) {
             }
             notify(hwnd, st);
         }
+        Drag::Poly => notify(hwnd, st),
         _ => {}
     }
 }
@@ -1729,8 +1736,10 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_MBUTTONDOWN => {
-            es(st).drag = Drag::Pan(x, y);
-            SetCapture(hwnd);
+            if matches!(es(st).drag, Drag::None) {
+                es(st).drag = Drag::Pan(x, y);
+                SetCapture(hwnd);
+            }
             Some(0)
         }
         WM_MOUSEMOVE => {

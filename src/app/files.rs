@@ -20,16 +20,15 @@ impl App {
         }
         let p = path.to_string_lossy().into_owned();
         if path.exists() {
-            self.load(&p, forced);
+            // In a tab of its own: the active tab can hold a draft that the session gave back.
+            self.open_path(&p, forced);
             return;
         }
         let tr = crate::i18n::tr();
         let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
-                Ok(_) => {
-                    self.load(&p, forced);
-                }
+                Ok(_) => self.open_path(&p, forced),
                 Err(e) => self.error(&format!("{p}\n{e}")),
             },
             IDCANCEL => unsafe {
@@ -131,8 +130,13 @@ impl App {
 
     /// Back to a bare editor. Only after the new file is read: a tab that lost
     /// its viewer but kept its path would save its empty editor over the file.
+    /// The caller shows the tab again (switch_to) when its new content is in.
     fn clear_views(&mut self) {
-        self.set_preview(false);
+        // Cleared first: destroying the focused preview sends WM_SETFOCUS, which focuses view().
+        let p = std::mem::replace(&mut self.doc_mut().preview, std::ptr::null_mut());
+        if !p.is_null() {
+            unsafe { DestroyWindow(p) };
+        }
         self.clear_image_and_gate();
     }
 
@@ -305,7 +309,11 @@ impl App {
             return false;
         }
         self.doc_mut().kind = DocKind::Rtf;
-        self.set_preview(true);
+        if self.preview().is_null() {
+            self.set_preview(true);
+        } else {
+            self.render_preview(self.cur); // the live split's pane, rendered as Markdown until now
+        }
         self.follow_tab();
         true
     }
@@ -342,6 +350,7 @@ impl App {
                 return false;
             }
         };
+        let covered = self.overlay_active() || !self.preview().is_null();
         self.clear_views();
         unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 0, 0) };
         self.doc_mut().large_mode = large_mode;
@@ -416,6 +425,11 @@ impl App {
         d.shadow = content;
         d.ec = ec;
         d.detect_indent(def);
+        if covered {
+            self.switch_to(self.cur); // the editor shows, or the live split's preview of the new text
+        }
+        // The control sends no EN_CHANGE for a whole new text: the second pane of the same file follows here.
+        self.sync_split_edit(false);
         if log {
             unsafe {
                 SendMessageW(e, EM_SETSEL, end, end as isize);
@@ -497,6 +511,8 @@ impl App {
         d.shadow = content;
         d.ec = editorconfig::resolve(path);
         d.detect_indent(def);
+        self.sync_split_edit(false);
+        self.render_preview(self.cur);
         self.update_status();
         self.fit_scrollbars();
     }
@@ -540,6 +556,8 @@ impl App {
         self.prompting_reload = false;
         if ans == IDYES {
             self.reload(&path);
+        } else if !self.image_view().is_null() {
+            image_view::mark_unsaved(self.image_view());
         }
     }
 
