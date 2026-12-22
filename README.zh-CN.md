@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="RE:Notepad 图标：蓝色记事本">
+<img src="docs/icon.png" width="96" alt="RE:Notepad 图标：深蓝色方块上的字母 RE 和蓝色冒号">
 
 # RE:Notepad
 

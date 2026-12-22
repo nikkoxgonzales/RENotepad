@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="RE:Notepad icon: a blue notepad">
+<img src="docs/icon.png" width="96" alt="RE:Notepad icon: the letters RE and a blue colon on a dark blue tile">
 
 # RE:Notepad
 

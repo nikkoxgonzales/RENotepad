@@ -947,6 +947,12 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         let show = if a.settings.maximized && a.settings.window.is_some() { SW_SHOWMAXIMIZED } else { cmd_show };
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
+        // An update can leave an old icon on the user's file types (issue #138).
+        std::thread::spawn(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                assoc::fix_file_icons(&exe);
+            }
+        });
         if a.settings.autosave {
             a.adopt_orphaned_sessions();
             a.restore_session();

@@ -28,7 +28,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
     RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -421,12 +421,15 @@ fn write_registry(reg: &Reg, dir: &Path, exe: &Path, tasks: &Tasks) -> Result<()
     let prog = format!(r"Classes\{PROG_ID}");
     reg.sz(&prog, "", "Text Document")?;
     reg.sz(&prog, "AppUserModelID", jumplist::APP_ID)?;
-    reg_set(root, &reg.key(&format!(r"{prog}\DefaultIcon")), "", REG_EXPAND_SZ, &wbytes(r"%SystemRoot%\System32\imageres.dll,-102"))?;
+    let file_icon = crate::assoc::file_icon(&exe_s);
+    reg.sz(&format!(r"{prog}\DefaultIcon"), "", &file_icon)?;
     reg.sz(&format!(r"{prog}\shell\open\command"), "", &open_cmd)?;
 
     let app = format!(r"Classes\Applications\{EXE}");
     reg.sz(&app, "FriendlyAppName", APP_NAME)?;
-    reg.sz(&format!(r"{app}\DefaultIcon"), "", &icon)?;
+    // The icon of the files after a pick in Open with. The app's own entry there
+    // shows the icon of the exe.
+    reg.sz(&format!(r"{app}\DefaultIcon"), "", &file_icon)?;
     reg.sz(&format!(r"{app}\shell\open\command"), "", &open_cmd)?;
 
     reg.sz(CAP_KEY, "ApplicationName", APP_NAME)?;
@@ -799,6 +802,8 @@ fn install(plan: &Plan) -> Result<(), String> {
 /// The per-user part, in the process of the user who ran Setup (never the
 /// elevated copy, which can be another account).
 fn after_install(plan: &Plan, interactive: bool) {
+    // File types that this user saved in the app win over an all-users install.
+    crate::assoc::fix_file_icons(&plan.dir.join(EXE));
     if !pins_marker_set() {
         set_pins_marker();
         if plan.tasks.import_pins {
@@ -979,6 +984,18 @@ pub fn run_uninstall(args: &[String]) -> i32 {
             }
         }
     };
+    // The file types that this user saved in the app, beside an all-users install.
+    if code == EXIT_OK && scope == Scope::AllUsers && !o.elevated_child {
+        let user = Reg::new(Scope::CurrentUser);
+        let exe = dir.join(EXE);
+        let ours = [PROG_ID, r"Applications\RENotepad.exe"].iter().any(|k| {
+            get_sz(user.root, &user.key(&format!(r"Classes\{k}\shell\open\command")), "").is_some_and(|c| crate::assoc::opens(&c, &exe.to_string_lossy()))
+        });
+        if ours {
+            remove_registry(&user);
+            notify_assoc();
+        }
+    }
     if code == EXIT_OK && interactive && !o.elevated_child {
         message(tr.uninstall_title, tr.uninstall_done, &[(tr.dlg_ok, IDOK)]);
     }
@@ -1481,6 +1498,15 @@ mod tests {
         assert_eq!(reg.previous_tasks(), Some(vec!["desktopicon".to_string(), "editwith".into()]));
         assert_eq!(get_sz(h, &reg.key(r"Classes\RENotepad.txt"), "AppUserModelID").as_deref(), Some("NikkoGonzales.RENotepad"));
         assert_eq!(get_sz(h, &reg.key(r"Classes\RENotepad.txt\shell\open\command"), "").as_deref(), Some(r#""C:\Test Apps\RENotepad\RENotepad.exe" "%1""#));
+        // Files get the file icon by its resource id, the app keeps the first icon.
+        for (k, name, icon) in [
+            (r"Classes\RENotepad.txt\DefaultIcon", "", "-2"),
+            (r"Classes\Applications\RENotepad.exe\DefaultIcon", "", "-2"),
+            (r"Nikko Gonzales\RENotepad\Capabilities", "ApplicationIcon", "0"),
+            (r"Classes\*\shell\RENotepad", "Icon", "0"),
+        ] {
+            assert_eq!(get_sz(h, &reg.key(k), name), Some(format!(r"C:\Test Apps\RENotepad\RENotepad.exe,{icon}")), "{k}");
+        }
         assert_eq!(get_sz(h, &reg.key(r"Microsoft\Windows\CurrentVersion\App Paths\RENotepad.exe"), "").as_deref(), Some(r"C:\Test Apps\RENotepad\RENotepad.exe"));
         assert_eq!(get_sz(h, &reg.key("RegisteredApplications"), "RENotepad").as_deref(), Some(r"Software\Nikko Gonzales\RENotepad\Capabilities"));
         assert_eq!(value_names(h, &reg.key(r"Nikko Gonzales\RENotepad\Capabilities\FileAssociations")).len(), 17);

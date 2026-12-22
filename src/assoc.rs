@@ -212,6 +212,54 @@ pub fn registered_exts() -> Vec<String> {
     pick_registered_exts(hkcu_exists, hkcu, hklm)
 }
 
+/// The resource id of the file icon in the exe (build.rs). The app icon is 1.
+const FILE_ICON_ID: u16 = 2;
+
+/// The DefaultIcon value for the files that `exe` opens. A minus sign: by
+/// resource id, not by position.
+pub fn file_icon(exe: &str) -> String {
+    format!("{exe},-{FILE_ICON_ID}")
+}
+
+/// The registry command `command` starts `exe`.
+pub fn opens(command: &str, exe: &str) -> bool {
+    command.to_lowercase().starts_with(&format!("\"{}\"", exe.to_lowercase()))
+}
+
+/// Gives the user's files of `exe` the file icon, where an older version (the app
+/// icon, or Windows' text icon) or Windows itself (Open with: no icon at all)
+/// left another. Only in keys that open `exe`: a copy elsewhere can be too old to
+/// have the icon. An icon that the user chose stays. True: a value changed.
+fn update_icons(prefix: &str, exe: &str) -> bool {
+    // Windows names the second key when the user picks the app in Open with.
+    let app_key = format!(r"Applications\{}", exe.rsplit('\\').next().unwrap_or(exe));
+    let mut changed = false;
+    for key in [PROG_ID, &app_key] {
+        let key = format!(r"{prefix}\Classes\{key}");
+        let opens_exe = reg_get_string(HKEY_CURRENT_USER, &format!(r"{key}\shell\open\command"), "").is_some_and(|c| opens(&c, exe));
+        let icon_key = format!(r"{key}\DefaultIcon");
+        let old = reg_get_string(HKEY_CURRENT_USER, &icon_key, "")
+            .is_none_or(|i| i.eq_ignore_ascii_case(&format!("{exe},0")) || i.to_ascii_lowercase().ends_with(r"\imageres.dll,-102"));
+        if opens_exe && old {
+            changed |= reg_set_string(HKEY_CURRENT_USER, &icon_key, "", &file_icon(exe));
+        }
+    }
+    changed
+}
+
+/// `update_icons` at a start of the app and after Setup. Windows hears of it only
+/// when a value changed. A UI test (RENOTEPAD_KEY) needs a root of its own.
+pub fn fix_file_icons(exe: &std::path::Path) {
+    let prefix = root_prefix();
+    let real = prefix == "Software";
+    if (real && crate::settings::is_test_mode()) || !update_icons(&prefix, &exe.to_string_lossy()) {
+        return;
+    }
+    if real {
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+    }
+}
+
 /// Ensures the HKCU ProgID and RegisteredApplications entries exist.
 pub fn ensure_registered_base() {
     let prefix = root_prefix();
@@ -221,7 +269,7 @@ pub fn ensure_registered_base() {
     let prog_key = format!(r"{prefix}\Classes\{PROG_ID}");
     reg_set_string(HKEY_CURRENT_USER, &prog_key, "", "Text Document");
     reg_set_string(HKEY_CURRENT_USER, &prog_key, "AppUserModelID", jumplist::APP_ID);
-    reg_set_string(HKEY_CURRENT_USER, &format!(r"{prog_key}\DefaultIcon"), "", &format!("{exe},0"));
+    reg_set_string(HKEY_CURRENT_USER, &format!(r"{prog_key}\DefaultIcon"), "", &file_icon(&exe));
     reg_set_string(HKEY_CURRENT_USER, &format!(r"{prog_key}\shell\open\command"), "", &format!("\"{exe}\" \"%1\""));
 
     let cap_key = format!(r"{prefix}\{CAP_SUBKEY}");
@@ -604,6 +652,69 @@ mod tests {
         }
     }
 
+    /// Runs `f` with a registry prefix of its own, and removes it after.
+    fn with_root(name: &str, f: impl Fn(&str)) {
+        let root = format!(r"Software\RENotepad.Test.{name}.{}", std::process::id());
+        f(&root);
+        let w = wide(&root);
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+    }
+
+    const EXE: &str = r"C:\Test Apps\RENotepad.exe";
+
+    fn set_key(root: &str, key: &str, exe: &str, icon: Option<&str>) {
+        reg_set_string(HKEY_CURRENT_USER, &format!(r"{root}\Classes\{key}\shell\open\command"), "", &format!("\"{exe}\" \"%1\""));
+        if let Some(i) = icon {
+            reg_set_string(HKEY_CURRENT_USER, &format!(r"{root}\Classes\{key}\DefaultIcon"), "", i);
+        }
+    }
+
+    fn icon_of(root: &str, key: &str) -> Option<String> {
+        reg_get_string(HKEY_CURRENT_USER, &format!(r"{root}\Classes\{key}\DefaultIcon"), "")
+    }
+
+    #[test]
+    fn an_old_app_icon_on_files_becomes_the_file_icon_once() {
+        with_root("IconOld", |root| {
+            set_key(root, PROG_ID, EXE, Some(r"c:\test apps\RENotepad.exe,0"));
+            set_key(root, r"Applications\RENotepad.exe", EXE, Some(r"C:\Test Apps\RENotepad.exe,0"));
+            assert!(update_icons(root, EXE));
+            assert_eq!(icon_of(root, PROG_ID).as_deref(), Some(r"C:\Test Apps\RENotepad.exe,-2"));
+            assert_eq!(icon_of(root, r"Applications\RENotepad.exe").as_deref(), Some(r"C:\Test Apps\RENotepad.exe,-2"));
+            assert!(!update_icons(root, EXE), "a second start changes nothing");
+        });
+    }
+
+    #[test]
+    fn the_windows_text_icon_and_a_missing_icon_become_the_file_icon() {
+        with_root("IconNone", |root| {
+            set_key(root, PROG_ID, EXE, Some(r"%SystemRoot%\System32\imageres.dll,-102"));
+            set_key(root, r"Applications\RENotepad.exe", EXE, None);
+            assert!(update_icons(root, EXE));
+            assert_eq!(icon_of(root, PROG_ID), Some(file_icon(EXE)));
+            assert_eq!(icon_of(root, r"Applications\RENotepad.exe"), Some(file_icon(EXE)));
+        });
+    }
+
+    #[test]
+    fn another_copy_and_a_chosen_icon_stay() {
+        with_root("IconOther", |root| {
+            set_key(root, PROG_ID, r"D:\Old\RENotepad.exe", Some(r"D:\Old\RENotepad.exe,0"));
+            set_key(root, r"Applications\RENotepad.exe", EXE, Some(r"C:\my.ico"));
+            assert!(!update_icons(root, EXE));
+            assert_eq!(icon_of(root, PROG_ID).as_deref(), Some(r"D:\Old\RENotepad.exe,0"));
+            assert_eq!(icon_of(root, r"Applications\RENotepad.exe").as_deref(), Some(r"C:\my.ico"));
+        });
+    }
+
+    #[test]
+    fn no_registration_gets_no_key() {
+        with_root("IconAbsent", |root| {
+            assert!(!update_icons(root, EXE));
+            assert!(!reg_key_exists(HKEY_CURRENT_USER, root));
+        });
+    }
+
     #[test]
     fn isolated_registry_roundtrip() {
         let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -614,6 +725,8 @@ mod tests {
         assert!(got.iter().any(|e| e == "txt"));
         assert!(got.iter().any(|e| e == "rs"));
         assert!(got.iter().any(|e| e == "env"));
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(icon_of(root, PROG_ID), Some(file_icon(&exe.to_string_lossy())));
         set_registered_exts(&["txt".into()]);
         let got2 = registered_exts();
         assert!(got2.iter().any(|e| e == "txt"));
