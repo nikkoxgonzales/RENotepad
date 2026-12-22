@@ -356,11 +356,12 @@ unsafe fn read_find_dialog(dlg: HWND) {
 
 unsafe fn update_dot_newline_enabled(dlg: HWND) {
     let is_regex = IsDlgButtonChecked(dlg, IDC_MODE_REGEX as i32) == BST_CHECKED;
-    for id in [IDC_DOT_NEWLINE, IDC_DOT_NEWLINE + LABEL_OFFSET] {
-        let h = GetDlgItem(dlg, id as i32);
-        if !h.is_null() {
-            EnableWindow(h, is_regex as i32);
-        }
+    let check = GetDlgItem(dlg, IDC_DOT_NEWLINE as i32);
+    if !check.is_null() {
+        // The label stays enabled: Windows draws the text of a disabled label with
+        // a white edge, which breaks the letters in dark mode. find_proc grays it.
+        EnableWindow(check, is_regex as i32);
+        InvalidateRect(GetDlgItem(dlg, (IDC_DOT_NEWLINE + LABEL_OFFSET) as i32), std::ptr::null(), 1);
     }
 }
 
@@ -380,7 +381,7 @@ unsafe fn enable_find_buttons(dlg: HWND) {
 }
 
 pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
-    let _ = (BUTTON, EDIT, lparam);
+    let _ = (BUTTON, EDIT);
     match msg {
         WM_INITDIALOG => {
             let a = app();
@@ -475,6 +476,16 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
         WM_DESTROY => {
             app().find_dlg = std::ptr::null_mut();
             0
+        }
+        WM_CTLCOLORSTATIC
+            if GetDlgCtrlID(lparam as HWND) == (IDC_DOT_NEWLINE + LABEL_OFFSET) as i32
+                && IsWindowEnabled(GetDlgItem(dlg, IDC_DOT_NEWLINE as i32)) == 0 =>
+        {
+            let brush = theme::dialog_color_msg(msg, wparam).unwrap_or_else(|| DefWindowProcW(dlg, msg, wparam, lparam));
+            let dc = wparam as HDC;
+            let gray = if theme::high_contrast() { GetSysColor(COLOR_GRAYTEXT) } else { theme::mix(GetBkColor(dc), GetTextColor(dc), 0.45) };
+            SetTextColor(dc, gray);
+            brush
         }
         _ => theme::dialog_color_msg(msg, wparam).unwrap_or(0),
     }

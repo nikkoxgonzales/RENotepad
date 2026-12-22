@@ -66,6 +66,20 @@ try {
   Set-Ctrl $dlg $IDC_FIND_TEXT ','
   Set-Ctrl $dlg $IDC_REPLACE_TEXT '\r\n\t'
   Click-Ctrl $dlg $IDC_MODE_EXTENDED
+
+  # The dot-newline label is painted gray, not disabled: Windows draws a disabled label with broken letters.
+  $dot = [Q]::GetDlgItem($dlg, $IDC_DOT_NEWLINE)
+  $dotLabel = [Q]::GetDlgItem($dlg, $IDC_DOT_NEWLINE + $LABEL_OFFSET)
+  function Click-Label { [Q]::SendMessageW($dlg, $WM_COMMAND, [IntPtr]($IDC_DOT_NEWLINE + $LABEL_OFFSET), $dotLabel) | Out-Null; [int][Q]::SendMessageW($dot, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) }
+  Check 'Dot-newline box is off outside regex mode' ([Q]::IsWindowEnabled($dot)) $false
+  Check 'its label is not a disabled control' ([Q]::IsWindowEnabled($dotLabel)) $true
+  $was = [int][Q]::SendMessageW($dot, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero)
+  Check 'a click on the gray label does nothing' (Click-Label) $was
+  Click-Ctrl $dlg $IDC_MODE_REGEX
+  Check 'a click on the label works in regex mode' (Click-Label) (1 - $was)
+  Check 'a second click sets it back' (Click-Label) $was
+  Click-Ctrl $dlg $IDC_MODE_EXTENDED
+
   Click-Ctrl $dlg $IDC_COUNT
   Check 'Count reports 2 matches' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
 
