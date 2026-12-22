@@ -1586,7 +1586,11 @@ impl PdfState {
 
     fn set_zoom_mode(&mut self, hwnd: HWND, mode: ZoomMode) {
         self.commit_pending_text(hwnd);
+        let old_scale = self.effective_scale.max(0.01);
         self.zoom_mode = mode;
+        self.sync_scrollbars(hwnd);
+        // The same place of the document stays at the top.
+        self.scroll_y = (self.scroll_y as f64 * self.effective_scale / old_scale).round() as i32;
         self.sync_scrollbars(hwnd);
         unsafe {
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -2757,6 +2761,12 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         }
         // Release WinRT PdfDocument handle before replacing the file on disk.
         let src_path = st.path.clone();
+        if st.annotations.is_empty() {
+            // Save As with no edits is a copy: a rewrite would break a signature.
+            std::fs::copy(&src_path, dst_path).map_err(|e| format!("{dst_path}\n{e}"))?;
+            st.path = dst_path.to_string();
+            return Ok(());
+        }
         let sizes = st.page_sizes.clone();
         let anns = st.annotations.clone();
         st.doc = None;
@@ -2973,7 +2983,7 @@ unsafe extern "system" fn inline_edit_proc(
         WM_KEYDOWN => {
             let vk = wparam as u16;
             if vk == VK_RETURN {
-                PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, 0, 0);
+                PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, hwnd as usize, 0);
                 return 0;
             }
             if vk == VK_ESCAPE {
@@ -2982,7 +2992,7 @@ unsafe extern "system" fn inline_edit_proc(
             }
         }
         WM_KILLFOCUS => {
-            PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, 0, 0);
+            PostMessageW(GetParent(hwnd), WM_PDF_COMMIT_TEXT, hwnd as usize, 0);
         }
         _ => {}
     }
@@ -3014,7 +3024,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_ERASEBKGND => 1,
         WM_PDF_COMMIT_TEXT => {
-            st.commit_pending_text(hwnd);
+            // The box that lost the focus can be gone, and a new one open.
+            if st.pending_text.as_ref().is_some_and(|t| t.hwnd as usize == wparam) {
+                st.commit_pending_text(hwnd);
+            }
             0
         }
         WM_PDF_CANCEL_TEXT => {
@@ -3383,6 +3396,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_CAPTURECHANGED => {
             st.dragging = false;
+            (st.active_ink, st.active_hl, st.active_shape) = (None, None, None);
             if let Some(drag) = st.image_drag.take() {
                 st.end_image_drag(hwnd, drag);
             }
