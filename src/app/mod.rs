@@ -2280,7 +2280,10 @@ impl App {
         let zoom = self.doc().zoom;
         let clone = self.make_edit(&text, (0, 0), false, zoom);
         self.split_clone_edit = clone;
-        unsafe { ShowWindow(clone, SW_SHOW) };
+        unsafe {
+            SendMessageW(clone, EM_SETREADONLY, self.view_only() as usize, 0);
+            ShowWindow(clone, SW_SHOW);
+        }
     }
 
     fn sync_split_edit(&mut self, from_right: bool) {
@@ -3301,6 +3304,11 @@ impl App {
     /// to the history by `route`. Undo and redo put back the exact text, so
     /// for them the control does not convert line breaks.
     fn put_text(&mut self, range: Option<(usize, usize)>, with: &[u16], route: Route) {
+        // Each edit command ends here. EM_REPLACESEL ignores ES_READONLY, and
+        // a menu, Command search or Tab can reach a tab that is not text.
+        if self.view_only() {
+            return;
+        }
         let e = self.edit();
         let mut t = with.to_vec();
         t.push(0);
@@ -3550,7 +3558,9 @@ impl App {
         let mut pending: Vec<(usize, u64)> = Vec::new();
         for (idx, d) in self.docs.iter_mut().enumerate() {
             let modified = unsafe { SendMessageW(d.edit, EM_GETMODIFY, 0, 0) != 0 };
-            let has_unsaved = d.kind == DocKind::Text || d.kind == DocKind::Markdown;
+            // A hex dump, a decoded binary or the empty editor behind a gate is not
+            // kept: it would come back as editable text of that file.
+            let has_unsaved = (d.kind == DocKind::Text || d.kind == DocKind::Markdown) && !d.binary_readonly && !d.image_hex_readonly && d.gate.is_null();
             let needs_buf = has_unsaved && (modified || (d.path.is_none() && !d.shadow.is_empty()));
             let mut sel_start: u32 = 0;
             let mut sel_end: u32 = 0;
@@ -3670,6 +3680,10 @@ impl App {
                     d.saved_session_rev = 1;
                     if self.next_session_id <= t.id {
                         self.next_session_id = t.id.wrapping_add(1);
+                    }
+                    // A session of an older version can hold the text view of a binary file.
+                    if t.path.as_deref().is_some_and(|p| matches!(gate::classify(p, std::fs::metadata(p).map_or(0, |m| m.len())), Some(gate::GateKind::Binary { .. }))) {
+                        self.set_binary_readonly();
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
                     restored += 1;
@@ -4385,43 +4399,35 @@ impl App {
         let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
         self.switch_to(idx);
         let Some((path, forced, kind)) = self.doc_mut().pending_gate.take() else { return };
-        if forced.is_none() {
-            // "Open anyway" on a gated native file re-enters its viewer
-            // (Image, Spreadsheet, Docx, Csv incl. Rtf) instead of text.
-            {
-                match route_doc_kind(&path) {
-                    DocKind::Image(ik) => {
-                        self.clear_image_and_gate();
-                        let _ = self.load_image(&path, ik);
-                        return;
-                    }
-                    DocKind::Spreadsheet => { self.clear_image_and_gate(); let _ = self.load_spreadsheet(&path); return; }
-                    DocKind::Docx => { self.clear_image_and_gate(); let _ = self.load_docx(&path); return; }
-                    DocKind::Csv => { self.clear_image_and_gate(); let _ = self.load_csv(&path); return; }
-                    DocKind::Rtf => { self.clear_image_and_gate(); let _ = self.load_rtf(&path); return; }
-                    _ => {}
-                }
-            }
-        }
-        if self.load_text(&path, forced, true) && matches!(kind, gate::GateKind::Binary { .. }) {
-            unsafe { SendMessageW(self.edit(), EM_SETREADONLY, 1, 0) };
-            self.doc_mut().binary_readonly = true;
-            self.update_status();
+        // "Open anyway" on a gated native file re-enters its viewer
+        // (Image, Spreadsheet, Docx, Csv, Rtf) instead of text.
+        let viewer = if forced.is_none() { self.load_viewer(&path, route_doc_kind(&path)) } else { None };
+        if !viewer.unwrap_or_else(|| self.load_text(&path, forced, true)) {
+            self.doc_mut().pending_gate = Some((path, forced, kind)); // the gate stays, and its buttons work
+        } else if viewer.is_none() && matches!(kind, gate::GateKind::Binary { .. }) {
+            self.set_binary_readonly();
         }
     }
 
     fn open_gated_hex(&mut self, gate_hwnd: HWND) {
         let Some(idx) = self.docs.iter().position(|d| d.gate == gate_hwnd) else { return };
         self.switch_to(idx);
-        let Some((path, _forced, _kind)) = self.doc_mut().pending_gate.take() else { return };
-        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let Some(pending) = self.doc_mut().pending_gate.take() else { return };
+        if !self.load_hex(&pending.0) {
+            self.doc_mut().pending_gate = Some(pending);
+        }
+    }
+
+    /// The first 64 KB of `path` as a read-only hex dump.
+    fn load_hex(&mut self, path: &str) -> bool {
+        let total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let mut buf = Vec::with_capacity(65536.min(total as usize));
-        if let Ok(f) = std::fs::File::open(&path) {
+        if let Ok(f) = std::fs::File::open(path) {
             use std::io::Read;
             let _ = f.take(65536).read_to_end(&mut buf);
         } else {
             self.error(&format!("Could not read {path}"));
-            return;
+            return false;
         }
         self.clear_image_and_gate();
         let hex = image_view::format_hex_with_total(&buf, total, 65536);
@@ -4435,18 +4441,19 @@ impl App {
         }
         content.pop();
         let d = self.doc_mut();
-        d.path = Some(path.clone());
+        d.path = Some(path.to_string());
         d.encoding = Encoding::Utf8;
         d.large_mode = true;
         d.image_hex_readonly = true;
         d.binary_readonly = false;
         d.shadow = content;
-        d.disk_stamp = file_stamp(&path);
+        d.disk_stamp = file_stamp(path);
         d.hist.reset();
-        settings::add_recent(&path);
-        add_to_shell_recent(&path);
+        settings::add_recent(path);
+        add_to_shell_recent(path);
         self.switch_to(self.cur);
         self.follow_tab();
+        true
     }
 
     fn close_gated(&mut self, gate_hwnd: HWND) {
@@ -5122,6 +5129,10 @@ impl App {
         if !self.preview().is_null() && EDITING_ONLY.contains(&id) {
             return; // an accelerator: the menu items are greyed out
         }
+        // The same behind a table or a gate: a change to the hidden text would be saved unseen.
+        if (!self.table_view().is_null() || !self.gate().is_null()) && EDITING_ONLY.contains(&id) && id != IDM_FIND {
+            return;
+        }
         let e = self.view();
         unsafe {
             match id {
@@ -5757,6 +5768,11 @@ fn save_guard(prev: Option<(std::time::SystemTime, u64)>, now: Option<(std::time
             None => SaveGuard::Changed(true),
         },
     }
+}
+
+/// The two paths name one file, also through another spelling (`..`, a short name, a link).
+fn same_file(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn write_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -7570,6 +7586,20 @@ mod tests {
         assert_eq!(unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) }, 0);
         assert!(!hist.modified());
         unsafe { DestroyWindow(e) };
+    }
+
+    #[test]
+    fn same_file_sees_through_case_and_dots() {
+        let dir = std::env::temp_dir().join(format!("renotepad-same-file-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        std::fs::write(at("a.bin"), b"a").unwrap();
+        std::fs::write(at("b.bin"), b"b").unwrap();
+        assert!(super::same_file(&at("a.bin"), &at("A.BIN")));
+        assert!(super::same_file(&at("a.bin"), &at(r"sub\..\a.bin")));
+        assert!(!super::same_file(&at("a.bin"), &at("b.bin")));
+        assert!(!super::same_file(&at("a.bin"), &at("missing.bin")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

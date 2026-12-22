@@ -2,6 +2,12 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-22 — 0.24.4:
+  - **Update now: opening a spreadsheet, Word or ZIP file and pressing Save could empty the file.** This affects v0.15.0 to v0.24.3. It was reproduced on v0.24.3 (0 bytes after Save); v0.15.0 to v0.24.2 are likely affected too, but were not tested. Only viewing such a file did not change it.
+  - **Fixes since v0.24.3**:
+    - **Save** never writes over a file that a viewer shows (spreadsheet, Word, ZIP), the "open anyway?" card of a large or binary file, a hex view, or a binary file opened as text with `/A` or `/W`. The status bar says "View only: nothing was saved." Edits to text, CSV and RTF text, PDFs and images save as before.
+    - **Reload** after another program changed the file keeps the viewer. It used to show the file as decoded text, and Save then wrote that text over the file. A file that cannot be read on Reload leaves the tab as it was.
+    - Time/Date, Duplicate line and the other line commands no longer change the text hidden behind a table.
 - 2026-12-20 — 0.24.3:
   - **Fixes since v0.24.2**:
     - **Markdown preview padding and CJK tables** (#126, #127 — thanks @dareps): no more leftover pixels above the first heading after scrolling down and back up (the padding is painted again after each repaint), the same 32 px padding now sits under the text so the last block keeps clear of the status bar, and table columns measure CJK and other wide characters at their real width, so Chinese tables expand like English ones.

@@ -2,10 +2,11 @@
 # a typical and a large size. The content is made up and neutral (the inventory
 # of a made-up shop). The output is the same at each run (Random seed 42).
 # Nothing here is committed: tests/fixtures/viewers/ is in .gitignore.
-# Usage: pwsh scripts/gen-viewer-fixtures.ps1 [-Out tests\fixtures\viewers] [-Force]
+# Usage: pwsh scripts/gen-viewer-fixtures.ps1 [-Out tests\fixtures\viewers] [-Force] [-Only '*-small.*']
 param(
   [string]$Out = (Join-Path $PSScriptRoot '..\tests\fixtures\viewers'),
-  [switch]$Force
+  [switch]$Force,
+  [string]$Only = '*'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -22,7 +23,7 @@ $Cities = 'Lisbon', 'Osaka', 'Toronto', 'Nairobi', 'Lima', 'Oslo', 'Hanoi', 'Den
 $Words = 'stock', 'order', 'supplier', 'shelf', 'warehouse', 'delivery', 'invoice', 'count', 'season', 'return', 'price', 'region', 'store', 'review', 'target', 'demand', 'budget', 'quarter', 'report', 'update'
 function Sentence([int]$n) { $w = 1..$n | % { $Words[$rnd.Next($Words.Count)] }; $s = ($w -join ' '); $s.Substring(0, 1).ToUpper() + $s.Substring(1) + '.' }
 function Para([int]$sentences) { (1..$sentences | % { Sentence (8 + $rnd.Next(9)) }) -join ' ' }
-function Need($name) { $p = Join-Path $Out $name; if ($Force -or -not (Test-Path $p)) { Write-Host "  $name"; return $p } return $null }
+function Need($name) { if ($name -notlike $Only) { return $null }; $p = Join-Path $Out $name; if ($Force -or -not (Test-Path $p)) { Write-Host "  $name"; return $p } return $null }
 function Write-Text($p, $s) { [IO.File]::WriteAllText($p, $s, $utf8) }
 function Write-Zip($p, [hashtable]$entries, [string[]]$order) {
   if (Test-Path $p) { Remove-Item $p }
