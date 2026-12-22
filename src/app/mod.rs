@@ -3307,6 +3307,7 @@ impl App {
                     d.kind = t.path.as_deref().map_or(DocKind::Text, route_doc_kind);
                     d.shadow = utf16;
                     d.hist.reset();
+                    d.hist.forget_saved(); // the draft is not the text on disk: undo never makes it saved
                     d.rev = 1;
                     d.saved_session_rev = 1;
                     if self.next_session_id <= t.id {
