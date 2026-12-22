@@ -1,14 +1,19 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="RE:Notepad 图标：深蓝色方块上的字母 RE 和蓝色冒号">
+<h1><img src="docs/banner.jpg" width="100%" alt="RE:Notepad：适用于 Windows 的小巧快速的记事本"></h1>
 
-# RE:Notepad
+**适用于 Windows 10 与 11 的小巧快速的记事本，为您每天打开的文件而生。**
 
 [English](README.md) · **简体中文**
 
-**适用于 Windows 10 与 11 的小巧快速的记事本，带有标签页、分屏视图、Markdown 预览，以及日常文件的查看器。**
+[![最新版本](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
+[![总下载量](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/nikkoxgonzales/RENotepad/releases)
+[![main 分支的 CI 构建](https://img.shields.io/github/actions/workflow/status/nikkoxgonzales/RENotepad/ci.yml?branch=main&style=flat&label=CI)](https://github.com/nikkoxgonzales/RENotepad/actions/workflows/ci.yml?query=branch%3Amain)
+[![许可证：MIT](https://img.shields.io/github/license/nikkoxgonzales/RENotepad?style=flat&label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
+[![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#下载)
+[![使用 Rust 开发](https://img.shields.io/badge/%E5%BC%80%E5%8F%91%E8%AF%AD%E8%A8%80-Rust-B7410E?style=flat)](#从源码构建)
 
-一个约 3 MB 的可执行文件。默认深色。无 AI、无账户、无遥测。
+**3 MB** · 单个文件 · **无 AI** · **无账户** · **无遥测**
 
 [**下载**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [功能特性](#功能特性) ·

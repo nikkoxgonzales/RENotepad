@@ -1,14 +1,19 @@
 <div align="center">
 
-<img src="docs/icon.png" width="96" alt="RE:Notepad icon: the letters RE and a blue colon on a dark blue tile">
+<h1><img src="docs/banner.jpg" width="100%" alt="RE:Notepad: a small, fast Notepad for Windows"></h1>
 
-# RE:Notepad
+**A small, fast Notepad for Windows 10 and 11, for the files you open every day.**
 
 **English** · [简体中文](README.zh-CN.md)
 
-**A small, fast Notepad for Windows 10 and 11, with tabs, split view, a Markdown preview and viewers for the files you open every day.**
+[![Latest release](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=release)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=downloads)](https://github.com/nikkoxgonzales/RENotepad/releases)
+[![CI build on main](https://img.shields.io/github/actions/workflow/status/nikkoxgonzales/RENotepad/ci.yml?branch=main&style=flat&label=CI)](https://github.com/nikkoxgonzales/RENotepad/actions/workflows/ci.yml?query=branch%3Amain)
+[![License: MIT](https://img.shields.io/github/license/nikkoxgonzales/RENotepad?style=flat&label=license)](LICENSE)
+[![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#download)
+[![Made with Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat)](#build-from-source)
 
-One exe of about 3 MB. Dark by default. No AI, no account, no telemetry.
+**3 MB** · one file · **no AI** · **no account** · **no telemetry**
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
