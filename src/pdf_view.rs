@@ -2768,7 +2768,6 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         if st.annotations.is_empty() && st.path.eq_ignore_ascii_case(dst_path) {
             return Ok(());
         }
-        // Release WinRT PdfDocument handle before replacing the file on disk.
         let src_path = st.path.clone();
         if st.annotations.is_empty() {
             // Save As with no edits is a copy: a rewrite would break a signature.
@@ -2778,8 +2777,11 @@ pub fn save(hwnd: HWND, dst_path: &str) -> Result<(), String> {
         }
         let sizes = st.page_sizes.clone();
         let anns = st.annotations.clone();
+        // A refused Save keeps the document: to load it again asks for its password.
+        let loaded = pdf_edit::load_for_save(&src_path, &anns)?;
+        // Release WinRT PdfDocument handle before replacing the file on disk.
         st.doc = None;
-        let res = pdf_edit::save_annotations_to_pdf(&src_path, dst_path, &sizes, &anns);
+        let res = pdf_edit::write_annotations(loaded, dst_path, &sizes, &anns);
         // Reload PdfDocument from dst_path (or src_path if save failed).
         let reload_path = if res.is_ok() { dst_path } else { &src_path };
         if let Ok(new_doc) = load_pdf_document(GetParent(hwnd), reload_path) {

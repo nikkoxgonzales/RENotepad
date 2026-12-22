@@ -1,4 +1,5 @@
 # No edit in a viewer tab is lost without a question, and each view stays right:
+#   - Save of a PDF that needs a password says so, and does not ask for the password again;
 #   - with autosave on, closing the window asks about unsaved PDF, image and SVG
 #     code edits (also a text, curve or polygon that is not stamped yet), and the
 #     session keeps unsaved CSV and RTF text;
@@ -27,6 +28,7 @@ using System; using System.Runtime.InteropServices;
 public static class Ipc {
   [StructLayout(LayoutKind.Sequential)] struct CDS { public IntPtr dwData; public int cbData; public IntPtr lpData; }
   [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, ref CDS l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SetText(IntPtr h, uint m, IntPtr w, string s);
   public static long Ms;
   public static void Open(IntPtr h, string path) {
     var b = System.Text.Encoding.UTF8.GetBytes(path); var ms = new System.IO.MemoryStream(); ms.WriteByte(1); ms.WriteByte(0);
@@ -80,6 +82,19 @@ try {
   Replace-File $f (Join-Path $New 'pdf-typical.pdf'); $h = Hash $f
   Check 'PDF: Save asks when another program changed the file' (Save-Asks $m) $true
   Check 'PDF: Cancel writes nothing' (Hash $f) $h
+  Close-App
+
+  # A PDF that needs its password ("user"): Save says at once that it cannot, and the page stays.
+  $f = Join-Path $Dir 'password.pdf'; [IO.File]::WriteAllBytes($f, [Convert]::FromBase64String('JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgPDVjOTJmYzJjZmM+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMQovS2lkcyBbIDQgMCBSIF0KPj4KZW5kb2JqCjMgMCBvYmoKPDwKL1R5cGUgL0NhdGFsb2cKL1BhZ2VzIDIgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9UeXBlIC9QYWdlCi9SZXNvdXJjZXMgPDwKPj4KL01lZGlhQm94IFsgMC4wIDAuMCAzMDAgMzAwIF0KL1BhcmVudCAyIDAgUgo+PgplbmRvYmoKNSAwIG9iago8PAovViAyCi9SIDMKL0xlbmd0aCAxMjgKL1AgNDI5NDk2NzI5MgovRmlsdGVyIC9TdGFuZGFyZAovTyA8Y2U2OWU0NGZkNDcxNzU4MjA3NmI4MTA5MTQ4MjllNTc3MTUyYzMxMTBlZTU4MWQ2NWU1M2M2NGE0ZThmNTc4ZD4KL1UgPGYxNmQ4ZDg4NjgxYzIxZWM2NGM2NzM2MjY4NTI0MDc1MjhiZjRlNWU0ZTc1OGE0MTY0MDA0ZTU2ZmZmYTAxMDg+Cj4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA1OSAwMDAwMCBuIAowMDAwMDAwMTE4IDAwMDAwIG4gCjAwMDAwMDAxNjcgMDAwMDAgbiAKMDAwMDAwMDI2MSAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDYKL1Jvb3QgMyAwIFIKL0luZm8gMSAwIFIKL0lEIFsgPDY0MzAzOTYzNjI2MzMzMzQzNDY1NjYzMzY1NjU2MjMwNjE2MzM4NjEzMDMyMzA2MjM4MzgzMzY0MzEzODM2NjY+IDw2NDMwMzk2MzYyNjMzMzM0MzQ2NTY2MzM2NTY1NjIzMDYxNjMzODYxMzAzMjMwNjIzODM4MzM2NDMxMzgzNjY2PiBdCi9FbmNyeXB0IDUgMCBSCj4+CnN0YXJ0eHJlZgo0NzYKJSVFT0YK'))
+  Settings 0; $h = Hash $f; $m = Open $null; Show-Ghost $m; [Ipc]::Open($m, $f); $d = Dialog
+  [void][Ipc]::SetText([T.VR]::Find($d, 'Edit', $false), 0xC, [IntPtr]::Zero, 'user'); Answer $d 1; [void](Wait-View $m 'pdf'); Use-Pdf $m
+  V 1 2 | Out-Null; Drag 10 100 60 200 120
+  Cmd $m 4; $d = Dialog 30
+  Check 'password PDF: Save shows its message' ($d -ne [IntPtr]::Zero) $true
+  Check 'password PDF: Save does not ask for the password' ([T.VR]::Find($d, 'Edit', $false)) 0
+  Answer $d 1; Check 'password PDF: one message, then the page' (Dialog 5) 0
+  Check 'password PDF: the edit stays' (V 6) 1
+  Check 'password PDF: the file is as it was' (Hash $f) $h
   Close-App
 
   # SVG code: the close question and the way back to the picture.

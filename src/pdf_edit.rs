@@ -788,19 +788,14 @@ impl History {
     }
 }
 
-/// Bakes `annotations` into `src_path` and writes the resulting PDF atomically to `dst_path`.
-pub fn save_annotations_to_pdf(
-    src_path: &str,
-    dst_path: &str,
-    page_sizes_dips: &[(f64, f64)],
-    annotations: &[PdfAnnotation],
-) -> Result<(), String> {
-    let mut doc = Document::load(src_path).map_err(|e| format!("Could not load PDF for editing: {e}"))?;
-    let pages = doc.get_pages();
+/// Reads `src_path` for a Save, or says why `annotations` cannot go into it.
+/// The viewer still holds the file here: nothing is written.
+pub fn load_for_save(src_path: &str, annotations: &[PdfAnnotation]) -> Result<Document, String> {
+    let doc = Document::load(src_path).map_err(|e| format!("Could not load PDF for editing: {e}"))?;
     let tr = crate::i18n::tr();
     // Without its password the document loads with no pages: writing it would
     // leave an empty file.
-    if doc.is_encrypted() || pages.is_empty() {
+    if doc.is_encrypted() || doc.get_pages().is_empty() {
         return Err(tr.pdf_save_protected.into());
     }
     // The text is written in Helvetica with the Western European letters only.
@@ -808,7 +803,17 @@ pub fn save_annotations_to_pdf(
     if annotations.iter().any(|a| matches!(a, PdfAnnotation::Text { text, .. } if text.chars().any(unwritable))) {
         return Err(tr.pdf_save_letters.into());
     }
+    Ok(doc)
+}
 
+#[cfg(test)]
+fn save_annotations_to_pdf(src_path: &str, dst_path: &str, page_sizes_dips: &[(f64, f64)], annotations: &[PdfAnnotation]) -> Result<(), String> {
+    write_annotations(load_for_save(src_path, annotations)?, dst_path, page_sizes_dips, annotations)
+}
+
+/// Bakes `annotations` into `doc` and writes the resulting PDF atomically to `dst_path`.
+pub fn write_annotations(mut doc: Document, dst_path: &str, page_sizes_dips: &[(f64, f64)], annotations: &[PdfAnnotation]) -> Result<(), String> {
+    let pages = doc.get_pages();
     let mut by_page: BTreeMap<usize, Vec<&PdfAnnotation>> = BTreeMap::new();
     for ann in annotations {
         by_page.entry(ann.page()).or_default().push(ann);
