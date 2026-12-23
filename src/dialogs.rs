@@ -529,7 +529,8 @@ pub const REPO_URL: &str = "https://github.com/nikkoxgonzales/RENotepad";
 
 pub fn about(owner: HWND) {
     let tr = crate::i18n::tr();
-    let text = format!("{} {} \u{b7} {}\n\n{}", tr.about_version_prefix, env!("CARGO_PKG_VERSION"), tr.about_by, tr.about_story);
+    let portable = if crate::portable::on() { format!(" \u{b7} {}", tr.about_portable) } else { String::new() };
+    let text = format!("{} {}{portable} \u{b7} {}\n\n{}", tr.about_version_prefix, env!("CARGO_PKG_VERSION"), tr.about_by, tr.about_story);
     let spec = Spec {
         title: crate::app::APP_NAME,
         text: &text,

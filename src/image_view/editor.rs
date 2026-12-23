@@ -249,7 +249,8 @@ impl EditState {
             text_brush: std::ptr::null_mut(),
             sel_bmp: std::ptr::null_mut(),
             sel_dirty: true,
-            layers_open: false,
+            // As the user left it, also after a restart.
+            layers_open: crate::app::try_app().is_some_and(|a| a.settings.layers_panel),
             panel_scroll: 0,
             layer_seq: 1,
         }
@@ -2166,6 +2167,9 @@ unsafe fn toggle_layers(hwnd: HWND, st: &mut State, open: bool) {
     finish_pending(hwnd, st);
     let e = es(st);
     e.layers_open = open;
+    if let Some(a) = crate::app::try_app() {
+        a.settings.layers_panel = open;
+    }
     e.hover = None;
     InvalidateRect(hwnd, std::ptr::null(), 0);
     notify(hwnd, st);

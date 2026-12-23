@@ -6,6 +6,8 @@
 //! - Multi-pane layouts up to 4 panes (`SplitMode::Multi`):
 //!   `Columns`, `Rows`, `Grid` (2x2), `Bsp` (binary space partitioning), and `MainStack`.
 
+use crate::session::SplitSnap;
+
 pub const MIN_RATIO: f32 = 0.20;
 pub const MAX_RATIO: f32 = 0.80;
 pub const DEFAULT_RATIO: f32 = 0.50;
@@ -25,6 +27,20 @@ pub enum SplitLayout {
     Grid,
     Bsp,
     MainStack,
+}
+
+impl SplitLayout {
+    const NAMES: [(SplitLayout, &'static str); 5] =
+        [(Self::Columns, "columns"), (Self::Rows, "rows"), (Self::Grid, "grid"), (Self::Bsp, "bsp"), (Self::MainStack, "main")];
+
+    /// The name in the session file.
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(l, _)| *l == self).map_or("columns", |(_, n)| n)
+    }
+
+    pub fn from_name(name: &str) -> Option<SplitLayout> {
+        Self::NAMES.iter().find(|(_, n)| *n == name).map(|(l, _)| *l)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +215,27 @@ impl SplitState {
         if index == 0 {
             self.ratio = r;
         }
+    }
+
+    /// The split for the session file, None when it is off.
+    pub fn snapshot(&self) -> Option<SplitSnap> {
+        let mode = match &self.mode {
+            SplitMode::Off => return None,
+            SplitMode::MarkdownLive => "markdown",
+            SplitMode::SameDoc => "same",
+            SplitMode::Multi { layout, .. } => layout.name(),
+        };
+        let ratios = self.ratios.iter().chain([&self.ratio]).map(|r| if r.is_finite() { (r * 10_000.0).round() as i32 } else { -1 }).collect();
+        Some(SplitSnap { mode: mode.into(), panes: self.panes().to_vec(), active_pane: self.active_pane(), ratios })
+    }
+
+    /// The handle positions of `snapshot`, for the mode that is on now.
+    pub fn restore_ratios(&mut self, saved: &[i32]) {
+        let [ratios @ .., two] = saved else { return };
+        for (r, &v) in self.ratios.iter_mut().zip(ratios) {
+            *r = if v < 0 { AUTO_RATIO } else { Self::clamp_ratio(v as f32 / 10_000.0) };
+        }
+        self.ratio = Self::clamp_ratio(*two as f32 / 10_000.0);
     }
 
     /// Back to the default sizes. Each handle gets AUTO_RATIO, so n panes in a
@@ -866,6 +903,25 @@ fn compute_layout_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The session keeps the layout, the panes and the moved handles.
+    #[test]
+    fn snapshot_names_and_ratios_roundtrip() {
+        let mut s = SplitState::default();
+        assert_eq!(s.snapshot(), None);
+        for (l, name) in SplitLayout::NAMES {
+            assert_eq!(SplitLayout::from_name(name), Some(l));
+            s.set_multi_layout(l, vec![2, 0], 1);
+            s.set_handle_ratio(0, 0.3);
+            let snap = s.snapshot().unwrap();
+            assert_eq!((snap.mode.as_str(), &snap.panes[..], snap.active_pane), (name, &[2, 0][..], 1));
+            let mut t = SplitState::default();
+            t.set_multi_layout(l, snap.panes.clone(), 1);
+            t.restore_ratios(&snap.ratios);
+            assert!((t.ratios[0] - 0.3).abs() < 1e-3 && t.ratios[1].is_nan() && (t.ratio - 0.3).abs() < 1e-3);
+        }
+        assert_eq!(SplitLayout::from_name("later"), None);
+    }
 
     fn rects_overlap(a: PaneRect, b: PaneRect) -> bool {
         a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom

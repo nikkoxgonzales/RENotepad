@@ -182,6 +182,10 @@ const IDM_SHOW_ARROWS: u16 = 169;
 /// View › Auto-complete, and Settings › Toolbar buttons › Auto-complete.
 const IDM_AUTO_COMPLETE: u16 = 170;
 const IDM_TOOLBAR_AUTO_COMPLETE: u16 = 171;
+const IDM_TOOLBAR_COMMAND_SEARCH: u16 = 176;
+const IDM_TOOLBAR_WORD_WRAP: u16 = 177;
+const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
+const IDM_TOOLBAR_PREVIEW: u16 = 179;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -256,7 +260,7 @@ const CHROME_TIP_ID: usize = 1;
 /// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
 const CHROME_TIP_TRACK_ID: usize = 2;
 /// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
-const TIP_BUTTONS: [Hit; 14] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete];
+const TIP_BUTTONS: [Hit; 16] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete, Hit::CommandSearch, Hit::WordWrap];
 /// The width at which line 2 of a chrome tooltip wraps, at 96 DPI.
 const CHROME_TIP_WIDTH: i32 = 320;
 
@@ -341,6 +345,20 @@ impl Doc {
     /// editable text of that file.
     fn session_keeps(&self) -> bool {
         matches!(self.kind, DocKind::Text | DocKind::Markdown | DocKind::Csv | DocKind::Rtf) && !self.binary_readonly && !self.image_hex_readonly && self.gate.is_null()
+    }
+}
+
+impl Doc {
+    /// How the tab shows its text, for the session and Reopen closed tab.
+    /// `live`: its preview belongs to the live split, which makes its own. A
+    /// Word or RTF file opens in its preview by itself.
+    fn view_state(&self, live: bool) -> session::TabState {
+        session::TabState {
+            zoom: Some(self.zoom),
+            bookmarks: self.bookmarks.line_numbers(),
+            follow_tail: self.follow_tail,
+            preview: !self.preview.is_null() && !live && matches!(self.kind, DocKind::Text | DocKind::Markdown),
+        }
     }
 }
 
@@ -520,8 +538,6 @@ pub struct App {
     pub status: Status,
     pub find_dlg: HWND,
     find_is_replace: bool,
-    search_mode: text::SearchMode,
-    dot_matches_newline: bool,
     in_selection: bool,
     find_history: Vec<String>,
     replace_history: Vec<String>,
@@ -601,7 +617,7 @@ pub struct App {
     composing: HWND,
     /// The last editor paint had a layer that stays (`layers_on`).
     colored_painted: bool,
-    /// The line height and the y of the first visible line at the last paint.
+    /// The line height and the y of the first visible line for `quiet` and the paint layers.
     paint_line: (i32, i32),
     /// Re-entrancy guard while the external-change reload prompt is open.
     prompting_reload: bool,
@@ -668,8 +684,6 @@ impl App {
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
             find_history: Vec::new(),
             replace_history: Vec::new(),
@@ -793,8 +807,6 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
             find_history: Vec::new(),
             replace_history: Vec::new(),
@@ -898,6 +910,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             return None;
         }
         a.hwnd = hwnd;
+        ipc::mark_window(hwnd);
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
@@ -953,11 +966,14 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
         // An update can leave an old icon on the user's file types (issue #138).
-        std::thread::spawn(|| {
-            if let Ok(exe) = std::env::current_exe() {
-                assoc::fix_file_icons(&exe);
-            }
-        });
+        // A portable copy writes nothing to the registry on its own.
+        if !crate::portable::on() {
+            std::thread::spawn(|| {
+                if let Ok(exe) = std::env::current_exe() {
+                    assoc::fix_file_icons(&exe);
+                }
+            });
+        }
         if a.settings.autosave {
             a.adopt_orphaned_sessions();
             a.restore_session();
@@ -1197,9 +1213,13 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
+        add(toolbar_menu, IDM_TOOLBAR_COMMAND_SEARCH, tr.toolbar_btn_command_search);
+        add(toolbar_menu, IDM_TOOLBAR_WORD_WRAP, tr.toolbar_btn_word_wrap);
         add(toolbar_menu, IDM_TOOLBAR_AUTO_COMPLETE, tr.toolbar_btn_auto_complete);
         add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
+        add(toolbar_menu, IDM_TOOLBAR_FOLDER_PANE, tr.toolbar_btn_folder_pane);
+        add(toolbar_menu, IDM_TOOLBAR_PREVIEW, tr.toolbar_btn_preview);
         let tw = wide(tr.settings_toolbar_buttons);
         AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
@@ -1340,6 +1360,10 @@ impl App {
             for d in &self.docs {
                 SendMessageW(d.edit, WM_SETFONT, self.font as usize, 1);
                 set_tab_stops(d.edit, self.settings.tab_width);
+            }
+            if !self.split_clone_edit.is_null() {
+                SendMessageW(self.split_clone_edit, WM_SETFONT, self.font as usize, 1);
+                set_tab_stops(self.split_clone_edit, self.settings.tab_width);
             }
         }
         self.layout();
@@ -1522,6 +1546,7 @@ impl App {
             if ch >= 0 {
                 let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                 self.doc_mut().bookmarks.toggle(file_line);
+                self.schedule_autosave();
                 SetFocus(e);
                 SendMessageW(e, EM_SETSEL, ch as usize, ch as isize);
                 SendMessageW(e, EM_SCROLLCARET, 0, 0);
@@ -1556,7 +1581,21 @@ impl App {
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             let mut hdwp = BeginDeferWindowPos(12);
+            // The style, not IsWindowVisible: that is false while the main window is hidden.
+            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
+            let main = self.hwnd;
             let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
+                // Already there: SWP_NOCOPYBITS would repaint the whole view for a
+                // layout that moves nothing (a click in the other split pane).
+                let shown = styled(h);
+                if (shown || f & SWP_SHOWWINDOW == 0) && (!shown || f & SWP_HIDEWINDOW == 0) {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(h, &mut r);
+                    MapWindowPoints(std::ptr::null_mut(), main, (&mut r as *mut RECT).cast(), 2);
+                    if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, ht) {
+                        return;
+                    }
+                }
                 if !hdwp.is_null() {
                     hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
                 } else {
@@ -1564,8 +1603,6 @@ impl App {
                 }
             };
 
-            // The style, not IsWindowVisible: that is false while the main window is hidden.
-            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             let (fbox, results) = (self.explorer.filter_edit, self.explorer.results);
             if pane > 0 && !tree.is_null() {
                 let hdr = self.chrome.pane_header_height() + self.chrome.pane_filter_height();
@@ -1684,6 +1721,7 @@ impl App {
             if !edit.is_null() {
                 self.pad_edit(edit);
             }
+            self.pad_edit(self.split_clone_edit);
             if self.view_split.is_multi() {
                 for &tab_idx in self.view_split.panes() {
                     if tab_idx != self.cur && tab_idx < self.docs.len() && !self.docs[tab_idx].edit.is_null() {
@@ -1891,6 +1929,7 @@ impl App {
     }
 
     fn apply_split_visibility(&mut self) {
+        self.schedule_autosave();
         // A pane went: its header hover, press and preview go too.
         self.split_hdr.clamp(if self.view_split.is_open() { self.view_split.pane_count() } else { 0 });
         let md_live = self.view_split.is_markdown_live();
@@ -2333,10 +2372,11 @@ impl App {
     }
 
     fn ensure_split_clone_edit(&mut self) {
-        self.destroy_split_clone_edit();
         let text = get_edit_text(self.edit());
         let zoom = self.doc().zoom;
         let clone = self.make_edit(&text, (0, 0), false, zoom);
+        // The old one goes after the new one is ready: no empty pane in between.
+        self.destroy_split_clone_edit();
         self.split_clone_edit = clone;
         unsafe {
             SendMessageW(clone, EM_SETREADONLY, self.view_only() as usize, 0);
@@ -2387,6 +2427,7 @@ impl App {
         if !self.view_split.is_markdown_live() && (self.view_only() || !self.live_preview_fits(self.cur)) {
             return;
         }
+        self.schedule_autosave();
         self.destroy_split_clone_edit();
         let turning_on = self.view_split.toggle_markdown_live();
         if turning_on {
@@ -2550,7 +2591,7 @@ impl App {
             Some(if !self.table_view().is_null() { ModeButton::ViewRaw } else { ModeButton::ViewTable })
         } else if doc_kind == DocKind::Rtf {
             Some(if !self.preview().is_null() { ModeButton::ViewRaw } else { ModeButton::MarkdownPreview })
-        } else if md || org_doc {
+        } else if (md || org_doc) && self.settings.show_preview_btn {
             Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
         } else {
             None
@@ -2558,12 +2599,14 @@ impl App {
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
+        self.chrome.command_search = self.settings.show_command_search_btn;
+        self.chrome.word_wrap = (self.settings.show_word_wrap_btn && !self.overlay_active()).then_some(self.settings.wrap);
         self.chrome.split_active = self.view_split.is_open();
         self.chrome.split_btn = self.settings.show_split_btn;
         self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
-        self.chrome.pane = Some(self.pane_on());
+        self.chrome.pane = self.settings.show_pane_btn.then(|| self.pane_on());
         self.chrome.layout(w, self.docs.len(), self.cur)
     }
 
@@ -2783,12 +2826,14 @@ impl App {
         let m = self.modified();
         let t = format!("{}{} - {APP_NAME}", if m { "*" } else { "" }, self.tab_title(self.cur));
         if t != self.shown_title {
+            // Only the unsaved mark changed: the text needs no paint.
+            let renamed = t.trim_start_matches('*') != self.shown_title.trim_start_matches('*');
             dialogs::set_text(self.hwnd, &t);
             self.shown_title = t;
             self.invalidate_chrome();
             self.invalidate_split_panes();
             // Save as or a rename to HTML, XML or Markdown: `-->` is no arrow there.
-            if self.arrows_for(self.edit()) {
+            if renamed && self.arrows_for(self.edit()) {
                 unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
             }
         }
@@ -3707,6 +3752,7 @@ impl App {
             return;
         }
         let total_docs = self.docs.len();
+        let live = self.view_split.is_markdown_live();
         let mut tabs = Vec::with_capacity(total_docs);
         let mut dirty_buffers = Vec::new();
         let mut pending: Vec<(usize, u64)> = Vec::new();
@@ -3740,6 +3786,7 @@ impl App {
                     first_visible_line,
                     buffer_file,
                     stamp: d.disk_stamp,
+                    view: d.view_state(live),
                 });
             }
             let _ = idx;
@@ -3755,6 +3802,8 @@ impl App {
         } else {
             let snap = session::SessionSnapshot {
                 active_tab: self.cur.min(tabs.len().saturating_sub(1)),
+                // With one tab at most the list skips none, so the numbers are the tabs.
+                split: self.view_split.snapshot(),
                 tabs,
             };
             session::save_snapshot_to(dir, &snap, &dirty_buffers)
@@ -3796,6 +3845,8 @@ impl App {
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
         // The tab to show. A tab that does not come back moves the numbers of the next ones.
         let mut active = 0usize;
+        // The tab of each saved one, by its editor: the numbers move while tabs open.
+        let mut came_back: Vec<Option<HWND>> = vec![None; snap.tabs.len()];
         for (k, t) in snap.tabs.iter().enumerate() {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
@@ -3839,6 +3890,7 @@ impl App {
                         self.set_binary_readonly();
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3868,6 +3920,7 @@ impl App {
                         self.next_session_id = t.id.wrapping_add(1);
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3876,7 +3929,26 @@ impl App {
             }
         }
         if restored > 0 {
+            // An empty tab is not kept, but a split pane that showed one needs it.
+            for &p in snap.split.iter().flat_map(|s| &s.panes) {
+                if snap.tabs.get(p).is_some_and(|t| t.path.is_none() && t.buffer_file.is_none()) && came_back[p].is_none() {
+                    self.new_tab();
+                    came_back[p] = Some(self.edit());
+                    if p == snap.active_tab {
+                        active = self.cur;
+                    }
+                }
+            }
+            let at = |a: &App, k: usize| came_back.get(k).copied().flatten().and_then(|e| a.docs.iter().position(|d| d.edit == e));
+            for (k, t) in snap.tabs.iter().enumerate() {
+                if let Some(i) = at(self, k) {
+                    self.restore_tab_state(i, &t.view);
+                }
+            }
             self.switch_to(active);
+            if let Some(s) = &snap.split {
+                self.restore_split(s, s.panes.iter().map(|&p| at(self, p)).collect());
+            }
             for (tab_idx, first_line) in restored_scrolls {
                 if first_line > 0 && tab_idx < self.docs.len() {
                     let e = self.docs[tab_idx].edit;
@@ -3895,13 +3967,70 @@ impl App {
         }
     }
 
+    /// The zoom, bookmarks, Follow tail and preview of tab `i` from the session.
+    fn restore_tab_state(&mut self, i: usize, v: &session::TabState) {
+        let e = self.docs[i].edit;
+        if let Some(z) = v.zoom.filter(|&z| z != self.docs[i].zoom) {
+            self.docs[i].zoom = z;
+            unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+            self.pad_edit(e);
+            let p = self.docs[i].preview;
+            if !p.is_null() {
+                unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(p);
+            }
+        }
+        // The file can be shorter now.
+        let lines = unsafe { SendMessageW(e, EM_GETFILELINECOUNT, 0, 0) }.max(1) as usize;
+        let kept: Vec<usize> = v.bookmarks.iter().copied().filter(|&l| l < lines).collect();
+        self.docs[i].bookmarks = bookmarks::Bookmarks::from_line_numbers(&kept);
+        if v.follow_tail && self.docs[i].path.is_some() {
+            self.docs[i].follow_tail = true;
+            unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
+        }
+        if v.preview && self.docs[i].preview.is_null() && self.live_preview_fits(i) {
+            self.switch_to(i);
+            self.set_preview(true);
+        }
+    }
+
+    /// The split view of the session; `panes` are its tabs as they came back.
+    fn restore_split(&mut self, s: &session::SplitSnap, panes: Vec<Option<usize>>) {
+        match s.mode.as_str() {
+            "markdown" => self.toggle_markdown_live_split(),
+            "same" => {
+                self.view_split.mode = split::SplitMode::SameDoc;
+                self.ensure_split_clone_edit();
+                self.apply_split_visibility();
+            }
+            name => {
+                let Some(layout) = split::SplitLayout::from_name(name) else { return };
+                let all = panes.iter().all(Option::is_some);
+                let active = panes.get(s.active_pane).copied().flatten().unwrap_or(self.cur);
+                let panes: Vec<usize> = panes.into_iter().flatten().collect();
+                let Some(at) = panes.iter().position(|&p| p == active) else { return };
+                self.cur = active;
+                self.view_split.set_multi_layout(layout, panes, at);
+                if all {
+                    self.view_split.restore_ratios(&s.ratios);
+                }
+                self.apply_split_visibility();
+                unsafe { SetFocus(self.view()) };
+                return;
+            }
+        }
+        self.view_split.restore_ratios(&s.ratios);
+        self.layout();
+    }
+
     fn new_tab(&mut self) {
-        let edit = self.make_edit(&[], (0, 0), false, 100);
+        let zoom = self.settings.zoom;
+        let edit = self.make_edit(&[], (0, 0), false, zoom);
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
         let indent = self.default_indent();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -4120,37 +4249,15 @@ impl App {
         // old scroll-to-caret behaviour there; restore only on a real change.
         let saved_top = if prev_cur == i { None } else { self.docs[i].saved_top_line };
         unsafe {
-            for (k, d) in self.docs.iter().enumerate() {
-                let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
-                let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
-                    || !d.image_view.is_null()
-                    || !d.table_view.is_null()
-                    || !d.pdf_view.is_null()
-                    || !d.gate.is_null();
-                if (k != i && !in_multi) || has_overlay {
-                    ShowWindow(d.edit, SW_HIDE);
-                }
-                if k != i && !d.preview.is_null() {
-                    ShowWindow(d.preview, SW_HIDE);
-                }
-                if k != i && !d.image_view.is_null() {
-                    ShowWindow(d.image_view, SW_HIDE);
-                }
-                if k != i && !d.table_view.is_null() {
-                    ShowWindow(d.table_view, SW_HIDE);
-                }
-                if k != i && !d.pdf_view.is_null() {
-                    ShowWindow(d.pdf_view, SW_HIDE);
-                }
-                if k != i && !d.gate.is_null() {
-                    ShowWindow(d.gate, SW_HIDE);
-                }
-            }
             self.layout();
-            // While it is hidden: a scroll of a shown editor moves the pixels of the tab
-            // before, which are still on the screen.
+            if !md_live {
+                // The scrollbars settle while the view is still hidden.
+                self.fit_scrollbars();
+            }
+            // Hidden too: a scroll of a shown editor moves the pixels of the tab before,
+            // which are still on the screen.
             self.restore_top_line(saved_top);
-            if self.view_split.is_markdown_live() {
+            if md_live {
                 ShowWindow(self.edit(), SW_SHOW);
                 if !self.preview().is_null() {
                     ShowWindow(self.preview(), SW_SHOW);
@@ -4166,6 +4273,34 @@ impl App {
                     }
                 }
                 SetFocus(self.view());
+            }
+            // The old view goes after the new one is in place: the window
+            // never shows the bare area between two tabs.
+            for (k, d) in self.docs.iter().enumerate() {
+                let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
+                let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
+                    || !d.image_view.is_null()
+                    || !d.table_view.is_null()
+                    || !d.pdf_view.is_null()
+                    || !d.gate.is_null();
+                if (k != i && !in_multi) || has_overlay {
+                    ShowWindow(d.edit, SW_HIDE);
+                }
+                if k != i && !in_multi && !d.preview.is_null() {
+                    ShowWindow(d.preview, SW_HIDE);
+                }
+                if k != i && !in_multi && !d.image_view.is_null() {
+                    ShowWindow(d.image_view, SW_HIDE);
+                }
+                if k != i && !in_multi && !d.table_view.is_null() {
+                    ShowWindow(d.table_view, SW_HIDE);
+                }
+                if k != i && !in_multi && !d.pdf_view.is_null() {
+                    ShowWindow(d.pdf_view, SW_HIDE);
+                }
+                if k != i && !in_multi && !d.gate.is_null() {
+                    ShowWindow(d.gate, SW_HIDE);
+                }
             }
         }
         self.fit_scrollbars();
@@ -4210,7 +4345,8 @@ impl App {
         }
         let d = self.docs.remove(i);
         session::cleanup_buffer(&self.session_dir, &session::buffer_filename(d.session_id));
-        unsafe {
+        // Its windows go after the next tab shows (below).
+        let destroy = |d: Doc| unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
                 DestroyWindow(d.preview);
@@ -4227,13 +4363,14 @@ impl App {
             if !d.gate.is_null() {
                 DestroyWindow(d.gate);
             }
-        }
+        };
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.view_split.on_tab_closed(i, self.docs.len(), next);
         if let Some(t) = snap {
             self.closed_tabs.push(t);
         }
         self.switch_to(next);
+        destroy(d);
         self.schedule_autosave();
         true
     }
@@ -4328,7 +4465,8 @@ impl App {
         }
         // Once: Notepad's recent files seed File > Recent files. The flag is set
         // before the run, so a child that fails or crashes is not run again.
-        if !settings::recent_imported() {
+        // Not in portable mode: the lists of this PC stay on this PC.
+        if !crate::portable::on() && !settings::recent_imported() {
             settings::set_recent_imported();
             jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
         }
@@ -4337,6 +4475,11 @@ impl App {
         let existing_recent = settings::recent();
         if !existing_recent.is_empty() {
             seed_shell_recent(existing_recent);
+        }
+        // Once in a run, not again for each File > New window.
+        if crate::portable::memory_only() && !std::env::args().any(|a| a == "--new-window") {
+            let dir = crate::portable::dir().map(|d| d.display().to_string()).unwrap_or_default();
+            self.error(&i18n::tr().msg_portable_readonly.replace("{app}", APP_NAME).replace("{path}", &dir));
         }
     }
 
@@ -4350,6 +4493,7 @@ impl App {
         if on == !self.preview().is_null() {
             return;
         }
+        self.schedule_autosave();
         unsafe {
             if on {
                 // Find and Replace act on the hidden text: close them.
@@ -4743,11 +4887,23 @@ impl App {
 
     // ------------------------------------------------------------ view
 
+    /// The user set the zoom of the active tab. New text tabs start with it;
+    /// the settings are written when the window closes, not at each wheel step.
     fn set_zoom(&mut self, pct: i32) {
-        let z = pct.clamp(10, 500);
+        // A table and a gate have no zoom, and the text behind them does not show.
+        if !self.table_view().is_null() || !self.gate().is_null() {
+            return;
+        }
+        let z = pct.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+        self.settings.zoom = z;
+        self.schedule_autosave();
         self.doc_mut().zoom = z;
-        unsafe { SendMessageW(self.edit(), EM_SETZOOM, z as usize, 100) };
-        self.pad_edit(self.edit());
+        for e in [self.edit(), self.split_clone_edit] {
+            if !e.is_null() {
+                unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(e);
+            }
+        }
         let p = self.preview();
         if !p.is_null() {
             unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
@@ -4762,15 +4918,27 @@ impl App {
     }
 
     /// The control zooms itself on Ctrl+wheel; read back what it chose, and
-    /// give the tab's other control (editor or preview) the same zoom.
-    fn sync_zoom(&mut self) {
+    /// give the tab's other controls (editor, preview, second pane) the same zoom.
+    /// `from` is the control under the pointer: it can be in another split pane.
+    fn sync_zoom(&mut self, from: HWND) {
         let (mut num, mut den) = (0i32, 0i32);
-        unsafe { SendMessageW(self.view(), EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
-        self.set_zoom(if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 });
+        unsafe { SendMessageW(from, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
+        let z = if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 };
+        match self.docs.iter().position(|d| d.edit == from || d.preview == from) {
+            Some(i) if i != self.cur => {
+                let z = z.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+                self.settings.zoom = z;
+                self.docs[i].zoom = z;
+                self.schedule_autosave();
+                self.pad_edit(from);
+            }
+            _ => self.set_zoom(z),
+        }
     }
 
     fn toggle_wrap(&mut self) {
         self.settings.wrap = !self.settings.wrap;
+        let mut olds = Vec::with_capacity(self.docs.len());
         for i in 0..self.docs.len() {
             let old = self.docs[i].edit;
             let content = get_edit_text(old);
@@ -4779,9 +4947,19 @@ impl App {
             let edit = self.make_edit(&content, (s as usize, e as usize), self.doc_modified(i), self.docs[i].zoom);
             self.docs[i].edit = edit;
             self.docs[i].saved_top_line = None;
-            unsafe { DestroyWindow(old) };
+            unsafe {
+                // A hex or binary view stays read-only.
+                if GetWindowLongW(old, GWL_STYLE) as u32 & ES_READONLY as u32 != 0 {
+                    SendMessageW(edit, EM_SETREADONLY, 1, 0);
+                }
+            }
+            olds.push(old);
         }
         self.switch_to(self.cur);
+        // The old editors stay on the screen until the new ones are in place.
+        for old in olds {
+            unsafe { DestroyWindow(old) };
+        }
     }
 
     fn choose_font(&mut self) {
@@ -4829,39 +5007,50 @@ impl App {
         }
         self.explorer.apply_theme();
         self.style_chrome_tip();
-        for i in 0..self.docs.len() {
-            let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
-            theme::apply_control(edit, "DarkMode_Explorer");
-            if !preview.is_null() {
-                theme::apply_control(preview, "DarkMode_Explorer");
-                self.pad_edit(preview);
-                self.render_preview(i);
-            }
-            let d = &self.docs[i];
-            if !d.table_view.is_null() {
-                table_view::retheme(d.table_view);
-            }
-            if !d.pdf_view.is_null() {
-                pdf_view::retheme(d.pdf_view);
-            }
-            if !d.image_view.is_null() {
-                image_view::retheme(d.image_view);
-            }
+        // The shown tabs first, then one repaint of everything, then the hidden
+        // tabs (a Markdown render each): the window never shows half a theme.
+        let shown = |a: &App, i: usize| i == a.cur || a.view_split.panes().contains(&i);
+        for i in (0..self.docs.len()).filter(|&i| shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
         }
-        // A new theme resets the control's text rect: put the inset back.
-        for k in 0..self.docs.len() {
-            self.pad_edit(self.docs[k].edit);
-            if !self.docs[k].preview.is_null() {
-                self.pad_edit(self.docs[k].preview);
-            }
+        if !self.split_clone_edit.is_null() {
+            theme::apply_control(self.split_clone_edit, "DarkMode_Explorer");
+            self.pad_edit(self.split_clone_edit);
         }
         unsafe {
             if !self.find_dlg.is_null() {
                 theme::apply_dialog(self.find_dlg);
                 RedrawWindow(self.find_dlg, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
             }
-            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
+            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE | RDW_UPDATENOW);
         }
+        for i in (0..self.docs.len()).filter(|&i| !shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
+        }
+    }
+
+    /// The controls of tab `i` in the theme of now.
+    fn retheme_tab(&mut self, i: usize) {
+        let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
+        theme::apply_control(edit, "DarkMode_Explorer");
+        if !preview.is_null() {
+            theme::apply_control(preview, "DarkMode_Explorer");
+            self.pad_edit(preview);
+            self.render_preview(i);
+        }
+        let d = &self.docs[i];
+        if !d.table_view.is_null() {
+            table_view::retheme(d.table_view);
+        }
+        if !d.pdf_view.is_null() {
+            pdf_view::retheme(d.pdf_view);
+        }
+        if !d.image_view.is_null() {
+            image_view::retheme(d.image_view);
+        }
+        // A new theme resets the control's text rect: put the inset back.
+        self.pad_edit(edit);
+        self.pad_edit(preview);
     }
 
     fn save_placement(&mut self) {
@@ -5278,8 +5467,12 @@ impl App {
             ck(IDM_TAB_WIDTH_8, self.settings.tab_width == 8);
             ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
             ck(IDM_TOOLBAR_AUTO_COMPLETE, self.settings.show_auto_complete_btn);
+            ck(IDM_TOOLBAR_COMMAND_SEARCH, self.settings.show_command_search_btn);
+            ck(IDM_TOOLBAR_WORD_WRAP, self.settings.show_word_wrap_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
+            ck(IDM_TOOLBAR_FOLDER_PANE, self.settings.show_pane_btn);
+            ck(IDM_TOOLBAR_PREVIEW, self.settings.show_preview_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
             ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
             ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
@@ -5674,11 +5867,15 @@ impl App {
                         self.clear_own_session();
                     }
                 }
-                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_COMMAND_SEARCH | IDM_TOOLBAR_WORD_WRAP | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT | IDM_TOOLBAR_FOLDER_PANE | IDM_TOOLBAR_PREVIEW => {
                     let s = &mut self.settings;
                     let flag = match id {
                         IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
                         IDM_TOOLBAR_AUTO_COMPLETE => &mut s.show_auto_complete_btn,
+                        IDM_TOOLBAR_COMMAND_SEARCH => &mut s.show_command_search_btn,
+                        IDM_TOOLBAR_WORD_WRAP => &mut s.show_word_wrap_btn,
+                        IDM_TOOLBAR_FOLDER_PANE => &mut s.show_pane_btn,
+                        IDM_TOOLBAR_PREVIEW => &mut s.show_preview_btn,
                         IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
                         _ => &mut s.show_split_btn,
                     };
@@ -5780,6 +5977,7 @@ impl App {
         let (sel_start, _) = self.sel();
         let file_line = unsafe { SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0) }.max(0) as usize;
         self.doc_mut().bookmarks.toggle(file_line);
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 
@@ -5812,6 +6010,7 @@ impl App {
 
     fn clear_bookmarks(&mut self) {
         self.doc_mut().bookmarks.clear();
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 
@@ -5908,6 +6107,10 @@ static SHELL_RECENT_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic:
 /// worker thread makes the calls, in the order of the opens. main waits for
 /// them before the process ends (wait_shell_recent).
 fn add_to_shell_recent(path: &str) {
+    // The shell keeps its lists in the registry and in the user's profile.
+    if crate::portable::on() {
+        return;
+    }
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{channel, Sender};
     static WORKER: std::sync::OnceLock<Sender<String>> = std::sync::OnceLock::new();
@@ -5932,7 +6135,7 @@ fn add_to_shell_recent(path: &str) {
 }
 
 fn seed_shell_recent(paths: Vec<String>) {
-    if paths.is_empty() {
+    if paths.is_empty() || crate::portable::on() {
         return;
     }
     std::thread::spawn(move || {
@@ -6297,7 +6500,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 hwnd,
                                 &dirty,
                                 std::ptr::null_mut(),
-                                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
                             );
                         }
                     }
@@ -6322,7 +6525,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             a.split_header_move(x, y);
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -6407,7 +6610,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.switch_to(i);
                     a.maybe_drag_tab(i, x, y);
                 }
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -6492,6 +6695,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::AutoComplete => a.command(IDM_AUTO_COMPLETE),
+                    Hit::CommandSearch => a.command(IDM_COMMAND_SEARCH),
+                    Hit::WordWrap => a.command(IDM_WRAP),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
                     Hit::Pin => a.command(IDM_PIN),
@@ -6673,6 +6878,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_HINT_TEST => a.test_hint(wparam),
         WM_ERASEBKGND => 1,
+        // -1: DefWindowProc keeps the state and draws no frame of its own.
+        WM_NCACTIVATE => DefWindowProcW(hwnd, msg, wparam, -1),
         WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
@@ -6907,7 +7114,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let cds = &*(lparam as *const COPYDATASTRUCT);
                 // During a dialog the answer belongs to the tab that asked, so no other tab may
                 // come to the front: the sender opens a window of its own.
-                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::copydata_id() && !cds.lpData.is_null() && cds.cbData > 0 {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(payload) = ipc::decode_payload(bytes) {
                         let forced = if payload.force_ansi {
@@ -7165,6 +7372,10 @@ unsafe fn view_state(e: HWND) -> ViewState {
 /// With redraw off the control does not scroll to the caret, so a key, a
 /// typed character or a drag that moved the caret scrolls to it after.
 unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Each time: the pane that was active before can have another zoom.
+    if let Some(a) = try_app() {
+        a.note_lines(hwnd);
+    }
     let before = view_state(hwnd);
     QUIET.with(|q| q.set(q.get() + 1));
     // With redraw off the window counts as hidden: a caret that moves leaves
@@ -7450,7 +7661,15 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 return r;
             }
             if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 && IsWindowVisible(hwnd) != 0 {
-                return quiet(hwnd, msg, wparam, lparam);
+                if hwnd == a.split_clone_edit {
+                    return quiet(hwnd, msg, wparam, lparam);
+                }
+                // A click makes this pane the active one and lays the panes out: not
+                // with its redraw off.
+                let r = edit_messages(hwnd, msg, wparam, lparam);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+                UpdateWindow(hwnd);
+                return r;
             }
         }
         watch_arrows = a.settings.show_arrows && draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0;
@@ -7638,7 +7857,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         if let Some(a) = try_app() {
             if (wparam & 0x0008) != 0 {
                 // MK_CONTROL: the control just zoomed itself.
-                a.sync_zoom();
+                a.sync_zoom(hwnd);
             } else {
                 a.sync_gutter();
             }
@@ -8131,7 +8350,7 @@ mod tooltip_tests {
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
         assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
-        for hit in [Hit::TabList, Hit::AutoComplete, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
+        for hit in [Hit::TabList, Hit::AutoComplete, Hit::WordWrap, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
             assert_eq!(chrome::tip_shortcut(&i18n::EN, hit), None, "{hit:?} has no shortcut of its own");
         }
     }

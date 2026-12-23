@@ -7,12 +7,28 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
-    SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA,
+    AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetPropW, GetWindowThreadProcessId, IsWindowVisible,
+    SendMessageTimeoutW, SetPropW, SMTO_ABORTIFHUNG, WM_COPYDATA,
 };
 
 /// Magic dwData identifier for WM_COPYDATA open-files payloads ("RENP").
 pub const COPYDATA_OPEN_FILES: usize = 0x5245_4E50;
+
+/// The dwData of this app's messages. A portable copy has its own number, so
+/// it and the installed app (also an older version) refuse each other's files.
+pub fn copydata_id() -> usize {
+    COPYDATA_OPEN_FILES ^ crate::portable::id()
+}
+
+/// The window property with `portable::id`: the installed app has none (0).
+const PORTABLE_PROP: &str = "RENotepad.Portable";
+
+pub fn mark_window(hwnd: HWND) {
+    let id = crate::portable::id();
+    if id != 0 {
+        unsafe { SetPropW(hwnd, wide(PORTABLE_PROP).as_ptr(), id as _) };
+    }
+}
 
 const PAYLOAD_VERSION: u8 = 1;
 const FLAG_FORCE_ANSI: u8 = 1 << 0;
@@ -110,6 +126,8 @@ pub fn resolve_paths(paths: &[String]) -> Vec<String> {
 struct EnumCtx {
     self_pid: u32,
     class_wide: Vec<u16>,
+    prop_wide: Vec<u16>,
+    portable_id: usize,
     found: HWND,
 }
 
@@ -127,7 +145,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     if n > 0 {
         let target_len = ctx.class_wide.len().saturating_sub(1);
-        if n as usize == target_len && buf[..target_len] == ctx.class_wide[..target_len] {
+        if n as usize == target_len && buf[..target_len] == ctx.class_wide[..target_len] && GetPropW(hwnd, ctx.prop_wide.as_ptr()) as usize == ctx.portable_id {
             ctx.found = hwnd;
             return 0;
         }
@@ -135,12 +153,15 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     1
 }
 
-/// Find an existing visible top-level RENotepad window belonging to another process.
+/// Find an existing visible top-level RENotepad window belonging to another process
+/// of the same copy: the installed app, or this portable folder.
 pub fn find_existing_window() -> Option<HWND> {
     unsafe {
         let mut ctx = EnumCtx {
             self_pid: GetCurrentProcessId(),
             class_wide: wide(APP_NAME),
+            prop_wide: wide(PORTABLE_PROP),
+            portable_id: crate::portable::id(),
             found: std::ptr::null_mut(),
         };
         EnumWindows(Some(enum_windows_proc), &mut ctx as *mut EnumCtx as LPARAM);
@@ -159,7 +180,7 @@ pub fn forward_to_existing(target: HWND, payload: &OpenFilesPayload) -> bool {
             AllowSetForegroundWindow(target_pid);
         }
         let cds = COPYDATASTRUCT {
-            dwData: COPYDATA_OPEN_FILES,
+            dwData: copydata_id(),
             cbData: encoded.len() as u32,
             lpData: encoded.as_ptr() as *mut _,
         };

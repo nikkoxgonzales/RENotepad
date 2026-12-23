@@ -462,6 +462,7 @@ impl App {
         }
         let on = !self.doc().follow_tail;
         self.doc_mut().follow_tail = on;
+        self.schedule_autosave();
         if on {
             unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
             let e = self.edit();

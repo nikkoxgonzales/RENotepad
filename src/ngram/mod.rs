@@ -19,7 +19,6 @@ mod text;
 mod vocab;
 mod web;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -39,8 +38,9 @@ const MAX_WORD: usize = 30;
 struct Engine {
     model: model::Model,
     query: query::QueryState,
-    /// For each open tab: the sentences learned from it, and how often.
-    seen: HashMap<u32, FastMap<u64, u32>>,
+    /// The sentences learned, and how often. For all tabs: a tab that closes and comes
+    /// back, or a file in two tabs, must not count again.
+    seen: FastMap<u64, u32>,
 }
 
 static ENGINE: Mutex<Option<Box<Engine>>> = Mutex::new(None);
@@ -55,7 +55,7 @@ fn engine() -> MutexGuard<'static, Option<Box<Engine>>> {
 
 impl Engine {
     fn new() -> Self {
-        Engine { model: model::Model::new(model::Params::default(), web::WebPrior::decode()), query: Default::default(), seen: HashMap::new() }
+        Engine { model: model::Model::new(model::Params::default(), web::WebPrior::decode()), query: Default::default(), seen: FastMap::default() }
     }
 
     fn complete(&mut self, tab: u32, before: &str, prefix: &str) -> Option<String> {
@@ -67,6 +67,15 @@ impl Engine {
     fn learn(&mut self, tab: u32, sentence: &str, own: bool) {
         self.model.tab = tab;
         self.model.learn(sentence, own);
+    }
+
+    /// Learn a sentence of a tab that has it `n` times so far, when that is new.
+    fn learn_new(&mut self, tab: u32, sentence: &str, n: u32, own: bool) {
+        let known = self.seen.entry(hash_str(sentence)).or_default();
+        if n > *known {
+            *known = n;
+            self.learn(tab, sentence, own);
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -85,8 +94,8 @@ pub fn turn_off() {
 }
 
 /// Learn the new sentences of a tab, on a worker thread. The first call unpacks the
-/// word list. `caret`: only in the tab that the user types in. `open`: the open tabs.
-pub fn read_tab(tab: u32, open: &[u32], text: &[u16], caret: Option<usize>) {
+/// word list. `caret`: only in the tab that the user types in.
+pub fn read_tab(tab: u32, text: &[u16], caret: Option<usize>) {
     if engine().is_none() {
         let fresh = Box::new(Engine::new());
         let mut e = engine();
@@ -94,35 +103,18 @@ pub fn read_tab(tab: u32, open: &[u32], text: &[u16], caret: Option<usize>) {
             *e = Some(fresh);
         }
     }
-    let list = sentences(text, caret);
-    let mut seen = match engine().as_mut() {
-        Some(e) => {
-            e.seen.retain(|t, _| open.contains(t));
-            e.seen.remove(&tab).unwrap_or_default()
-        }
-        None => return,
-    };
     let mut counts: FastMap<u64, u32> = FastMap::default();
-    for s in &list {
-        let key = hash_str(s);
-        let n = counts.entry(key).or_default();
+    for s in &sentences(text, caret) {
+        let n = counts.entry(hash_str(s)).or_default();
         *n += 1;
-        let known = seen.entry(key).or_default();
-        if *n <= *known {
-            continue;
-        }
-        *known = *n;
         match engine().as_mut() {
-            Some(e) => e.learn(tab, s, caret.is_some()),
+            Some(e) => e.learn_new(tab, s, *n, caret.is_some()),
             None => return,
         }
         if ASKED.swap(false, Ordering::SeqCst) {
             // Longer than the timer that asks again.
             std::thread::sleep(Duration::from_millis(30));
         }
-    }
-    if let Some(e) = engine().as_mut() {
-        e.seen.insert(tab, seen);
     }
 }
 

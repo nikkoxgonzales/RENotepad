@@ -1,8 +1,9 @@
 //! Persistent settings. Same value names Windows 10 Notepad keeps under
 //! HKCU\Software\Microsoft\Notepad, but in our own key so the real Notepad
-//! is never touched.
+//! is never touched. In portable mode (`crate::portable`) the same names live in
+//! `portable.ini`.
 
-use crate::wide;
+use crate::{portable, wide};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE,
     REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -72,6 +73,10 @@ pub fn tab_width_from(v: i32) -> Option<usize> {
     TAB_WIDTHS.iter().copied().find(|&w| w as i32 == v)
 }
 
+/// The text zoom, in percent.
+pub const ZOOM_MIN: i32 = 10;
+pub const ZOOM_MAX: i32 = 500;
+
 pub const OPACITY_MIN: i32 = 40;
 pub const OPACITY_MAX: i32 = 100;
 
@@ -130,6 +135,9 @@ pub struct Settings {
     pub line_numbers: bool,
     pub match_case: bool,
     pub wrap_around: bool,
+    /// Find's Search mode, and ". matches newline" of its Regex mode.
+    pub search_mode: crate::text::SearchMode,
+    pub dot_newline: bool,
     pub search_up: bool,
     pub search: String,
     pub replace: String,
@@ -180,9 +188,22 @@ pub struct Settings {
     /// View › Auto-complete: the rest of a word in gray after the caret.
     pub auto_complete: bool,
     pub show_auto_complete_btn: bool,
+    /// The Command search button (issue #142).
+    pub show_command_search_btn: bool,
+    /// The Word wrap button: off by default.
+    pub show_word_wrap_btn: bool,
+    /// The Folder pane button at the left of File.
+    pub show_pane_btn: bool,
+    /// The Preview / Edit button of a Markdown or Org file. The mode buttons of
+    /// other files (image, table, RTF) stay.
+    pub show_preview_btn: bool,
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
+    /// The text zoom in percent that new tabs start with: the last one the user set.
+    pub zoom: i32,
+    /// The Layers panel of the image editor is open.
+    pub layers_panel: bool,
 }
 
 impl Default for Settings {
@@ -202,6 +223,8 @@ impl Default for Settings {
             line_numbers: true,
             match_case: false,
             wrap_around: false,
+            search_mode: crate::text::SearchMode::Normal,
+            dot_newline: false,
             search_up: false,
             search: String::new(),
             replace: String::new(),
@@ -229,16 +252,29 @@ impl Default for Settings {
             show_arrows: true,
             auto_complete: true,
             show_auto_complete_btn: true,
+            show_command_search_btn: true,
+            show_word_wrap_btn: false,
+            show_pane_btn: true,
+            show_preview_btn: true,
             trim_on_save: false,
+            zoom: 100,
+            layers_panel: false,
         }
     }
 }
 
-struct Key(HKEY);
+/// Where the values live: the registry, or `portable.ini` next to the exe.
+enum Key {
+    Reg(HKEY),
+    Ini(portable::Ini),
+}
 
 impl Key {
     fn open(write: bool) -> Option<Key> {
-        Self::open_at(&key_path(), write)
+        match portable::dir() {
+            Some(d) => portable::Ini::open(&d.join(portable::FILE), write).map(Key::Ini),
+            None => Self::open_at(&key_path(), write),
+        }
     }
 
     fn open_at(subkey: &str, write: bool) -> Option<Key> {
@@ -253,24 +289,32 @@ impl Key {
                 RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut hkey)
             }
         };
-        (rc == 0).then_some(Key(hkey))
+        (rc == 0).then_some(Key::Reg(hkey))
     }
 
     fn dword(&self, name: &str) -> Option<i32> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.get(name)?.trim().parse().ok(),
+        };
         let mut v: u32 = 0;
         let mut size = 4u32;
         let mut ty = 0u32;
         let n = wide(name);
-        let rc = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, (&mut v as *mut u32).cast(), &mut size) };
+        let rc = unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), &mut ty, (&mut v as *mut u32).cast(), &mut size) };
         (rc == 0 && ty == REG_DWORD).then_some(v as i32)
     }
 
     fn string(&self, name: &str) -> Option<String> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.text(name),
+        };
         let mut buf = [0u16; 1024];
         let mut size = (buf.len() * 2) as u32;
         let mut ty = 0u32;
         let n = wide(name);
-        let rc = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr().cast(), &mut size) };
+        let rc = unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr().cast(), &mut size) };
         if rc != 0 || ty != REG_SZ {
             return None;
         }
@@ -279,9 +323,13 @@ impl Key {
     }
 
     fn multi_string(&self, name: &str) -> Vec<String> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.list(name),
+        };
         let n = wide(name);
         let (mut size, mut ty) = (0u32, 0u32);
-        let query = |buf: *mut u8, size: &mut u32, ty: &mut u32| unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), ty, buf, size) };
+        let query = |buf: *mut u8, size: &mut u32, ty: &mut u32| unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), ty, buf, size) };
         if query(std::ptr::null_mut(), &mut size, &mut ty) != 0 || ty != REG_MULTI_SZ {
             return Vec::new();
         }
@@ -293,38 +341,57 @@ impl Key {
     }
 
     fn set_multi_string(&self, name: &str, v: &[String]) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set_list(name, v),
+        };
         let n = wide(name);
         let mut data: Vec<u16> = v.iter().flat_map(|s| s.encode_utf16().chain(std::iter::once(0))).collect();
         data.push(0);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_MULTI_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_MULTI_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
     }
 
     fn set_dword(&self, name: &str, v: i32) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set(name, &v.to_string()),
+        };
         let n = wide(name);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_DWORD, (&v as *const i32).cast(), 4) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_DWORD, (&v as *const i32).cast(), 4) };
     }
 
     fn set_string(&self, name: &str, v: &str) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set_text(name, v),
+        };
         let n = wide(name);
         let data = wide(v);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
     }
 }
 
 impl Drop for Key {
     fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
+        if let Key::Reg(h) = self {
+            unsafe { RegCloseKey(*h) };
+        }
     }
 }
 
 impl Settings {
     pub fn load() -> Settings {
-        Self::load_from(&key_path())
+        Self::load_key(Key::open(false))
     }
 
+    #[cfg(test)]
     pub fn load_from(subkey: &str) -> Settings {
+        Self::load_key(Key::open_at(subkey, false))
+    }
+
+    fn load_key(k: Option<Key>) -> Settings {
         let mut s = Settings::default();
-        let Some(k) = Key::open_at(subkey, false) else { return s };
+        let Some(k) = k else { return s };
         let flag = |name: &str, def: bool| k.dword(name).map_or(def, |v| v != 0);
         if let Some(f) = k.string("lfFaceName").filter(|f| !f.is_empty()) {
             s.face = f;
@@ -342,6 +409,12 @@ impl Settings {
         s.line_numbers = flag("fLineNumbers", s.line_numbers);
         s.match_case = flag("fMatchCase", s.match_case);
         s.wrap_around = flag("fWrapAround", s.wrap_around);
+        s.search_mode = match k.dword("iSearchMode") {
+            Some(1) => crate::text::SearchMode::Extended,
+            Some(2) => crate::text::SearchMode::Regex,
+            _ => crate::text::SearchMode::Normal,
+        };
+        s.dot_newline = flag("fDotNewline", s.dot_newline);
         s.search_up = flag("fReverse", s.search_up);
         s.search = k.string("searchString").unwrap_or_default();
         s.replace = k.string("replaceString").unwrap_or_default();
@@ -385,16 +458,27 @@ impl Settings {
         s.show_arrows = flag("fShowArrows", s.show_arrows);
         s.auto_complete = flag("fAutoComplete", s.auto_complete);
         s.show_auto_complete_btn = flag("fAutoCompleteButton", s.show_auto_complete_btn);
+        s.show_command_search_btn = flag("fCommandSearchButton", s.show_command_search_btn);
+        s.show_word_wrap_btn = flag("fWordWrapButton", s.show_word_wrap_btn);
+        s.show_pane_btn = flag("fFolderPaneButton", s.show_pane_btn);
+        s.show_preview_btn = flag("fPreviewButton", s.show_preview_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
+        s.layers_panel = flag("fLayersPanel", s.layers_panel);
+        s.zoom = k.dword("iZoom").filter(|z| (ZOOM_MIN..=ZOOM_MAX).contains(z)).unwrap_or(s.zoom);
         s
     }
 
     pub fn save(&self) {
-        self.save_to(&key_path());
+        self.save_key(Key::open(true));
     }
 
+    #[cfg(test)]
     pub fn save_to(&self, subkey: &str) {
-        let Some(k) = Key::open_at(subkey, true) else { return };
+        self.save_key(Key::open_at(subkey, true));
+    }
+
+    fn save_key(&self, k: Option<Key>) {
+        let Some(k) = k else { return };
         k.set_string("lfFaceName", &self.face);
         k.set_dword("iPointSize", self.point_size);
         k.set_dword("lfWeight", self.weight);
@@ -409,6 +493,8 @@ impl Settings {
         k.set_dword("fLineNumbers", self.line_numbers as i32);
         k.set_dword("fMatchCase", self.match_case as i32);
         k.set_dword("fWrapAround", self.wrap_around as i32);
+        k.set_dword("iSearchMode", self.search_mode as i32);
+        k.set_dword("fDotNewline", self.dot_newline as i32);
         k.set_dword("fReverse", self.search_up as i32);
         k.set_string("searchString", &self.search);
         k.set_string("replaceString", &self.replace);
@@ -444,11 +530,17 @@ impl Settings {
         k.set_dword("fShowArrows", self.show_arrows as i32);
         k.set_dword("fAutoComplete", self.auto_complete as i32);
         k.set_dword("fAutoCompleteButton", self.show_auto_complete_btn as i32);
+        k.set_dword("fCommandSearchButton", self.show_command_search_btn as i32);
+        k.set_dword("fWordWrapButton", self.show_word_wrap_btn as i32);
+        k.set_dword("fFolderPaneButton", self.show_pane_btn as i32);
+        k.set_dword("fPreviewButton", self.show_preview_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
+        k.set_dword("iZoom", self.zoom);
+        k.set_dword("fLayersPanel", self.layers_panel as i32);
     }
 }
 
-// File › Recent files lives in the registry, not in Settings: every window is its
+// File › Recent files lives in the store (`Key`), not in Settings: every window is its
 // own process, and each one saves Settings when it closes. Reading and writing
 // the list at each change keeps the windows from undoing each other.
 
@@ -636,6 +728,42 @@ mod tests {
             Settings { auto_complete: want.0, show_auto_complete_btn: want.1, ..Default::default() }.save_to(&subkey);
             assert_eq!(on(Settings::load_from(&subkey)), want);
         }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    /// Issue #141: the text zoom is kept, and a value out of range reads 100.
+    #[test]
+    fn zoom_defaults_to_100_and_roundtrips() {
+        let subkey = format!(r"Software\RENotepad.Test.Zoom.{}", std::process::id());
+        assert_eq!(Settings::load_from(&subkey).zoom, 100);
+        for (set, want) in [(150, 150), (10, 10), (500, 500), (0, 100), (9999, 100)] {
+            Settings { zoom: set, ..Default::default() }.save_to(&subkey);
+            assert_eq!(Settings::load_from(&subkey).zoom, want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    #[test]
+    fn find_mode_and_layers_panel_roundtrip() {
+        use crate::text::SearchMode;
+        let subkey = format!(r"Software\RENotepad.Test.FindMode.{}", std::process::id());
+        let get = |s: Settings| (s.search_mode, s.dot_newline, s.layers_panel);
+        assert_eq!(get(Settings::load_from(&subkey)), (SearchMode::Normal, false, false));
+        for want in [(SearchMode::Extended, true, false), (SearchMode::Regex, false, true), (SearchMode::Normal, false, false)] {
+            Settings { search_mode: want.0, dot_newline: want.1, layers_panel: want.2, ..Default::default() }.save_to(&subkey);
+            assert_eq!(get(Settings::load_from(&subkey)), want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    /// Issue #142: the Command search button is on by default, the Word wrap button off.
+    #[test]
+    fn command_search_and_wrap_buttons_default_and_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.NewButtons.{}", std::process::id());
+        let get = |s: Settings| (s.show_command_search_btn, s.show_word_wrap_btn, s.show_pane_btn, s.show_preview_btn);
+        assert_eq!(get(Settings::load_from(&subkey)), (true, false, true, true));
+        Settings { show_command_search_btn: false, show_word_wrap_btn: true, show_pane_btn: false, show_preview_btn: false, ..Default::default() }.save_to(&subkey);
+        assert_eq!(get(Settings::load_from(&subkey)), (false, true, false, false));
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }
 

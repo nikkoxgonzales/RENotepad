@@ -81,6 +81,15 @@ fn a_new_word_crosses_tabs_after_three_uses() {
 }
 
 #[test]
+fn a_tab_that_comes_back_does_not_count_again() {
+    let mut e = Engine::new();
+    for tab in 1..5 {
+        e.learn_new(tab, "we went to see zqorbit in the spring", 1, true);
+    }
+    assert_eq!(e.complete(5, "went to ", "zqo"), None);
+}
+
+#[test]
 fn a_secret_never_leaves_its_tab() {
     for other in [
         "password: zqorbit and more words here",

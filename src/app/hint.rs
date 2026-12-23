@@ -302,6 +302,7 @@ impl App {
     pub(super) unsafe fn hint_key(&mut self, e: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let old = state(|s| s.hint.as_ref().filter(|h| h.rest.encode_utf16().next() == Some(wparam as u16)).map(|h| h.rect));
         let Some(old) = old else { return quiet(e, WM_CHAR, wparam, lparam) };
+        self.note_lines(e);
         let before = view_state(e);
         HideCaret(e);
         QUIET.with(|q| q.set(q.get() + 1));
@@ -530,13 +531,12 @@ impl App {
         }
         let text = t[from..to].to_vec();
         let caret = caret.filter(|&c| c >= from);
-        let open: Vec<u32> = self.docs.iter().map(|d| d.session_id as u32).collect();
         let (tab, rev, lang, hwnd) = (d.session_id, d.rev, self.hint_lang(d), self.hwnd as usize);
         state(|s| s.reading = true);
         ngram::turn_on();
         std::thread::spawn(move || {
             if lang == Lang::Prose {
-                ngram::read_tab(tab as u32, &open, &text, caret.map(|c| c - from));
+                ngram::read_tab(tab as u32, &text, caret.map(|c| c - from));
             }
             let index = Index::build(&text, from, caret, &lang);
             drop(text);

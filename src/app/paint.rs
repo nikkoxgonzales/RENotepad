@@ -544,9 +544,11 @@ impl App {
 
     /// Editor `e` paints through `paint_colored`, with layers or none: with the control's
     /// own paint a frame can show the bare background between the erase and the text.
-    /// The control draws an IME composition itself.
+    /// The control draws an IME composition itself, and a read-only text with no layer
+    /// (its background is another brush).
     pub(super) fn buffered(&self, e: HWND) -> bool {
-        self.composing != e
+        let read_only = unsafe { GetWindowLongW(e, GWL_STYLE) } as u32 & ES_READONLY as u32 != 0;
+        self.composing != e && (!read_only || if e == self.edit() { self.overpaint_on() } else { self.marks_for(e) })
     }
 
     /// The active editor has a layer over its text that stays: colors, whitespace marks
@@ -719,9 +721,6 @@ impl App {
             DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
             let active = e == self.edit();
             let (colors, marks, arrows) = (active && self.colors_on(), self.whitespace_for(e), self.arrows_for(e));
-            if active {
-                self.note_lines(e, mdc);
-            }
             if colors {
                 self.paint_colors(e, mdc, &p);
             }
@@ -744,7 +743,7 @@ impl App {
     }
 
     /// Keep where the lines of editor `e` are, for `quiet`: also in a tab with no layer.
-    unsafe fn note_lines(&mut self, e: HWND, dc: HDC) {
+    pub(super) unsafe fn note_lines(&mut self, e: HWND) {
         let y = |line: usize| {
             let i = SendMessageW(e, EM_LINEINDEX, line, 0) as i32;
             let r = if i < 0 { -1 } else { SendMessageW(e, EM_POSFROMCHAR, i as usize, 0) as i32 };
@@ -757,10 +756,12 @@ impl App {
         let height = match y(first + 1) {
             Some(next) if next > top => next - top,
             _ => {
+                let dc = GetDC(e);
                 let old = SelectObject(dc, self.syntax_font(e));
                 let mut tm: TEXTMETRICW = std::mem::zeroed();
                 GetTextMetricsW(dc, &mut tm);
                 SelectObject(dc, old);
+                ReleaseDC(e, dc);
                 tm.tmHeight.max(1)
             }
         };

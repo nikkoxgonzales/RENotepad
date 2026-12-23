@@ -54,6 +54,8 @@ const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 /// Rename: a text field with a caret.
 const GLYPH_AUTO_COMPLETE: u16 = 0xE8AC;
+/// The return arrow: a line that goes on in the next row.
+const GLYPH_WORD_WRAP: u16 = 0xE751;
 const GLYPH_PIN: u16 = 0xE718;
 /// PinnedFill: the active file is pinned.
 const GLYPH_PINNED: u16 = 0xE841;
@@ -134,6 +136,8 @@ pub enum Hit {
     Menu(usize),
     Preview,
     AutoComplete,
+    CommandSearch,
+    WordWrap,
     LineNumbers,
     SplitView,
     Pin,
@@ -167,6 +171,9 @@ pub struct Layout {
     pub preview: Option<RECT>,
     /// The line numbers quick toggle button, left of the gear, when it shows and fits.
     pub auto_complete: Option<RECT>,
+    /// The Command search button, left of the mode button, when it shows and fits.
+    pub command_search: Option<RECT>,
+    pub word_wrap: Option<RECT>,
     pub line_numbers: Option<RECT>,
     /// The Nanobot-style Columns2 split view button, left of the settings gear.
     pub split_view: Option<RECT>,
@@ -251,6 +258,10 @@ pub struct Chrome {
     pub line_numbers: Option<bool>,
     /// The auto-complete button: None hidden, else its state.
     pub auto_complete: Option<bool>,
+    /// The Command search button shows (Settings › Toolbar buttons).
+    pub command_search: bool,
+    /// The Word wrap button: None hidden, else its state.
+    pub word_wrap: Option<bool>,
     /// True when any split view layout is active.
     pub split_active: bool,
     /// The split view button shows (Settings › Toolbar buttons).
@@ -291,6 +302,8 @@ pub fn tip_shortcut(s: &crate::i18n::Strings, hit: Hit) -> Option<String> {
         Hit::Menu(i) if i < SETTINGS_MENU => return menu_key(s, i).map(|k| format!("Alt+{k}")),
         // IDM_PREVIEW toggles each mode: Markdown, image and table.
         Hit::Preview => "Ctrl+Shift+M",
+        // Quick open; a ">" at the start of its text lists the commands.
+        Hit::CommandSearch => "Ctrl+Shift+P, >",
         _ => return None,
     };
     Some(s.shortcut(key))
@@ -456,6 +469,8 @@ impl Chrome {
             preview: None,
             show_default_btn: false,
             line_numbers: None,
+            command_search: false,
+            word_wrap: None,
             auto_complete: None,
             split_active: false,
             split_btn: true,
@@ -618,26 +633,36 @@ impl Chrome {
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        let word_wrap = self.word_wrap.and_then(|_| {
+            let right = auto_complete.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left) - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        });
         let preview = self.preview.and_then(|mode| {
             let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[mode as usize];
-            let anchor = auto_complete.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = word_wrap.or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        let command_search = self.command_search.then(|| {
+            let right = preview.or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left) - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        }).flatten();
         // Place Pin left of Preview so Preview stays in place and is never crowded out on narrow windows.
         let pin = self.pin.and_then(|_| {
-            let anchor = preview.or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = command_search.or(preview).or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         let default_btn = self.show_default_btn.then(|| {
             let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
-            let anchor = pin.or(preview).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = pin.or(command_search).or(preview).or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, tab_list, buttons, menus, preview, auto_complete, line_numbers, split_view, pin, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, auto_complete, command_search, word_wrap, line_numbers, split_view, pin, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -656,6 +681,8 @@ impl Chrome {
             Hit::Menu(i) => l.menus.get(i).copied(),
             Hit::Preview => l.preview,
             Hit::AutoComplete => l.auto_complete,
+            Hit::CommandSearch => l.command_search,
+            Hit::WordWrap => l.word_wrap,
             Hit::LineNumbers => l.line_numbers,
             Hit::SplitView => l.split_view,
             Hit::Pin => l.pin,
@@ -689,6 +716,8 @@ impl Chrome {
                 ModeButton::ViewRaw => s.tip_mode_raw,
             },
             Hit::AutoComplete => s.tip_auto_complete,
+            Hit::CommandSearch => s.tip_command_search,
+            Hit::WordWrap => s.tip_word_wrap,
             Hit::LineNumbers => s.tip_line_numbers,
             Hit::SplitView => s.tip_split_view,
             Hit::Pin => if self.pin == Some(true) { s.tip_unpin } else { s.tip_pin },
@@ -728,6 +757,12 @@ impl Chrome {
         }
         if l.auto_complete.is_some_and(|r| contains(&r, x, y)) {
             return Hit::AutoComplete;
+        }
+        if l.command_search.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::CommandSearch;
+        }
+        if l.word_wrap.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::WordWrap;
         }
         if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
             return Hit::LineNumbers;
@@ -849,6 +884,19 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 glyph(mem, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
+            }
+
+            for (rc, hit, g, on) in [
+                (l.command_search, Hit::CommandSearch, GLYPH_SEARCH, false),
+                (l.word_wrap, Hit::WordWrap, GLYPH_WORD_WRAP, self.word_wrap == Some(true)),
+            ] {
+                let Some(r) = rc else { continue };
+                if self.pressed == hit {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == hit || on {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                glyph(mem, self.glyph_16, g, &r, if on { p.accent } else { p.text });
             }
 
             if let Some(r) = l.split_view {
@@ -1045,6 +1093,19 @@ impl Chrome {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
             }
             glass_glyph(glass, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
+        }
+
+        for (rc, hit, g, on) in [
+            (l.command_search, Hit::CommandSearch, GLYPH_SEARCH, false),
+            (l.word_wrap, Hit::WordWrap, GLYPH_WORD_WRAP, self.word_wrap == Some(true)),
+        ] {
+            let Some(r) = rc else { continue };
+            if self.pressed == hit {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == hit || on {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, g, &r, if on { p.accent } else { p.text });
         }
 
         if let Some(r) = l.split_view {
@@ -1683,6 +1744,8 @@ mod tests {
             Hit::Menu(SETTINGS_MENU),
             Hit::Preview,
             Hit::AutoComplete,
+            Hit::CommandSearch,
+            Hit::WordWrap,
             Hit::LineNumbers,
             Hit::SplitView,
             Hit::Pin,
