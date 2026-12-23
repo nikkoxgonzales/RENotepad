@@ -81,6 +81,10 @@ Os arquivos não têm assinatura de código, por isso o Windows SmartScreen pode
 
 Todos os recursos, os visualizadores, a privacidade, as limitações conhecidas e a compilação do código-fonte estão no [README em inglês](README.md) e na [lista de recursos (em inglês)](docs/FEATURES.md).
 
+## Desinstalação
+
+Desinstale o RE:Notepad em *Configurações › Aplicativos*, ou exclua a pasta da versão portátil: [como desinstalar e o que fica no computador (em inglês)](docs/UNINSTALL.md).
+
 ## Licença
 
 [MIT](LICENSE) © 2026 Nikko Gonzales

@@ -284,6 +284,10 @@ cargo test --locked
 - 每一位提出想法或报告问题的人。[更新日志](CHANGELOG.md)中列有他们的名字。
 - Microsoft，感谢经典的 Windows 记事本。RE:Notepad 是独立项目，与 Microsoft 无关联，也未获其认可。Windows 与 Notepad 是 Microsoft Corporation 的商标。
 
+## 卸载
+
+在 Windows 的 *设置 › 应用* 中卸载 RE:Notepad，便携版则删除其文件夹：[卸载方法以及会保留在电脑上的内容](docs/UNINSTALL.zh-CN.md)。
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 Nikko Gonzales

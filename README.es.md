@@ -81,6 +81,10 @@ Los archivos no tienen firma de código, por lo que Windows SmartScreen puede mo
 
 Todas las funciones, los visores, la privacidad, las limitaciones conocidas y la compilación desde el código fuente están en el [README en inglés](README.md) y en la [lista de funciones (en inglés)](docs/FEATURES.md).
 
+## Desinstalación
+
+Desinstale RE:Notepad en *Configuración › Aplicaciones*, o elimine la carpeta de la versión portátil: [cómo desinstalar y qué queda en el equipo (en inglés)](docs/UNINSTALL.md).
+
 ## Licencia
 
 [MIT](LICENSE) © 2026 Nikko Gonzales

@@ -54,6 +54,7 @@ mod ribbon;
 mod session;
 mod settings;
 mod setup;
+mod smooth_list;
 mod smooth_scroll;
 mod split;
 mod status;

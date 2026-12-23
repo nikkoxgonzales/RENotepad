@@ -1,17 +1,16 @@
 //! Outline quick-jump (Ctrl+Shift+O): zero-mutation in-memory heading picker
 //! for Markdown (#..######) and Org-mode (*..******) documents.
 
-use crate::{dialogs, i18n, markdown, org, theme, wide};
+use crate::{dialogs, i18n, markdown, org, smooth_list, theme, wide};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteObject, DrawTextW, FillRect, FrameRect, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     HBRUSH, HDC, HFONT, OPAQUE, TRANSPARENT,
 };
-use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -442,8 +441,7 @@ pub fn show(owner: HWND, headings: &[Heading]) -> Option<usize> {
             0,
             wide("LISTBOX").as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | 0x0151u32,
-            /* LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS */
+            smooth_list::STYLE,
             pad,
             ly,
             cw,
@@ -461,6 +459,7 @@ pub fn show(owner: HWND, headings: &[Heading]) -> Option<usize> {
         SendMessageW(list, WM_SETFONT, font as WPARAM, 0);
         SendMessageW(list, 0x01A0u32 /* LB_SETITEMHEIGHT */, 0, s(26) as LPARAM);
         theme::apply_control(list, "Explorer");
+        smooth_list::attach(list, ctrl_brush, draw_row);
 
         let prev_edit = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
         let prev_list = SetWindowLongPtrW(list, GWLP_WNDPROC, list_proc as *const () as isize);
@@ -497,7 +496,6 @@ pub fn show(owner: HWND, headings: &[Heading]) -> Option<usize> {
 }
 
 unsafe fn refill(st: &mut State, query: &str) {
-    SendMessageW(st.list, WM_SETREDRAW, 0, 0);
     SendMessageW(st.list, 0x0184u32 /* LB_RESETCONTENT */, 0, 0);
     st.shown = filter_headings(&st.headings, query, MAX_SHOWN)
         .into_iter()
@@ -510,7 +508,7 @@ unsafe fn refill(st: &mut State, query: &str) {
     if !st.shown.is_empty() {
         SendMessageW(st.list, 0x0186u32 /* LB_SETCURSEL */, 0, 0);
     }
-    SendMessageW(st.list, WM_SETREDRAW, 1, 0);
+    smooth_list::refilled(st.list);
 }
 
 unsafe fn accept(st: &mut State) {
@@ -536,18 +534,8 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             accept(st);
             return 0;
         }
-        if vk == VK_DOWN || vk == VK_UP {
-            let cur = SendMessageW(st.list, 0x0188u32 /* LB_GETCURSEL */, 0, 0);
-            let count = st.shown.len() as isize;
-            if count > 0 {
-                let next = if vk == VK_DOWN {
-                    (cur + 1).min(count - 1)
-                } else {
-                    (cur - 1).max(0)
-                };
-                SendMessageW(st.list, 0x0186u32 /* LB_SETCURSEL */, next as WPARAM, 0);
-            }
-            return 0;
+        if vk == VK_DOWN || vk == VK_UP || vk == VK_PRIOR || vk == VK_NEXT {
+            return SendMessageW(st.list, msg, wp, lp);
         }
     }
     CallWindowProcW(st.orig_edit_proc, hwnd, msg, wp, lp)
@@ -584,6 +572,38 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     r
 }
 
+/// Draw row `index` of the list in `rc` (`smooth_list::DrawRow`).
+unsafe fn draw_row(hdc: HDC, index: usize, rc: &RECT, selected: bool) {
+    if STATE.is_null() {
+        return;
+    }
+    let st = &*STATE;
+    FillRect(hdc, rc, if selected { st.sel_brush } else { st.ctrl_brush });
+    if selected {
+        let bar = RECT { left: rc.left, top: rc.top + st.bar_inset, right: rc.left + st.accent_w, bottom: rc.bottom - st.bar_inset };
+        FillRect(hdc, &bar, st.accent_brush);
+    }
+    let Some(item) = st.shown.get(index) else { return };
+    let indent = (item.level.saturating_sub(1) as i32) * st.indent_step;
+    let mut tr = *rc;
+    tr.left += st.pad_x + indent;
+    tr.right = (rc.right - st.line_col_w - st.pad_x).max(tr.left);
+
+    let prev = SelectObject(hdc, st.font);
+    SetBkMode(hdc, TRANSPARENT as i32);
+    SetTextColor(hdc, st.fg_color);
+    let w = wide(&item.title);
+    DrawTextW(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    let mut lr = *rc;
+    lr.left = (rc.right - st.line_col_w - st.pad_x).max(rc.left);
+    lr.right = rc.right - st.pad_x;
+    SetTextColor(hdc, st.muted_color);
+    let label = wide(&format!("{} {}", i18n::tr().status_ln, item.line));
+    DrawTextW(hdc, label.as_ptr(), (label.len() - 1) as i32, &mut lr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    SelectObject(hdc, prev);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if STATE.is_null() {
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -603,60 +623,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             FrameRect(hdc, &st.list_frame, st.sep_brush);
             1
         }
-        WM_DRAWITEM => {
-            let dis = &*(lp as *const DRAWITEMSTRUCT);
-            if dis.itemID == u32::MAX {
-                return 1;
-            }
-            let selected = (dis.itemState & 0x0001) != 0;
-            FillRect(
-                dis.hDC,
-                &dis.rcItem,
-                if selected { st.sel_brush } else { st.ctrl_brush },
-            );
-            if selected {
-                let bar = RECT {
-                    left: dis.rcItem.left,
-                    top: dis.rcItem.top + st.bar_inset,
-                    right: dis.rcItem.left + st.accent_w,
-                    bottom: dis.rcItem.bottom - st.bar_inset,
-                };
-                FillRect(dis.hDC, &bar, st.accent_brush);
-            }
-            if let Some(item) = st.shown.get(dis.itemID as usize) {
-                let indent = (item.level.saturating_sub(1) as i32) * st.indent_step;
-                let mut tr = dis.rcItem;
-                tr.left += st.pad_x + indent;
-                tr.right = (dis.rcItem.right - st.line_col_w - st.pad_x).max(tr.left);
-
-                let prev = SelectObject(dis.hDC, st.font);
-                SetBkMode(dis.hDC, TRANSPARENT as i32);
-                SetTextColor(dis.hDC, st.fg_color);
-                let w = wide(&item.title);
-                DrawTextW(
-                    dis.hDC,
-                    w.as_ptr(),
-                    (w.len().saturating_sub(1)) as i32,
-                    &mut tr,
-                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-
-                let mut lr = dis.rcItem;
-                lr.left = (dis.rcItem.right - st.line_col_w - st.pad_x).max(dis.rcItem.left);
-                lr.right = dis.rcItem.right - st.pad_x;
-                SetTextColor(dis.hDC, st.muted_color);
-                let line_label = wide(&format!("{} {}", i18n::tr().status_ln, item.line));
-                DrawTextW(
-                    dis.hDC,
-                    line_label.as_ptr(),
-                    (line_label.len().saturating_sub(1)) as i32,
-                    &mut lr,
-                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
-                );
-                SelectObject(dis.hDC, prev);
-            }
-            1
-        }
+        // The list paints its own rows (smooth_list).
+        WM_DRAWITEM => 1,
+        // The box itself or the text box has the pointer: the list scrolls.
+        WM_MOUSEWHEEL => SendMessageW(st.list, msg, wp, lp),
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = wp as HDC;
             SetTextColor(hdc, st.fg_color);

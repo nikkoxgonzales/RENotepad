@@ -31,6 +31,16 @@ pub fn ease_out_cubic(t: f64) -> f64 {
     1.0 - inv * inv * inv
 }
 
+/// The start slope of `ease_out_cubic`, and the steepest one that never overshoots.
+const FULL_SLOPE: f64 = 3.0;
+
+/// The cubic from 0 to 1 that starts with `slope` (0 to `FULL_SLOPE`) and ends
+/// at rest. With `FULL_SLOPE` it is `ease_out_cubic`.
+fn ease_from_slope(t: f64, slope: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    ease_out_cubic(t) - (FULL_SLOPE - slope) * t * (1.0 - t) * (1.0 - t)
+}
+
 /// Convert a Win32 WM_MOUSEWHEEL delta into signed scroll units (positive = down).
 /// In line mode (Win32 EDIT), returns lines. In pixel mode (RichEdit preview),
 /// returns pixels scaled by `pixels_per_line`. A delta under 120 (a
@@ -59,6 +69,8 @@ pub struct ScrollAnim {
     duration_ms: f64,
     min_pos: f64,
     max_pos: f64,
+    /// The start slope of the curve (`ease_from_slope`).
+    slope: f64,
 }
 
 impl Default for ScrollAnim {
@@ -78,6 +90,7 @@ impl ScrollAnim {
             duration_ms: duration_ms.max(1.0),
             min_pos: 0.0,
             max_pos: 0.0,
+            slope: FULL_SLOPE,
         }
     }
 
@@ -112,7 +125,27 @@ impl ScrollAnim {
         self.start_pos = self.current_pos.clamp(lo, hi);
         self.target_pos = new_target;
         self.elapsed_ms = 0.0;
+        self.slope = FULL_SLOPE;
         self.active = (self.target_pos - self.current_pos).abs() >= 0.01;
+    }
+
+    /// Go to `target`. An animation in progress keeps its speed, so repeated
+    /// calls (a held key, a touchpad) move evenly and not in pulses.
+    pub fn glide_to(&mut self, current_actual: f64, target: f64, min_pos: f64, max_pos: f64) {
+        let speed = self.active.then(|| self.speed());
+        let from = if self.active { self.current_pos } else { current_actual };
+        self.active = false;
+        self.start_or_accumulate(from, target - from.clamp(min_pos, max_pos), min_pos, max_pos);
+        if let (Some(v), true) = (speed, self.active) {
+            self.slope = (v * self.duration_ms / (self.target_pos - self.start_pos)).clamp(0.0, FULL_SLOPE);
+        }
+    }
+
+    /// The speed now, in units per millisecond.
+    fn speed(&self) -> f64 {
+        let t = (self.elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
+        let slope_now = (1.0 - t) * (self.slope * (1.0 - 3.0 * t) + 6.0 * t);
+        (self.target_pos - self.start_pos) * slope_now / self.duration_ms
     }
 
     /// Advance the animation by `dt_ms` milliseconds of real time. Returns
@@ -124,7 +157,7 @@ impl ScrollAnim {
         }
         self.elapsed_ms += dt_ms.max(0.0);
         let t = (self.elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
-        let eased = ease_out_cubic(t);
+        let eased = ease_from_slope(t, self.slope);
         let next = (self.start_pos + (self.target_pos - self.start_pos) * eased).clamp(self.min_pos, self.max_pos);
         self.current_pos = next;
         if t >= 1.0 || (self.target_pos - next).abs() < 0.05 {
@@ -534,6 +567,41 @@ mod tests {
             anim.step(16.0);
         }
         assert!((anim.current_pos() - 0.0).abs() < 1e-9);
+    }
+
+    /// A held arrow key: a new target each 33 ms, 26 pixels further. After the
+    /// start, each frame moves about as far as the one before.
+    #[test]
+    fn a_glide_with_moving_targets_is_even() {
+        let mut anim = ScrollAnim::default();
+        let (mut pos, mut moves) = (0.0, Vec::new());
+        for ms in 0..1000 {
+            if ms % 33 == 0 {
+                anim.glide_to(pos, f64::from(26 * (ms / 33 + 1)), 0.0, 10_000.0);
+            }
+            if ms % 5 == 4 {
+                let next = anim.step(5.0).unwrap();
+                moves.push(next - pos);
+                pos = next;
+            }
+        }
+        let late = &moves[100..];
+        let (lo, hi) = late.iter().fold((f64::MAX, 0.0f64), |(l, h), &m| (l.min(m), h.max(m)));
+        assert!(lo > 0.0 && hi / lo < 1.5, "{lo} to {hi} pixels in a frame");
+    }
+
+    #[test]
+    fn a_glide_back_does_not_overshoot() {
+        let mut anim = ScrollAnim::default();
+        anim.glide_to(0.0, 100.0, 0.0, 200.0);
+        let turn = anim.step(40.0).unwrap();
+        anim.glide_to(turn, 10.0, 0.0, 200.0);
+        let mut last = turn;
+        while let Some(p) = anim.step(5.0) {
+            assert!(p <= last + 1e-9 && p >= 10.0 - 1e-9, "{p} after {last}");
+            last = p;
+        }
+        assert_eq!(last, 10.0);
     }
 
     /// A re-render moves the preview's content: the rest of the scroll is the same.

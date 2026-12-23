@@ -81,6 +81,10 @@ Die Dateien haben keine Codesignatur. Deshalb kann Windows SmartScreen beim erst
 
 Alle Funktionen, die Viewer, der Datenschutz, bekannte Einschränkungen und das Erstellen aus dem Quellcode stehen in der [englischen README](README.md) und in der [Funktionsliste (Englisch)](docs/FEATURES.md).
 
+## Deinstallation
+
+Deinstallieren Sie RE:Notepad unter *Einstellungen › Apps*, oder löschen Sie den Ordner der portablen Version: [Anleitung und was auf dem PC bleibt (Englisch)](docs/UNINSTALL.md).
+
 ## Lizenz
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
