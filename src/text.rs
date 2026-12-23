@@ -176,6 +176,30 @@ fn utf8_to_utf16_offset(s: &str, byte_off: usize) -> usize {
     s[..byte_off.min(s.len())].encode_utf16().count()
 }
 
+/// Where the search goes on after a match: behind it, or one character on when it is empty.
+fn after_match(hay: &str, start: usize, end: usize) -> usize {
+    if end > start { end } else { end + hay[end..].chars().next().map_or(1, char::len_utf8) }
+}
+
+/// The next match from `pos` that lies inside a range that ends at `hi`. A match
+/// that goes past `hi` does not count: the search goes on one character after its
+/// start. Count and Replace all both use this, so they always give the same number.
+/// Ceiling: each such match costs one search, so a pattern that runs far past the
+/// selection from each of its characters is slow.
+fn next_inside(re: &regex_lite::Regex, hay: &str, mut pos: usize, hi: usize) -> Option<(usize, usize)> {
+    while pos <= hi {
+        let m = re.find_at(hay, pos)?;
+        if m.start() > hi || (m.start() == hi && hi < hay.len()) {
+            return None;
+        }
+        if m.end() <= hi {
+            return Some((m.start(), m.end()));
+        }
+        pos = after_match(hay, m.start(), m.start());
+    }
+    None
+}
+
 /// Mode-aware search supporting Normal, Extended, and Regular Expression modes.
 pub fn find_with_mode(
     text: &[u16],
@@ -328,19 +352,9 @@ pub fn count_matches(
             };
             let mut count = 0usize;
             let mut pos = lo_b;
-            while pos <= hi_b {
-                let Some(m) = re.find_at(&hay, pos) else { break };
-                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
-                    break;
-                }
+            while let Some((start, end)) = next_inside(&re, &hay, pos, hi_b) {
                 count += 1;
-                pos = if m.end() > m.start() {
-                    m.end()
-                } else if m.end() < hay.len() {
-                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
-                } else {
-                    break;
-                };
+                pos = after_match(&hay, start, end);
             }
             Ok(count)
         }
@@ -444,23 +458,14 @@ pub fn replace_all_with_mode(
             let mut last = lo_b;
             let mut count = 0usize;
             let mut pos = lo_b;
-            while pos <= hi_b {
-                let Some(caps) = re.captures_at(&hay, pos) else { break };
-                let Some(m) = caps.get(0) else { break };
-                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
-                    break;
-                }
-                out.push_str(&hay[last..m.start()]);
+            while let Some((start, end)) = next_inside(&re, &hay, pos, hi_b) {
+                // The same match again, now with its groups.
+                let Some(caps) = re.captures_at(&hay, start) else { break };
+                out.push_str(&hay[last..start]);
                 caps.expand(&rep, &mut out);
-                last = m.end();
+                last = end;
                 count += 1;
-                pos = if m.end() > m.start() {
-                    m.end()
-                } else if m.end() < hay.len() {
-                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
-                } else {
-                    break;
-                };
+                pos = after_match(&hay, start, end);
             }
             out.push_str(&hay[last..hi_b]);
             Ok((out.encode_utf16().collect(), count))

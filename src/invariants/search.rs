@@ -106,6 +106,25 @@ fn prop_a_search_in_the_selection_counts_what_lies_in_it() {
     });
 }
 
+/// Replace all in the selection closed the app when a match started in the selection
+/// and ended after it. Such a match does not count now, and Count gives the same number.
+#[test]
+fn prop_a_match_that_leaves_the_selection_is_not_replaced() {
+    check(0x200E_0000, 2000, &["a", "b", "ab", "\r\n", "\u{1F600}"], 12, 3, |c| {
+        let t = c.units();
+        let (s, e) = c.sel(&t);
+        let pat = ["a+", "ab|a", "a.*", "b*", "[\\s\\S]+", "(a)(b)?"][c.n(2) % 6];
+        let (out, n) = text::replace_all_with_mode(&t, pat, "", opts(SearchMode::Regex), Some((s, e)))?;
+        same("count", &text::count_matches(&t, pat, opts(SearchMode::Regex), Some((s, e)))?, &n)?;
+        ensure!(out.len() <= e - s, "{} characters from {}", out.len(), e - s);
+        ensure!(n > 0 || out == t[s..e], "no match, but another text");
+        Ok(())
+    });
+    // The run from 0 to 5 leaves the selection 0..4. The "b" inside it still fits.
+    let (out, n) = text::replace_all_with_mode(&w("aabaa"), "a+$|b", "x", opts(SearchMode::Regex), Some((0, 4))).unwrap();
+    assert_eq!((String::from_utf16_lossy(&out).as_str(), n), ("aaxa", 1));
+}
+
 #[test]
 fn prop_an_escaped_search_text_decodes_to_itself() {
     check(0x2004_0000, 1500, &["a", "\\", "n", "x", "4", "1", "0", "\n", "\r", "\t", "\u{E9}", "\u{1F600}"], 16, 0, |c| {
