@@ -444,6 +444,13 @@ $bakPath = "$ExePath.bak"
 $movedToBak = $false
 $ui = New-Progress $TargetVersion
 
+# After an error or Ctrl+C between the two moves of the exe: the old one is back.
+function Restore-OldExe {{
+  if ($movedToBak -and (Test-Path -LiteralPath $bakPath) -and -not (Test-Path -LiteralPath $ExePath)) {{
+    Move-Item -LiteralPath $bakPath -Destination $ExePath -Force -ErrorAction SilentlyContinue
+  }}
+}}
+
 try {{
   if (-not $ui.On) {{ Write-Step "Updating RE:Notepad to v$TargetVersion ($Mode)..." }}
   Assert-TrustedUrl $AssetUrl
@@ -553,6 +560,7 @@ try {{
   }}
 }} catch {{
   $failure = $_.Exception.Message
+  Restore-OldExe
   try {{ Stop-Progress $ui $failure }} catch {{}}
   if (-not $ui.On) {{ Write-Err $failure }}
   Write-Host "[RENotepad] Opening GitHub Releases page in your browser..." -ForegroundColor Yellow
@@ -562,10 +570,7 @@ try {{
   Start-Sleep -Seconds 6
   exit 1
 }} finally {{
-  # Also after Ctrl+C between the two moves: the old exe is back.
-  if ($movedToBak -and (Test-Path -LiteralPath $bakPath) -and -not (Test-Path -LiteralPath $ExePath)) {{
-    Move-Item -LiteralPath $bakPath -Destination $ExePath -Force -ErrorAction SilentlyContinue
-  }}
+  Restore-OldExe
   Restore-Console $ui
   Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
   if ($CmdScriptPath -and (Test-Path -LiteralPath $CmdScriptPath)) {{

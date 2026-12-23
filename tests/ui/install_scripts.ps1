@@ -441,6 +441,15 @@ Case 'updater, portable, Ctrl+C in the swap' {
   T 'it was in the swap' $between 'no exe'; T 'cursor' (Cursor $r) 'cursor=visible'
   T 'exe' (Exe-State "$dir\$app") 'old 0.28.0'; T 'files' (Files $dir) "LICENSE.txt,$app"; T 'scripts and temp folder gone' (Leftovers $pl) ''
 }
+Case 'updater, portable, an error in the swap' {
+  $pl = New-Place; Place-Old $pl 'portable' 'tools'
+  $u = New-Update $pl 'portable' "$dir\$app" 999999 'ok'
+  $r = Run-Script $pl '' -Text (Swap $u.Text '        $movedToBak = $true' '        $movedToBak = $true; Remove-Item -LiteralPath $srcExe.FullName') -Path $u.Ps1 -During { param($shellPid)
+    # At once: the script waits 6 s before its end.
+    for ($i = 0; $i -lt 300 -and -not (Test-Path "$($pl.Dir)\opened.txt"); $i++) { Start-Sleep -Milliseconds 50 }
+    $script:between = Exe-State "$dir\$app" }
+  T 'the old exe is back at once' $between 'old 0.28.0'; T 'files' (Files $dir) "LICENSE.txt,$app"; T 'temp folder' (Leftovers $pl) ''
+}
 Case '-InstallDir, Ctrl+C in the swap' {
   $pl = New-Place; Place-Old $pl 'portable' 'tools'
   $line = 'Move-Item -LiteralPath $dstExe -Destination $oldExe'
