@@ -182,6 +182,8 @@ const IDM_SHOW_ARROWS: u16 = 169;
 /// View › Auto-complete, and Settings › Toolbar buttons › Auto-complete.
 const IDM_AUTO_COMPLETE: u16 = 170;
 const IDM_TOOLBAR_AUTO_COMPLETE: u16 = 171;
+const IDM_TOOLBAR_COMMAND_SEARCH: u16 = 176;
+const IDM_TOOLBAR_WORD_WRAP: u16 = 177;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -256,7 +258,7 @@ const CHROME_TIP_ID: usize = 1;
 /// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
 const CHROME_TIP_TRACK_ID: usize = 2;
 /// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
-const TIP_BUTTONS: [Hit; 14] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete];
+const TIP_BUTTONS: [Hit; 16] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete, Hit::CommandSearch, Hit::WordWrap];
 /// The width at which line 2 of a chrome tooltip wraps, at 96 DPI.
 const CHROME_TIP_WIDTH: i32 = 320;
 
@@ -1197,6 +1199,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
+        add(toolbar_menu, IDM_TOOLBAR_COMMAND_SEARCH, tr.toolbar_btn_command_search);
+        add(toolbar_menu, IDM_TOOLBAR_WORD_WRAP, tr.toolbar_btn_word_wrap);
         add(toolbar_menu, IDM_TOOLBAR_AUTO_COMPLETE, tr.toolbar_btn_auto_complete);
         add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
@@ -2585,6 +2589,8 @@ impl App {
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
+        self.chrome.command_search = self.settings.show_command_search_btn;
+        self.chrome.word_wrap = (self.settings.show_word_wrap_btn && !self.overlay_active()).then_some(self.settings.wrap);
         self.chrome.split_active = self.view_split.is_open();
         self.chrome.split_btn = self.settings.show_split_btn;
         self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
@@ -5356,6 +5362,8 @@ impl App {
             ck(IDM_TAB_WIDTH_8, self.settings.tab_width == 8);
             ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
             ck(IDM_TOOLBAR_AUTO_COMPLETE, self.settings.show_auto_complete_btn);
+            ck(IDM_TOOLBAR_COMMAND_SEARCH, self.settings.show_command_search_btn);
+            ck(IDM_TOOLBAR_WORD_WRAP, self.settings.show_word_wrap_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
@@ -5752,11 +5760,13 @@ impl App {
                         self.clear_own_session();
                     }
                 }
-                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_COMMAND_SEARCH | IDM_TOOLBAR_WORD_WRAP | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
                     let s = &mut self.settings;
                     let flag = match id {
                         IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
                         IDM_TOOLBAR_AUTO_COMPLETE => &mut s.show_auto_complete_btn,
+                        IDM_TOOLBAR_COMMAND_SEARCH => &mut s.show_command_search_btn,
+                        IDM_TOOLBAR_WORD_WRAP => &mut s.show_word_wrap_btn,
                         IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
                         _ => &mut s.show_split_btn,
                     };
@@ -6400,7 +6410,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             a.split_header_move(x, y);
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -6485,7 +6495,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.switch_to(i);
                     a.maybe_drag_tab(i, x, y);
                 }
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -6570,6 +6580,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::AutoComplete => a.command(IDM_AUTO_COMPLETE),
+                    Hit::CommandSearch => a.command(IDM_COMMAND_SEARCH),
+                    Hit::WordWrap => a.command(IDM_WRAP),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
                     Hit::Pin => a.command(IDM_PIN),
@@ -8230,7 +8242,7 @@ mod tooltip_tests {
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
         assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
-        for hit in [Hit::TabList, Hit::AutoComplete, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
+        for hit in [Hit::TabList, Hit::AutoComplete, Hit::WordWrap, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
             assert_eq!(chrome::tip_shortcut(&i18n::EN, hit), None, "{hit:?} has no shortcut of its own");
         }
     }

@@ -184,6 +184,10 @@ pub struct Settings {
     /// View › Auto-complete: the rest of a word in gray after the caret.
     pub auto_complete: bool,
     pub show_auto_complete_btn: bool,
+    /// The Command search button (issue #142).
+    pub show_command_search_btn: bool,
+    /// The Word wrap button: off by default.
+    pub show_word_wrap_btn: bool,
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
@@ -235,6 +239,8 @@ impl Default for Settings {
             show_arrows: true,
             auto_complete: true,
             show_auto_complete_btn: true,
+            show_command_search_btn: true,
+            show_word_wrap_btn: false,
             trim_on_save: false,
             zoom: 100,
         }
@@ -392,6 +398,8 @@ impl Settings {
         s.show_arrows = flag("fShowArrows", s.show_arrows);
         s.auto_complete = flag("fAutoComplete", s.auto_complete);
         s.show_auto_complete_btn = flag("fAutoCompleteButton", s.show_auto_complete_btn);
+        s.show_command_search_btn = flag("fCommandSearchButton", s.show_command_search_btn);
+        s.show_word_wrap_btn = flag("fWordWrapButton", s.show_word_wrap_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
         s.zoom = k.dword("iZoom").filter(|z| (ZOOM_MIN..=ZOOM_MAX).contains(z)).unwrap_or(s.zoom);
         s
@@ -452,6 +460,8 @@ impl Settings {
         k.set_dword("fShowArrows", self.show_arrows as i32);
         k.set_dword("fAutoComplete", self.auto_complete as i32);
         k.set_dword("fAutoCompleteButton", self.show_auto_complete_btn as i32);
+        k.set_dword("fCommandSearchButton", self.show_command_search_btn as i32);
+        k.set_dword("fWordWrapButton", self.show_word_wrap_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
         k.set_dword("iZoom", self.zoom);
     }
@@ -657,6 +667,17 @@ mod tests {
             Settings { zoom: set, ..Default::default() }.save_to(&subkey);
             assert_eq!(Settings::load_from(&subkey).zoom, want);
         }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    /// Issue #142: the Command search button is on by default, the Word wrap button off.
+    #[test]
+    fn command_search_and_wrap_buttons_default_and_roundtrip() {
+        let subkey = format!(r"Software\RENotepad.Test.NewButtons.{}", std::process::id());
+        let get = |s: Settings| (s.show_command_search_btn, s.show_word_wrap_btn);
+        assert_eq!(get(Settings::load_from(&subkey)), (true, false));
+        Settings { show_command_search_btn: false, show_word_wrap_btn: true, ..Default::default() }.save_to(&subkey);
+        assert_eq!(get(Settings::load_from(&subkey)), (false, true));
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }
 
