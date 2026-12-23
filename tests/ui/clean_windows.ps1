@@ -115,8 +115,8 @@ $old = 'C0F01C141DCBF301F5F93F22D231E1FF1BC762026D7EB72070A054DE1236E7B9'
 Invoke-WebRequest 'https://github.com/nikkoxgonzales/RENotepad/releases/download/v0.28.0/RENotepad-0.28.0-setup.exe' -OutFile "$work\old-setup.exe"
 Invoke-WebRequest 'https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/v0.28.0/install.ps1' -OutFile "$work\old-install.ps1"
 $cert = New-SelfSignedCertificate -DnsName 'github.com', 'raw.githubusercontent.com', 'api.github.com' -CertStoreLocation Cert:\LocalMachine\My
-Export-Certificate $cert "$work\test.cer" | Out-Null
-Import-Certificate "$work\test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Export-Certificate -Cert $cert -FilePath "$work\test.cer" | Out-Null
+Import-Certificate -FilePath "$work\test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"; $hostsBytes = [IO.File]::ReadAllBytes($hosts)
 $server = New-Object ReleaseServer "$work\releases", $tag, 443, $cert
 $server.Script = [IO.File]::ReadAllBytes("$repoDir\install.ps1")
