@@ -288,4 +288,4 @@ cargo test --locked
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
 
-自动补全所用的常用英语单词表（`assets/words-en.txt`）来自 [Google Books Ngram Corpus](https://storage.googleapis.com/books/ngrams/books/datasetsv3.html)，经由 [google-books-ngram-frequency](https://github.com/orgtre/google-books-ngram-frequency) 整理，采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可。改动：合并列表、去除冒犯性词语、对频率取整。
+文本文件中的自动补全移植自 [oh-my-pi](https://github.com/can1357/oh-my-pi) 的 n-gram 引擎，© 2025 Mario Zechner，© 2025-2026 Can Bölük，© 2026 Stencil Labs, Inc.，采用 [MIT 许可证](src/ngram/LICENSE.txt)。其单词表（`assets/words-web.bin`）来自 [Peter Norvig 的单词与词对计数](https://norvig.com/ngrams/)，同样采用 MIT 许可证，数据源自 Google Web Trillion Word Corpus。改动：重新打包，并标记冒犯性词语。

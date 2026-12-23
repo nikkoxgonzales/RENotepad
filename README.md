@@ -287,4 +287,4 @@ cargo test --locked
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
 
-The list of common English words for auto-complete (`assets/words-en.txt`) comes from the [Google Books Ngram Corpus](https://storage.googleapis.com/books/ngrams/books/datasetsv3.html), through [google-books-ngram-frequency](https://github.com/orgtre/google-books-ngram-frequency). It is under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changes: lists joined, offensive words left out, frequencies rounded.
+Auto-complete in text files is a port of the n-gram engine of [oh-my-pi](https://github.com/can1357/oh-my-pi), © 2025 Mario Zechner, © 2025-2026 Can Bölük, © 2026 Stencil Labs, Inc., under the [MIT license](src/ngram/LICENSE.txt). Its word list (`assets/words-web.bin`) comes from the [word and word pair counts of Peter Norvig](https://norvig.com/ngrams/), also under the MIT license, made from the Google Web Trillion Word Corpus. Changes: packed again, and offensive words marked.

@@ -76,7 +76,7 @@ RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`
 | `src/quick_open.rs`、`src/commands.rs` | 快速打开与命令搜索 |
 | `src/syntax.rs` | 配置文件与代码文件的语法高亮 |
 | `src/encoding.rs`、`src/text.rs`、`src/lines.rs`、`src/json.rs`、`src/undo.rs` | 编码、文本规则、行命令、JSON、撤销 |
-| `src/editorconfig.rs`、`src/whitespace.rs`、`src/arrows.rs`、`src/complete.rs`、`src/bookmarks.rs`、`src/vim.rs` | `.editorconfig`、显示空白字符、显示箭头、自动补全、书签、Vim 与 Helix 按键 |
+| `src/editorconfig.rs`、`src/whitespace.rs`、`src/arrows.rs`、`src/complete.rs`、`src/ngram/`、`src/bookmarks.rs`、`src/vim.rs` | `.editorconfig`、显示空白字符、显示箭头、自动补全、书签、Vim 与 Helix 按键 |
 | `src/session.rs`、`src/closed_tabs.rs` | 会话恢复、重新打开关闭的标签页 |
 | `src/pdf_view.rs`、`src/pdf_edit.rs` | PDF 查看器与批注 |
 | `src/image_view.rs`、`src/image_view/`、`src/image_edit.rs`、`src/ribbon.rs` | 图片与 SVG 查看器、图片编辑器、功能区 |
