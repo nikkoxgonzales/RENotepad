@@ -72,6 +72,10 @@ pub fn tab_width_from(v: i32) -> Option<usize> {
     TAB_WIDTHS.iter().copied().find(|&w| w as i32 == v)
 }
 
+/// The text zoom, in percent.
+pub const ZOOM_MIN: i32 = 10;
+pub const ZOOM_MAX: i32 = 500;
+
 pub const OPACITY_MIN: i32 = 40;
 pub const OPACITY_MAX: i32 = 100;
 
@@ -183,6 +187,8 @@ pub struct Settings {
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
+    /// The text zoom in percent that new tabs start with: the last one the user set.
+    pub zoom: i32,
 }
 
 impl Default for Settings {
@@ -230,6 +236,7 @@ impl Default for Settings {
             auto_complete: true,
             show_auto_complete_btn: true,
             trim_on_save: false,
+            zoom: 100,
         }
     }
 }
@@ -386,6 +393,7 @@ impl Settings {
         s.auto_complete = flag("fAutoComplete", s.auto_complete);
         s.show_auto_complete_btn = flag("fAutoCompleteButton", s.show_auto_complete_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
+        s.zoom = k.dword("iZoom").filter(|z| (ZOOM_MIN..=ZOOM_MAX).contains(z)).unwrap_or(s.zoom);
         s
     }
 
@@ -445,6 +453,7 @@ impl Settings {
         k.set_dword("fAutoComplete", self.auto_complete as i32);
         k.set_dword("fAutoCompleteButton", self.show_auto_complete_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
+        k.set_dword("iZoom", self.zoom);
     }
 }
 
@@ -635,6 +644,18 @@ mod tests {
         for want in [(false, true), (true, false)] {
             Settings { auto_complete: want.0, show_auto_complete_btn: want.1, ..Default::default() }.save_to(&subkey);
             assert_eq!(on(Settings::load_from(&subkey)), want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    /// Issue #141: the text zoom is kept, and a value out of range reads 100.
+    #[test]
+    fn zoom_defaults_to_100_and_roundtrips() {
+        let subkey = format!(r"Software\RENotepad.Test.Zoom.{}", std::process::id());
+        assert_eq!(Settings::load_from(&subkey).zoom, 100);
+        for (set, want) in [(150, 150), (10, 10), (500, 500), (0, 100), (9999, 100)] {
+            Settings { zoom: set, ..Default::default() }.save_to(&subkey);
+            assert_eq!(Settings::load_from(&subkey).zoom, want);
         }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }

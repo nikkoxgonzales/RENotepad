@@ -1341,6 +1341,10 @@ impl App {
                 SendMessageW(d.edit, WM_SETFONT, self.font as usize, 1);
                 set_tab_stops(d.edit, self.settings.tab_width);
             }
+            if !self.split_clone_edit.is_null() {
+                SendMessageW(self.split_clone_edit, WM_SETFONT, self.font as usize, 1);
+                set_tab_stops(self.split_clone_edit, self.settings.tab_width);
+            }
         }
         self.layout();
         self.fit_scrollbars();
@@ -1696,6 +1700,7 @@ impl App {
             if !edit.is_null() {
                 self.pad_edit(edit);
             }
+            self.pad_edit(self.split_clone_edit);
             if self.view_split.is_multi() {
                 for &tab_idx in self.view_split.panes() {
                     if tab_idx != self.cur && tab_idx < self.docs.len() && !self.docs[tab_idx].edit.is_null() {
@@ -3920,12 +3925,13 @@ impl App {
     }
 
     fn new_tab(&mut self) {
-        let edit = self.make_edit(&[], (0, 0), false, 100);
+        let zoom = self.settings.zoom;
+        let edit = self.make_edit(&[], (0, 0), false, zoom);
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
         let indent = self.default_indent();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -4772,11 +4778,22 @@ impl App {
 
     // ------------------------------------------------------------ view
 
+    /// The user set the zoom of the active tab. New text tabs start with it;
+    /// the settings are written when the window closes, not at each wheel step.
     fn set_zoom(&mut self, pct: i32) {
-        let z = pct.clamp(10, 500);
+        // A table and a gate have no zoom, and the text behind them does not show.
+        if !self.table_view().is_null() || !self.gate().is_null() {
+            return;
+        }
+        let z = pct.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+        self.settings.zoom = z;
         self.doc_mut().zoom = z;
-        unsafe { SendMessageW(self.edit(), EM_SETZOOM, z as usize, 100) };
-        self.pad_edit(self.edit());
+        for e in [self.edit(), self.split_clone_edit] {
+            if !e.is_null() {
+                unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(e);
+            }
+        }
         let p = self.preview();
         if !p.is_null() {
             unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
@@ -4791,11 +4808,21 @@ impl App {
     }
 
     /// The control zooms itself on Ctrl+wheel; read back what it chose, and
-    /// give the tab's other control (editor or preview) the same zoom.
-    fn sync_zoom(&mut self) {
+    /// give the tab's other controls (editor, preview, second pane) the same zoom.
+    /// `from` is the control under the pointer: it can be in another split pane.
+    fn sync_zoom(&mut self, from: HWND) {
         let (mut num, mut den) = (0i32, 0i32);
-        unsafe { SendMessageW(self.view(), EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
-        self.set_zoom(if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 });
+        unsafe { SendMessageW(from, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
+        let z = if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 };
+        match self.docs.iter().position(|d| d.edit == from || d.preview == from) {
+            Some(i) if i != self.cur => {
+                let z = z.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+                self.settings.zoom = z;
+                self.docs[i].zoom = z;
+                self.pad_edit(from);
+            }
+            _ => self.set_zoom(z),
+        }
     }
 
     fn toggle_wrap(&mut self) {
@@ -7710,7 +7737,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         if let Some(a) = try_app() {
             if (wparam & 0x0008) != 0 {
                 // MK_CONTROL: the control just zoomed itself.
-                a.sync_zoom();
+                a.sync_zoom(hwnd);
             } else {
                 a.sync_gutter();
             }
