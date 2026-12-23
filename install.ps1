@@ -23,6 +23,8 @@ param(
   [switch]$NoPath
 )
 
+# With "irm | iex" these two are the ones of the user's shell: the end puts them back.
+$shellPreferences = $ErrorActionPreference, $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -280,7 +282,12 @@ function Save-Download($Ui, [string]$Url, [string]$Path, [switch]$ShowAmount) {
 function Invoke-Setup($Ui, [hashtable]$Start) {
   $process = Start-Process @Start -PassThru
   $null = $process.Handle # without it, ExitCode stays empty in 5.1
-  while (-not $process.WaitForExit(20)) { Update-Progress $Ui }
+  try {
+    while (-not $process.WaitForExit(20)) { Update-Progress $Ui }
+  } finally {
+    # After Ctrl+C Setup runs on: let it finish, and then its temp folder can go.
+    if (-not $process.HasExited) { [void]$process.WaitForExit(15000) }
+  }
   return $process.ExitCode
 }
 #endregion progress display
@@ -380,17 +387,22 @@ function Get-ExpectedHash([string]$SumsPath, [string]$AssetName) {
 }
 
 function Add-ToUserPath([string]$Dir) {
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  # As the registry has it: a %USERPROFILE% in it stays, and so does the type of the value.
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  $userPath = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+  $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
   $parts = @()
   if ($userPath) {
     $parts = $userPath -split ';' | Where-Object { $_.Trim() -ne '' }
   }
   $normTarget = $Dir.TrimEnd('\')
   foreach ($p in $parts) {
-    if ($p.TrimEnd('\') -ieq $normTarget) { return $false }
+    if ([Environment]::ExpandEnvironmentVariables($p).TrimEnd('\') -ieq $normTarget) { return $false }
   }
-  $newPath = (@($parts) + $normTarget) -join ';'
-  [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+  $key.SetValue('Path', ((@($parts) + $normTarget) -join ';'), $kind)
+  $key.Close()
+  # This removes a variable that does not exist: Windows tells the open programs to read the variables again.
+  [Environment]::SetEnvironmentVariable('RENOTEPAD_PATH_CHANGED', $null, 'User')
   if (($env:Path -split ';') -notcontains $normTarget) {
     $env:Path = "$env:Path;$normTarget"
   }
@@ -400,6 +412,8 @@ function Add-ToUserPath([string]$Dir) {
 $ui = New-Progress
 $tmpDir = $null
 try {
+  # A full path: PATH gets it, and .NET has another current folder than PowerShell.
+  if ($InstallDir) { $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir) }
   $arch = Get-HostArch
   Set-Step $ui 'Checking for the latest version' "Checking latest release for Windows ($arch)..."
   $existing = Find-ExistingInstall $InstallDir
@@ -470,6 +484,10 @@ try {
 
   $targetDir = if ($InstallDir) { $InstallDir } elseif ($existing) { $existing.Dir } else { $DefaultDir }
 
+  $open = Get-Process -Name 'RENotepad' -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -ieq (Join-Path $targetDir 'RENotepad.exe') } catch { $false }
+  }
+
   if ($usePortable) {
     $dstExe = Join-Path $targetDir 'RENotepad.exe'
     Set-Step $ui 'Installing'
@@ -478,18 +496,21 @@ try {
     $srcExe = Get-ChildItem -Path $extractDir -Filter 'RENotepad.exe' -Recurse | Select-Object -First 1
     if (-not $srcExe) { throw "RENotepad.exe not found inside $assetName." }
 
-    $running = Get-Process -Name 'RENotepad' -ErrorAction SilentlyContinue | Where-Object {
-      try { $_.Path -ieq $dstExe } catch { $false }
-    }
-    if ($running) {
-      Set-Step $ui 'Closing RE:Notepad' "Closing running RENotepad instance at $dstExe..."
-      $running | Stop-Process -Force
-      Start-Sleep -Milliseconds 400
-      Set-Step $ui 'Copying'
-    }
-
+    # An open RE:Notepad can hold text that is in no file, so it stays open. A
+    # running exe takes no new content, but it takes a new name.
     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-    Copy-Item -Path $srcExe.FullName -Destination $dstExe -Force
+    Get-ChildItem -LiteralPath $targetDir -Filter 'RENotepad.exe.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue
+    $newExe = "$dstExe.new"
+    $oldExe = "$dstExe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    try {
+      Copy-Item -LiteralPath $srcExe.FullName -Destination $newExe -Force
+      if (Test-Path -LiteralPath $dstExe) { Move-Item -LiteralPath $dstExe -Destination $oldExe }
+      Move-Item -LiteralPath $newExe -Destination $dstExe
+    } finally {
+      # Also after an error or Ctrl+C between the two moves: one exe is there.
+      if ((Test-Path -LiteralPath $oldExe) -and -not (Test-Path -LiteralPath $dstExe)) { Move-Item -LiteralPath $oldExe -Destination $dstExe }
+      Remove-Item -LiteralPath $oldExe, $newExe -Force -ErrorAction SilentlyContinue
+    }
     $licenseFile = Get-ChildItem -Path $extractDir -Filter 'LICENSE*' -Recurse | Select-Object -First 1
     if ($licenseFile) {
       Copy-Item -Path $licenseFile.FullName -Destination (Join-Path $targetDir $licenseFile.Name) -Force
@@ -538,10 +559,12 @@ try {
     Write-Ok "RE:Notepad v$finalVer is ready at $finalExe"
     Write-Host "Run 'RENotepad' from a terminal or Win+R to launch."
   }
+  if ($open) { Write-Warn 'RE:Notepad is still open in the old version. Close it and start it again.' }
 } catch {
   Stop-Progress $ui $_.Exception.Message
   throw
 } finally {
   Restore-Console $ui
   if ($tmpDir) { Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+  $ErrorActionPreference, $ProgressPreference = $shellPreferences
 }
