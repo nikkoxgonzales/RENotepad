@@ -608,6 +608,8 @@ pub fn build_cmd_script(plan: &UpdaterPlan) -> String {
 
     format!(
         r#"@echo off
+rem This file is UTF-8: a folder can have any letter in its name.
+chcp 65001 >nul
 setlocal EnableExtensions
 title RE:Notepad Updater v{ver}
 
