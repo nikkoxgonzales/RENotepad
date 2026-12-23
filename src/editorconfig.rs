@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 const MAX_FILE: u64 = 256 * 1024;
 /// The most folders that the search climbs.
 const MAX_DEPTH: usize = 64;
+/// The longest section name in characters, as editorconfig.org says. The matcher calls
+/// itself for each character and each brace, so this also limits its stack.
+const MAX_GLOB: usize = 1024;
 /// The most matcher steps for one glob against one path.
 const GLOB_BUDGET: u32 = 100_000;
 
@@ -207,8 +210,12 @@ pub fn section_matches(glob: &str, rel: &str) -> bool {
     } else {
         (glob, rel.rsplit('/').next().unwrap_or(rel))
     };
+    let (g, target) = (fold(g), fold(target));
+    if g.len() > MAX_GLOB {
+        return false;
+    }
     let mut budget = GLOB_BUDGET;
-    glob_match(&fold(g), &fold(target), &mut budget)
+    glob_match(&g, &target, &mut budget)
 }
 
 /// The index of the '}' that closes the '{' at p[0], or None.

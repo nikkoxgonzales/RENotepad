@@ -140,17 +140,22 @@ fn multi_to_wide(cp: u32, bytes: &[u8]) -> Vec<u16> {
     }
 }
 
+/// The bytes, and true when a letter is lost: the bytes read back as another text.
+/// Windows itself reports only a letter that became "?", not one that became a near
+/// letter (U+0101 to a), and it reports nothing when the ANSI code page is UTF-8.
 fn wide_to_ansi(text: &[u16]) -> (Vec<u8>, bool) {
     if text.is_empty() {
         return (Vec::new(), false);
     }
-    unsafe {
-        let mut used_default: i32 = 0;
-        let n = WideCharToMultiByte(CP_ACP, 0, text.as_ptr(), text.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), &mut used_default);
+    let null = std::ptr::null_mut();
+    let out = unsafe {
+        let n = WideCharToMultiByte(CP_ACP, 0, text.as_ptr(), text.len() as i32, null, 0, null, null.cast());
         let mut out = vec![0u8; n.max(0) as usize];
-        WideCharToMultiByte(CP_ACP, 0, text.as_ptr(), text.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), &mut used_default);
-        (out, used_default != 0)
-    }
+        WideCharToMultiByte(CP_ACP, 0, text.as_ptr(), text.len() as i32, out.as_mut_ptr(), n, null, null.cast());
+        out
+    };
+    let lossy = ansi_to_wide(&out) != text;
+    (out, lossy)
 }
 
 #[cfg(test)]

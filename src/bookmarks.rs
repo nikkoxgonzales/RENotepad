@@ -91,73 +91,51 @@ impl Bookmarks {
             .or_else(|| self.lines.iter().next_back().copied())
     }
 
-    /// Shift or drop bookmarks when an edit at `start_line` removes `removed_lines`
-    /// line breaks and inserts `inserted_lines` line breaks.
-    pub fn adjust_for_edit(
-        &mut self,
-        start_line: usize,
-        at_line_start: bool,
-        removed_lines: usize,
-        inserted_lines: usize,
-    ) {
-        if self.lines.is_empty() || (removed_lines == 0 && inserted_lines == 0) {
+    /// Move the bookmarks for one captured edit: at `pos` of `before` the text `removed`
+    /// became `inserted`. A bookmark follows its row: a row that is in the text before
+    /// and after keeps it, and a row that goes takes only its own.
+    ///
+    /// The edit comes from a diff, so it can start in the middle of a row, or between a CR
+    /// and its LF. The rows that it touches are compared as whole rows for that reason.
+    /// With no bookmarks, or no line break in the edit, this returns before the
+    /// O(prefix) newline scan, so a keystroke in a large file costs nothing here.
+    pub fn adjust_for_edit_at(&mut self, before: &[u16], pos: usize, removed: &[u16], inserted: &[u16]) {
+        let brk = |c: &u16| matches!(c, 10 | 13);
+        let end = pos + removed.len();
+        let after_cr = pos > 0 && before.get(pos - 1) == Some(&13);
+        // Text that comes in or goes between a CR and a LF makes or takes a break.
+        let in_break = after_cr && before.get(end) == Some(&10);
+        if self.is_empty() || !(in_break || removed.iter().chain(inserted).any(brk)) {
             return;
         }
-        let delta = inserted_lines as isize - removed_lines as isize;
-        let mut updated = BTreeSet::new();
-        for &ln in &self.lines {
-            if ln < start_line {
-                updated.insert(ln);
-            } else if removed_lines == 0 {
-                // Pure line insertion
-                if ln > start_line || (ln == start_line && at_line_start) {
-                    updated.insert(ln.saturating_add(inserted_lines));
-                } else {
-                    updated.insert(ln);
-                }
-            } else {
-                // Line breaks were removed spanning start_line..=(start_line + removed_lines).
-                // The removed text touched lines start_line..=end_removed.
-                let end_removed = start_line.saturating_add(removed_lines);
-                if ln > end_removed {
-                    let shifted = (ln as isize + delta).max(0) as usize;
-                    updated.insert(shifted);
-                } else if inserted_lines == 0 {
-                    // Pure deletion: the touched lines merged into start_line.
-                    // Only a bookmark on that surviving line (not deleted from
-                    // its column 0) stays; the rest were on deleted lines.
-                    if ln == start_line && !at_line_start {
-                        updated.insert(ln);
-                    }
-                } else {
-                    // Replacement: map each touched line onto the inserted
-                    // span, clamped. An equal line count (EOL conversion,
-                    // Sort lines, multiline Replace All) keeps every
-                    // bookmark on its own line; a shorter replacement lands
-                    // interior bookmarks on its last line instead of
-                    // dropping them.
-                    let offset = (ln - start_line).min(inserted_lines);
-                    updated.insert(start_line.saturating_add(offset));
-                }
+        // The whole rows around the edit, with their line breaks.
+        let from = before[..pos - usize::from(after_cr)].iter().rposition(brk).map_or(0, |k| k + 1);
+        let to = match before[end..].iter().position(brk).map(|k| end + k) {
+            Some(k) if before[k] == 13 && before.get(k + 1) == Some(&10) => k + 2,
+            Some(k) => k + 1,
+            None => before.len(),
+        };
+        let new_block = [&before[from..pos], inserted, &before[end..to]].concat();
+        let rows = |block: &'_ [u16]| -> Vec<Vec<u16>> {
+            let mut v: Vec<Vec<u16>> = split_line_spans(block).into_iter().map(|(s, e, _)| block[s..e].to_vec()).collect();
+            if to == before.len() && block.last().is_some_and(brk) {
+                v.push(Vec::new()); // the row after the last line break of the text
             }
-        }
-        self.lines = updated;
-    }
-
-    /// Adjust for one captured edit: `text_before` is the text before the
-    /// edit, `pos` the offset the edit starts at. With no bookmarks this
-    /// returns before the O(prefix) newline scan, so a keystroke near the
-    /// end of a large file costs nothing here.
-    pub fn adjust_for_edit_at(&mut self, text_before: &[u16], pos: usize, removed: &[u16], inserted: &[u16]) {
-        if self.is_empty() {
-            return;
-        }
-        let (start_line, at_start) = line_and_col_at(text_before, pos);
-        let removed_lines = count_newlines(removed);
-        let inserted_lines = count_newlines(inserted);
-        if removed_lines != 0 || inserted_lines != 0 {
-            self.adjust_for_edit(start_line, at_start, removed_lines, inserted_lines);
-        }
+            v
+        };
+        let (old, new) = (rows(&before[from..to]), rows(&new_block));
+        let first = count_newlines(&before[..from]);
+        let at_row_start = pos == 0 || brk(&before[pos - 1]);
+        let map = row_map(&old, &new, inserted.is_empty() && at_row_start, inserted.is_empty());
+        self.lines = self
+            .lines
+            .iter()
+            .filter_map(|&ln| match ln.checked_sub(first) {
+                None => Some(ln),
+                Some(i) if i < old.len() => map[i].map(|k| first + k),
+                Some(_) => Some(ln + new.len() - old.len()),
+            })
+            .collect();
     }
 
     /// Drop any bookmarks past `line_count - 1`.
@@ -166,6 +144,51 @@ impl Bookmarks {
         let max_valid = line_count.max(1);
         self.lines.retain(|&ln| ln < max_valid);
     }
+}
+
+/// The new place of each old row, or None when it is gone. Equal rows at both ends
+/// stay together. Between them: the same number of rows stays in order (sort, trim,
+/// line breaks, Replace all), and rows that only went or only came keep the others.
+/// `last`: the text from the start of a row on went, so what is left of the joined
+/// rows is the last one. `joined`: text only went.
+fn row_map(old: &[Vec<u16>], new: &[Vec<u16>], last: bool, joined: bool) -> Vec<Option<usize>> {
+    let min = old.len().min(new.len());
+    let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suf = old.iter().rev().zip(new.iter().rev()).take(min - pre).take_while(|(a, b)| a == b).count();
+    let (o, n) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
+    let mid: Vec<Option<usize>> = if o.len() == n.len() {
+        (0..o.len()).map(Some).collect()
+    } else if n.is_empty() {
+        vec![None; o.len()]
+    } else if let Some(kept) = places(n, o) {
+        let mut mid = vec![None; o.len()];
+        for (k, i) in kept.into_iter().enumerate() {
+            mid[i] = Some(k);
+        }
+        mid
+    } else if let Some(kept) = places(o, n) {
+        kept.into_iter().map(Some).collect()
+    } else if joined {
+        let stays = if last { o.len() - 1 } else { 0 };
+        (0..o.len()).map(|i| (i == stays).then_some(0)).collect()
+    } else {
+        (0..o.len()).map(|i| Some(i.min(n.len() - 1))).collect()
+    };
+    let head = (0..pre).map(Some);
+    let tail = (0..suf).map(|k| Some(new.len() - suf + k));
+    head.chain(mid.into_iter().map(|m| m.map(|k| pre + k))).chain(tail).collect()
+}
+
+/// Where each row of `few` is in `many`, in order. None: one of them is not there.
+fn places(few: &[Vec<u16>], many: &[Vec<u16>]) -> Option<Vec<usize>> {
+    let mut at = 0;
+    few.iter()
+        .map(|r| {
+            let k = at + many.get(at..)?.iter().position(|m| m == r)?;
+            at = k + 1;
+            Some(k)
+        })
+        .collect()
 }
 
 /// Count logical line breaks (CRLF, LF, or CR) in a UTF-16 slice.
@@ -312,36 +335,28 @@ mod tests {
         assert!(bm.is_empty());
     }
 
+    /// The bookmarks on `marks` after `old` became `new`, by the diff that the app uses.
+    fn moved(old: &str, new: &str, marks: &[usize]) -> Vec<usize> {
+        let (old, new) = (u16s(old), u16s(new));
+        let mut bm = Bookmarks::from_line_numbers(marks);
+        if let Some(d) = crate::undo::diff(&old, &new) {
+            bm.adjust_for_edit_at(&old, d.pos, &d.removed, &d.inserted);
+        }
+        bm.line_numbers()
+    }
+
     #[test]
-    fn adjust_shifts_on_insert_and_delete() {
-        let mut bm = Bookmarks::default();
-        bm.toggle(2);
-        bm.toggle(5);
-        bm.toggle(8);
-
-        // Insert 2 lines at start of line 2 -> all >= 2 shift down by 2
-        bm.adjust_for_edit(2, true, 0, 2);
-        assert!(bm.contains(4));
-        assert!(bm.contains(7));
-        assert!(bm.contains(10));
-        assert!(!bm.contains(2));
-
-        // Split inside line 4 (at_line_start = false) -> line 4 stays, 7 & 10 shift to 8 & 11
-        bm.adjust_for_edit(4, false, 0, 1);
-        assert!(bm.contains(4));
-        assert!(bm.contains(8));
-        assert!(bm.contains(11));
-
-        // Delete 3 lines starting at line 6 (removes line 8, shifts 11 -> 8)
-        bm.adjust_for_edit(6, true, 3, 0);
-        assert!(bm.contains(4));
-        assert!(!bm.contains(7));
-        assert!(bm.contains(8));
-        assert_eq!(bm.len(), 2);
-
+    fn rows_that_come_in_or_go_shift_the_rest() {
+        assert_eq!(moved("a\nb\nc\nd", "a\nx\ny\nb\nc\nd", &[0, 1, 3]), [0, 3, 5]);
+        // Enter in the middle of a row: the bookmark stays on its first part.
+        assert_eq!(moved("a\nbcd\ne", "a\nb\ncd\ne", &[1, 2]), [1, 3]);
+        assert_eq!(moved("a\nb\nc\nd", "a\nd", &[0, 1, 2, 3]), [0, 1]);
+        // Joined rows: the bookmark of the first one stays.
+        assert_eq!(moved("a\nb\nc", "ab\nc", &[0, 1, 2]), [0, 1]);
+        assert_eq!(moved("ab\nc", "a\nb\nc", &[0, 1]), [0, 2]);
+        let mut bm = Bookmarks::from_line_numbers(&[4, 8]);
         bm.clamp(6);
-        assert!(bm.contains(4));
-        assert!(!bm.contains(8));
+        assert_eq!(bm.line_numbers(), [4]);
     }
 
     #[test]
@@ -386,58 +401,15 @@ mod tests {
 
     #[test]
     fn eol_conversion_and_equal_count_replace_preserve_bookmarks() {
-        // CRLF -> LF over the whole document: same line count, so every
-        // bookmark stays on its line, including line 0.
-        let removed = count_newlines(&u16s("a\r\nb\r\nc\r\nd\r\ne"));
-        let inserted = count_newlines(&u16s("a\nb\nc\nd\ne"));
-        assert_eq!(removed, inserted);
-        let mut bm = Bookmarks::default();
-        bm.toggle(0);
-        bm.toggle(1);
-        bm.toggle(3);
-        bm.adjust_for_edit(0, false, removed, inserted);
-        assert!(bm.contains(0));
-        assert!(bm.contains(1));
-        assert!(bm.contains(3));
-        assert_eq!(bm.len(), 3);
-
-        // Equal-count replacement in the middle (Sort lines, Replace All).
-        let mut bm = Bookmarks::default();
-        bm.toggle(1);
-        bm.toggle(2);
-        bm.toggle(5);
-        bm.adjust_for_edit(1, true, 2, 2);
-        assert!(bm.contains(1));
-        assert!(bm.contains(2));
-        assert!(bm.contains(5));
-        assert_eq!(bm.len(), 3);
+        assert_eq!(moved("a\r\nb\r\nc\r\nd\r\ne", "a\nb\nc\nd\ne", &[0, 1, 3]), [0, 1, 3]);
+        assert_eq!(moved("a\nb\nc\nd", "a\nxx\nyy\nd", &[1, 2, 3]), [1, 2, 3]);
     }
 
     #[test]
     fn unequal_replace_clamps_interior_bookmarks_and_shifts_the_rest() {
-        // Lines 1..=3 replaced by 2 lines (1 line break): interior
-        // bookmarks land on the inserted span, line 5 shifts up by one.
-        let mut bm = Bookmarks::default();
-        bm.toggle(1);
-        bm.toggle(2);
-        bm.toggle(3);
-        bm.toggle(5);
-        bm.adjust_for_edit(1, true, 2, 1);
-        assert!(bm.contains(1));
-        assert!(bm.contains(2));
-        assert!(bm.contains(4));
-        assert_eq!(bm.len(), 3);
-
-        // Pure deletion still drops bookmarks on deleted lines: lines 1
-        // and 2 go, and the bookmark on line 4 shifts to line 2.
-        let mut bm = Bookmarks::default();
-        bm.toggle(1);
-        bm.toggle(2);
-        bm.toggle(4);
-        bm.adjust_for_edit(1, true, 2, 0);
-        assert_eq!(bm.len(), 1);
-        assert!(bm.contains(2));
-        assert!(!bm.contains(1));
+        assert_eq!(moved("a\nb\nc\nd\ne\nf", "a\nX\nY\ne\nf", &[1, 2, 3, 5]), [1, 2, 4]);
+        // A command that takes rows out keeps the bookmarks of the rows that stay.
+        assert_eq!(moved("a\n\nb\n\nc\n", "a\nb\nc\n", &[0, 1, 2, 4]), [0, 1, 2]);
     }
 
     #[test]
