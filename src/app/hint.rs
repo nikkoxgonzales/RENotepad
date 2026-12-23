@@ -205,8 +205,8 @@ impl App {
         let start = query.as_ref().map(|(_, word)| (e, at - word.encode_utf16().count()));
         let muted = state(|s| {
             s.waiting = None;
-            // Esc hid the hints of one word only.
-            s.muted = s.muted.filter(|_| s.muted == start);
+            // Esc hid the hints of one word only: not of a word that starts here again.
+            s.muted = s.muted.filter(|_| s.muted == start && query.as_ref().is_some_and(|(_, word)| word.chars().count() > 1));
             s.muted.is_some()
         });
         let Some((before, word)) = query.filter(|_| !muted) else { return };
