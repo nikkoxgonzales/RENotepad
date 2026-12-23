@@ -20,7 +20,7 @@ The tests are in `src/invariants.rs`, `src/invariants/` and `src/ngram/props.rs`
 | T7 | Format JSON changes only white space | `prop_json_format_equals_a_second_printer`, `prop_json_format_idempotent_and_safe` |
 | F1 | Find ranges are in order, in the text, and never overlap; Count, Replace all and Find next see the same matches | `prop_plain_find_count_and_replace_equal_the_standard_library`, `prop_regex_count_and_replace_equal_the_library` |
 | F2 | Find with wrap around finds a match from each place, when there is one | `prop_wrap_around_finds_a_match_from_each_place` |
-| F3 | In the selection: only whole matches in it, with the true line edges | `prop_a_search_in_the_selection_counts_what_lies_in_it`, `prop_a_match_that_leaves_the_selection_is_not_replaced` |
+| F3 | In the selection: only whole matches in it, with the true line edges | `prop_a_search_in_the_selection_counts_what_lies_in_it`, `prop_a_match_that_leaves_the_selection_is_not_replaced`, `prop_a_selection_search_equals_a_try_at_each_place` |
 | F4 | A regex never cuts a line break, and an escape decodes to one text | `prop_an_empty_match_never_cuts_a_line_break`, `prop_an_escaped_search_text_decodes_to_itself` |
 | F5 | Find in files goes to each match of a plain search | `prop_find_in_files_goes_to_each_match_of_a_plain_search` |
 | E1 | Read then save gives the same bytes | `prop_encoding_roundtrip_and_bom_detection`, `prop_utf16_files_keep_each_byte`, `prop_a_file_keeps_its_bytes_when_it_is_read_and_saved`, `prop_any_bytes_open` |
@@ -39,7 +39,7 @@ The tests are in `src/invariants.rs`, `src/invariants/` and `src/ngram/props.rs`
 | V3 | A picture command that goes round gives the same picture | `prop_turns_and_mirrors_go_round`, `prop_the_clipboard_picture_comes_back`, `prop_picture_undo_and_redo_walk_the_same_pictures` |
 | V4 | Color spans are in order, never overlap, and never change the text | `prop_syntax_spans_strict_invariants_all_languages`, `prop_span_cache_matches_direct_lexing`, `prop_highlighted_code_keeps_each_character` |
 | V5 | The preview gives balanced RTF and loses no text | `prop_markdown_rtf_braces_always_balanced`, `prop_entities_decode_what_was_escaped` |
-| L1 | Any input ends: no panic, no endless loop, no huge memory | `prop_a_hostile_glob_ends_fast`, `prop_an_editorconfig_of_any_text_opens`, the "any" tests |
+| L1 | Any input ends: no panic, no endless loop, no huge memory | `prop_a_hostile_glob_ends_fast`, `prop_an_editorconfig_of_any_text_opens`, `prop_a_regex_that_leaves_the_selection_ends_fast`, the "any" tests |
 | N1 | Globs, names and versions follow their simple definition | `prop_editorconfig_globs_equal_a_table_matcher`, `prop_an_accepted_file_name_is_one_that_windows_takes`, `prop_versions_compare_as_numbers`, `prop_quick_open_ranking_and_bounds` |
 | U1 | The update opens only the official repository, and a path cannot leave its quotes in the script | `prop_an_update_link_is_always_the_official_one`, `prop_a_path_in_the_update_script_stays_one_text` |
 | W1 | A command acts on the pane and the control with the focus | UI scripts |
@@ -167,7 +167,7 @@ code, so it has no property test here.
 
 ## Open bugs
 
-Their tests are in `src/invariants/open_bugs.rs`. They are ignored, and they fail until the
+The tests of 8 to 15 are in `src/invariants/open_bugs.rs`. They are ignored, and they fail until the
 bug is fixed: `cargo test open_ -- --ignored`.
 
 | Number | What goes wrong | Place | Test |
@@ -180,3 +180,4 @@ bug is fixed: `cargo test open_ -- --ignored`.
 | 13 | The name "a. ." is taken as "a." | `explorer.rs` valid_name | `prop_open_an_accepted_name_has_no_last_dot` |
 | 14 | A size shows as "1024.0 KB" | `gate.rs` format_size | `prop_open_a_size_never_shows_1024_of_a_unit` |
 | 15 | A UTF-16 file with an odd number of bytes loses the last one on Save | `encoding.rs` decode | `prop_open_an_odd_utf16_file_keeps_its_last_byte` |
+| 16 | Undo of a deleted line does not give the line its own bookmark back | `capture` in `app/mod.rs` must keep `bm_before` | none yet: the undo steps of the app need a window |

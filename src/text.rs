@@ -196,23 +196,61 @@ fn after_match(hay: &str, start: usize, end: usize) -> usize {
     if end > start { end } else { end + hay[end..].chars().next().map_or(1, char::len_utf8) }
 }
 
-/// The next match from `pos` that lies inside a range that ends at `hi`. A match
-/// that goes past `hi` does not count: the search goes on one character after its
-/// start. Count and Replace all both use this, so they always give the same number.
-/// Ceiling: each such match costs one search, so a pattern that runs far past the
-/// selection from each of its characters is slow.
-fn next_inside(re: &regex_lite::Regex, hay: &str, mut pos: usize, hi: usize) -> Option<(usize, usize)> {
-    while pos <= hi {
-        let m = find_from(re, hay, pos)?;
-        if m.start() > hi || (m.start() == hi && hi < hay.len()) {
-            return None;
-        }
-        if m.end() <= hi {
-            return Some((m.start(), m.end()));
-        }
-        pos = after_match(hay, m.start(), m.start());
+/// How much text after the selection a regex sees, in bytes. One character is enough
+/// for ^ $ and \b at the end of the selection, but not to know which way of an "a|b"
+/// wins: with "abcd|a" and the selection "ab" it depends on the text behind.
+const LOOK: usize = 4096;
+/// How many bytes the matches that leave the selection can cost, in all.
+const CROSS_BUDGET: usize = 2 << 20;
+
+/// The text up to `LOOK` bytes behind `hi`, with whole characters and whole CR LF.
+fn cut_after(hay: &str, hi: usize) -> &str {
+    let mut end = hay.ceil_char_boundary((hi + LOOK).min(hay.len()));
+    if hay[..end].ends_with('\r') && hay[end..].starts_with('\n') {
+        end += 1;
     }
-    None
+    &hay[..end]
+}
+
+/// The matches that lie inside a range that ends at `hi`, for Count and Replace all: both
+/// use this, so they always give the same number. `hay` comes from `cut_after`. A match
+/// that goes past `hi` does not count: the search goes on one character after its start.
+/// Ceiling: each such match reads to the end of `hay`, so a pattern can do that from each
+/// character of the range. When the budget is used up, the search ends, and what it
+/// found so far counts.
+struct Inside<'a> {
+    re: &'a regex_lite::Regex,
+    hay: &'a str,
+    pos: usize,
+    hi: usize,
+    budget: usize,
+}
+
+impl<'a> Inside<'a> {
+    fn new(re: &'a regex_lite::Regex, hay: &'a str, lo: usize, hi: usize) -> Self {
+        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET }
+    }
+}
+
+impl Iterator for Inside<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        while self.pos <= self.hi && self.budget > 0 {
+            let m = find_from(self.re, self.hay, self.pos)?;
+            let (start, end) = (m.start(), m.end());
+            if start > self.hi || (start == self.hi && self.hi < self.hay.len()) {
+                return None;
+            }
+            if end <= self.hi {
+                self.pos = after_match(self.hay, start, end);
+                return Some((start, end));
+            }
+            self.budget = self.budget.saturating_sub(self.hay.len() - self.pos);
+            self.pos = after_match(self.hay, start, start);
+        }
+        None
+    }
 }
 
 /// Mode-aware search supporting Normal, Extended, and Regular Expression modes.
@@ -365,13 +403,7 @@ pub fn count_matches(
                 Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
                 None => (0, hay.len()),
             };
-            let mut count = 0usize;
-            let mut pos = lo_b;
-            while let Some((start, end)) = next_inside(&re, &hay, pos, hi_b) {
-                count += 1;
-                pos = after_match(&hay, start, end);
-            }
-            Ok(count)
+            Ok(Inside::new(&re, cut_after(&hay, hi_b), lo_b, hi_b).count())
         }
     }
 }
@@ -472,15 +504,14 @@ pub fn replace_all_with_mode(
             let mut out = String::new();
             let mut last = lo_b;
             let mut count = 0usize;
-            let mut pos = lo_b;
-            while let Some((start, end)) = next_inside(&re, &hay, pos, hi_b) {
+            let hay = cut_after(&hay, hi_b);
+            for (start, end) in Inside::new(&re, hay, lo_b, hi_b) {
                 // The same match again, now with its groups.
-                let Some(caps) = re.captures_at(&hay, start) else { break };
+                let Some(caps) = re.captures_at(hay, start) else { break };
                 out.push_str(&hay[last..start]);
                 caps.expand(&rep, &mut out);
                 last = end;
                 count += 1;
-                pos = after_match(&hay, start, end);
             }
             out.push_str(&hay[last..hi_b]);
             Ok((out.encode_utf16().collect(), count))

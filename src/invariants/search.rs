@@ -188,6 +188,68 @@ fn prop_a_match_that_leaves_the_selection_is_not_replaced() {
     assert_eq!((String::from_utf16_lossy(&out).as_str(), n), ("aaxa", 1));
 }
 
+/// Judge: try each place of the selection, one by one, on the whole text. The long tail
+/// makes the app cut the text behind the selection: the judge does not.
+#[test]
+fn prop_a_selection_search_equals_a_try_at_each_place() {
+    const RE: [&str; 13] = [
+        "a+", "ab|a", "a.*", "b*", "[\\s\\S]+", "(a)(b)?", "a..$|a", "abab|a", "\\bab?\\b", "^a|b$", "a[^b]*", "(a+)+$", "\\Bb|$",
+    ];
+    check(0x2011_0000, 500, &["a", "b", "ab", " ", "\r\n", "\n", "\u{E9}", "\u{1F600}"], 12, 4, |c| {
+        let (t, pat) = (c.units(), RE[c.n(2) % RE.len()]);
+        let (s, e) = c.sel(&t);
+        if s == e {
+            return Ok(()); // no selection
+        }
+        let o = SearchOpts { dot_matches_newline: c.n(3) % 2 == 1, ..opts(SearchMode::Regex) };
+        for tail in [String::new(), "a c\r\n".repeat(1200)] {
+            let text = c.text() + &tail;
+            let re = text::build_regex(pat, o)?;
+            let (mut p, hi) = (String::from_utf16_lossy(&t[..s]).len(), String::from_utf16_lossy(&t[..e]).len());
+            let (mut count, mut want) = (0, String::new());
+            while p < hi || (p == hi && hi == text.len()) {
+                let in_break = p > 0 && text[..p].ends_with('\r') && text[p..].starts_with('\n');
+                let hit = re.find_at(&text, p).filter(|m| m.start() == p && m.end() <= hi && !(in_break && m.is_empty()));
+                if hit.is_some() {
+                    count += 1;
+                    want.push('#');
+                }
+                let end = hit.map_or(p, |m| m.end());
+                let next = if end > p { end } else { p + text[p..].chars().next().map_or(1, char::len_utf8) };
+                if end == p {
+                    want.push_str(text.get(p..next).unwrap_or(""));
+                }
+                p = next;
+            }
+            let units = w(&text);
+            same(&format!("count of {pat}"), &text::count_matches(&units, pat, o, Some((s, e)))?, &count)?;
+            let (out, n) = text::replace_all_with_mode(&units, pat, "#", o, Some((s, e)))?;
+            same("replaced", &n, &count)?;
+            same(&format!("text after {pat}"), &String::from_utf16_lossy(&out), &want)?;
+        }
+        Ok(())
+    });
+}
+
+/// A match that leaves the selection made the search read the rest of the file again from
+/// each character: a dead window. The time counts in a release build only.
+#[test]
+fn prop_a_regex_that_leaves_the_selection_ends_fast() {
+    let t = vec![97u16; 5 << 20];
+    let o = SearchOpts { dot_matches_newline: true, ..opts(SearchMode::Regex) };
+    for (pat, chars) in [(".*", 1 << 20), ("a[^b]*", 1 << 20), ("(a+)+$", 1 << 20), (".*", 10_000), ("(a+)+$", 10_000), ("(a+)+$", 1)] {
+        let sel = Some((1000, 1000 + chars));
+        let start = std::time::Instant::now();
+        let count = text::count_matches(&t, pat, o, sel).unwrap();
+        let counted = start.elapsed();
+        let (out, n) = text::replace_all_with_mode(&t, pat, "", o, sel).unwrap();
+        println!("{pat} in {chars}: count {counted:?}, replace {:?}", start.elapsed() - counted);
+        assert_eq!((count, n, out.len()), (0, 0, chars), "{pat}");
+        // The goal is 0.2 s on the dev PC. The rest is for a slow build machine.
+        assert!(cfg!(debug_assertions) || counted.as_millis() < 1500, "{pat} in {chars}: {counted:?}");
+    }
+}
+
 #[test]
 fn prop_an_escaped_search_text_decodes_to_itself() {
     check(0x2004_0000, 1500, &["a", "\\", "n", "x", "4", "1", "0", "\n", "\r", "\t", "\u{E9}", "\u{1F600}"], 16, 0, |c| {
