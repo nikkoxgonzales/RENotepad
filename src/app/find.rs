@@ -66,8 +66,8 @@ impl App {
         text::SearchOpts {
             match_case: self.settings.match_case,
             wrap: self.settings.wrap_around,
-            mode: self.search_mode,
-            dot_matches_newline: self.dot_matches_newline,
+            mode: self.settings.search_mode,
+            dot_matches_newline: self.settings.dot_newline,
         }
     }
 
@@ -346,8 +346,8 @@ unsafe fn read_find_dialog(dlg: HWND) {
     a.settings.match_case = checked(IDC_MATCH_CASE);
     a.settings.wrap_around = checked(IDC_WRAP_AROUND);
     a.in_selection = checked(IDC_IN_SELECTION);
-    a.dot_matches_newline = checked(IDC_DOT_NEWLINE);
-    a.search_mode = if checked(IDC_MODE_EXTENDED) {
+    a.settings.dot_newline = checked(IDC_DOT_NEWLINE);
+    a.settings.search_mode = if checked(IDC_MODE_EXTENDED) {
         text::SearchMode::Extended
     } else if checked(IDC_MODE_REGEX) {
         text::SearchMode::Regex
@@ -399,8 +399,8 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             CheckDlgButton(dlg, IDC_MATCH_CASE as i32, if s.match_case { BST_CHECKED } else { BST_UNCHECKED });
             CheckDlgButton(dlg, IDC_WRAP_AROUND as i32, if s.wrap_around { BST_CHECKED } else { BST_UNCHECKED });
             CheckDlgButton(dlg, IDC_IN_SELECTION as i32, if a.in_selection { BST_CHECKED } else { BST_UNCHECKED });
-            CheckDlgButton(dlg, IDC_DOT_NEWLINE as i32, if a.dot_matches_newline { BST_CHECKED } else { BST_UNCHECKED });
-            let mode_id = match a.search_mode {
+            CheckDlgButton(dlg, IDC_DOT_NEWLINE as i32, if a.settings.dot_newline { BST_CHECKED } else { BST_UNCHECKED });
+            let mode_id = match a.settings.search_mode {
                 text::SearchMode::Normal => IDC_MODE_NORMAL,
                 text::SearchMode::Extended => IDC_MODE_EXTENDED,
                 text::SearchMode::Regex => IDC_MODE_REGEX,

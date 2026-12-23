@@ -522,8 +522,6 @@ pub struct App {
     pub status: Status,
     pub find_dlg: HWND,
     find_is_replace: bool,
-    search_mode: text::SearchMode,
-    dot_matches_newline: bool,
     in_selection: bool,
     find_history: Vec<String>,
     replace_history: Vec<String>,
@@ -670,8 +668,6 @@ impl App {
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
             find_history: Vec::new(),
             replace_history: Vec::new(),
@@ -795,8 +791,6 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
             find_history: Vec::new(),
             replace_history: Vec::new(),
@@ -1534,6 +1528,7 @@ impl App {
             if ch >= 0 {
                 let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                 self.doc_mut().bookmarks.toggle(file_line);
+        self.schedule_autosave();
                 SetFocus(e);
                 SendMessageW(e, EM_SETSEL, ch as usize, ch as isize);
                 SendMessageW(e, EM_SCROLLCARET, 0, 0);
@@ -1916,6 +1911,7 @@ impl App {
     }
 
     fn apply_split_visibility(&mut self) {
+        self.schedule_autosave();
         // A pane went: its header hover, press and preview go too.
         self.split_hdr.clamp(if self.view_split.is_open() { self.view_split.pane_count() } else { 0 });
         let md_live = self.view_split.is_markdown_live();
@@ -2413,6 +2409,7 @@ impl App {
         if !self.view_split.is_markdown_live() && (self.view_only() || !self.live_preview_fits(self.cur)) {
             return;
         }
+        self.schedule_autosave();
         self.destroy_split_clone_edit();
         let turning_on = self.view_split.toggle_markdown_live();
         if turning_on {
@@ -3746,6 +3743,7 @@ impl App {
             return;
         }
         let total_docs = self.docs.len();
+        let live = self.view_split.is_markdown_live();
         let mut tabs = Vec::with_capacity(total_docs);
         let mut dirty_buffers = Vec::new();
         let mut pending: Vec<(usize, u64)> = Vec::new();
@@ -3779,6 +3777,13 @@ impl App {
                     first_visible_line,
                     buffer_file,
                     stamp: d.disk_stamp,
+                    view: session::TabState {
+                        zoom: Some(d.zoom),
+                        bookmarks: d.bookmarks.line_numbers(),
+                        follow_tail: d.follow_tail,
+                        // The live split makes its own preview; a Word or RTF file opens in it.
+                        preview: !d.preview.is_null() && !live && matches!(d.kind, DocKind::Text | DocKind::Markdown),
+                    },
                 });
             }
             let _ = idx;
@@ -3794,6 +3799,8 @@ impl App {
         } else {
             let snap = session::SessionSnapshot {
                 active_tab: self.cur.min(tabs.len().saturating_sub(1)),
+                // With one tab at most the list skips none, so the numbers are the tabs.
+                split: self.view_split.snapshot(),
                 tabs,
             };
             session::save_snapshot_to(dir, &snap, &dirty_buffers)
@@ -3835,6 +3842,8 @@ impl App {
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
         // The tab to show. A tab that does not come back moves the numbers of the next ones.
         let mut active = 0usize;
+        // The tab of each saved one, by its editor: the numbers move while tabs open.
+        let mut came_back: Vec<Option<HWND>> = vec![None; snap.tabs.len()];
         for (k, t) in snap.tabs.iter().enumerate() {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
@@ -3878,6 +3887,7 @@ impl App {
                         self.set_binary_readonly();
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3907,6 +3917,7 @@ impl App {
                         self.next_session_id = t.id.wrapping_add(1);
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3915,7 +3926,26 @@ impl App {
             }
         }
         if restored > 0 {
+            // An empty tab is not kept, but a split pane that showed one needs it.
+            for &p in snap.split.iter().flat_map(|s| &s.panes) {
+                if snap.tabs.get(p).is_some_and(|t| t.path.is_none() && t.buffer_file.is_none()) && came_back[p].is_none() {
+                    self.new_tab();
+                    came_back[p] = Some(self.edit());
+                    if p == snap.active_tab {
+                        active = self.cur;
+                    }
+                }
+            }
+            let at = |a: &App, k: usize| came_back.get(k).copied().flatten().and_then(|e| a.docs.iter().position(|d| d.edit == e));
+            for (k, t) in snap.tabs.iter().enumerate() {
+                if let Some(i) = at(self, k) {
+                    self.restore_tab_state(i, &t.view);
+                }
+            }
             self.switch_to(active);
+            if let Some(s) = &snap.split {
+                self.restore_split(s, s.panes.iter().map(|&p| at(self, p)).collect());
+            }
             for (tab_idx, first_line) in restored_scrolls {
                 if first_line > 0 && tab_idx < self.docs.len() {
                     let e = self.docs[tab_idx].edit;
@@ -3932,6 +3962,62 @@ impl App {
             self.invalidate_chrome();
             self.update_status();
         }
+    }
+
+    /// The zoom, bookmarks, Follow tail and preview of tab `i` from the session.
+    fn restore_tab_state(&mut self, i: usize, v: &session::TabState) {
+        let e = self.docs[i].edit;
+        if let Some(z) = v.zoom.filter(|&z| z != self.docs[i].zoom) {
+            self.docs[i].zoom = z;
+            unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+            self.pad_edit(e);
+            let p = self.docs[i].preview;
+            if !p.is_null() {
+                unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(p);
+            }
+        }
+        // The file can be shorter now.
+        let lines = unsafe { SendMessageW(e, EM_GETFILELINECOUNT, 0, 0) }.max(1) as usize;
+        let kept: Vec<usize> = v.bookmarks.iter().copied().filter(|&l| l < lines).collect();
+        self.docs[i].bookmarks = bookmarks::Bookmarks::from_line_numbers(&kept);
+        if v.follow_tail && self.docs[i].path.is_some() {
+            self.docs[i].follow_tail = true;
+            unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
+        }
+        if v.preview && self.docs[i].preview.is_null() && self.live_preview_fits(i) {
+            self.switch_to(i);
+            self.set_preview(true);
+        }
+    }
+
+    /// The split view of the session; `panes` are its tabs as they came back.
+    fn restore_split(&mut self, s: &session::SplitSnap, panes: Vec<Option<usize>>) {
+        match s.mode.as_str() {
+            "markdown" => self.toggle_markdown_live_split(),
+            "same" => {
+                self.view_split.mode = split::SplitMode::SameDoc;
+                self.ensure_split_clone_edit();
+                self.apply_split_visibility();
+            }
+            name => {
+                let Some(layout) = split::SplitLayout::from_name(name) else { return };
+                let all = panes.iter().all(Option::is_some);
+                let active = panes.get(s.active_pane).copied().flatten().unwrap_or(self.cur);
+                let panes: Vec<usize> = panes.into_iter().flatten().collect();
+                let Some(at) = panes.iter().position(|&p| p == active) else { return };
+                self.cur = active;
+                self.view_split.set_multi_layout(layout, panes, at);
+                if all {
+                    self.view_split.restore_ratios(&s.ratios);
+                }
+                self.apply_split_visibility();
+                unsafe { SetFocus(self.view()) };
+                return;
+            }
+        }
+        self.view_split.restore_ratios(&s.ratios);
+        self.layout();
     }
 
     fn new_tab(&mut self) {
@@ -4401,6 +4487,7 @@ impl App {
         if on == !self.preview().is_null() {
             return;
         }
+        self.schedule_autosave();
         unsafe {
             if on {
                 // Find and Replace act on the hidden text: close them.
@@ -4803,6 +4890,7 @@ impl App {
         }
         let z = pct.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
         self.settings.zoom = z;
+        self.schedule_autosave();
         self.doc_mut().zoom = z;
         for e in [self.edit(), self.split_clone_edit] {
             if !e.is_null() {
@@ -4835,6 +4923,7 @@ impl App {
                 let z = z.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
                 self.settings.zoom = z;
                 self.docs[i].zoom = z;
+                self.schedule_autosave();
                 self.pad_edit(from);
             }
             _ => self.set_zoom(z),
@@ -5878,6 +5967,7 @@ impl App {
         let (sel_start, _) = self.sel();
         let file_line = unsafe { SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0) }.max(0) as usize;
         self.doc_mut().bookmarks.toggle(file_line);
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 
@@ -5910,6 +6000,7 @@ impl App {
 
     fn clear_bookmarks(&mut self) {
         self.doc_mut().bookmarks.clear();
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 

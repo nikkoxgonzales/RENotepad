@@ -135,6 +135,9 @@ pub struct Settings {
     pub line_numbers: bool,
     pub match_case: bool,
     pub wrap_around: bool,
+    /// Find's Search mode, and ". matches newline" of its Regex mode.
+    pub search_mode: crate::text::SearchMode,
+    pub dot_newline: bool,
     pub search_up: bool,
     pub search: String,
     pub replace: String,
@@ -194,6 +197,8 @@ pub struct Settings {
     pub trim_on_save: bool,
     /// The text zoom in percent that new tabs start with: the last one the user set.
     pub zoom: i32,
+    /// The Layers panel of the image editor is open.
+    pub layers_panel: bool,
 }
 
 impl Default for Settings {
@@ -213,6 +218,8 @@ impl Default for Settings {
             line_numbers: true,
             match_case: false,
             wrap_around: false,
+            search_mode: crate::text::SearchMode::Normal,
+            dot_newline: false,
             search_up: false,
             search: String::new(),
             replace: String::new(),
@@ -244,6 +251,7 @@ impl Default for Settings {
             show_word_wrap_btn: false,
             trim_on_save: false,
             zoom: 100,
+            layers_panel: false,
         }
     }
 }
@@ -394,6 +402,12 @@ impl Settings {
         s.line_numbers = flag("fLineNumbers", s.line_numbers);
         s.match_case = flag("fMatchCase", s.match_case);
         s.wrap_around = flag("fWrapAround", s.wrap_around);
+        s.search_mode = match k.dword("iSearchMode") {
+            Some(1) => crate::text::SearchMode::Extended,
+            Some(2) => crate::text::SearchMode::Regex,
+            _ => crate::text::SearchMode::Normal,
+        };
+        s.dot_newline = flag("fDotNewline", s.dot_newline);
         s.search_up = flag("fReverse", s.search_up);
         s.search = k.string("searchString").unwrap_or_default();
         s.replace = k.string("replaceString").unwrap_or_default();
@@ -440,6 +454,7 @@ impl Settings {
         s.show_command_search_btn = flag("fCommandSearchButton", s.show_command_search_btn);
         s.show_word_wrap_btn = flag("fWordWrapButton", s.show_word_wrap_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
+        s.layers_panel = flag("fLayersPanel", s.layers_panel);
         s.zoom = k.dword("iZoom").filter(|z| (ZOOM_MIN..=ZOOM_MAX).contains(z)).unwrap_or(s.zoom);
         s
     }
@@ -469,6 +484,8 @@ impl Settings {
         k.set_dword("fLineNumbers", self.line_numbers as i32);
         k.set_dword("fMatchCase", self.match_case as i32);
         k.set_dword("fWrapAround", self.wrap_around as i32);
+        k.set_dword("iSearchMode", self.search_mode as i32);
+        k.set_dword("fDotNewline", self.dot_newline as i32);
         k.set_dword("fReverse", self.search_up as i32);
         k.set_string("searchString", &self.search);
         k.set_string("replaceString", &self.replace);
@@ -508,6 +525,7 @@ impl Settings {
         k.set_dword("fWordWrapButton", self.show_word_wrap_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
         k.set_dword("iZoom", self.zoom);
+        k.set_dword("fLayersPanel", self.layers_panel as i32);
     }
 }
 
@@ -710,6 +728,19 @@ mod tests {
         for (set, want) in [(150, 150), (10, 10), (500, 500), (0, 100), (9999, 100)] {
             Settings { zoom: set, ..Default::default() }.save_to(&subkey);
             assert_eq!(Settings::load_from(&subkey).zoom, want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    #[test]
+    fn find_mode_and_layers_panel_roundtrip() {
+        use crate::text::SearchMode;
+        let subkey = format!(r"Software\RENotepad.Test.FindMode.{}", std::process::id());
+        let get = |s: Settings| (s.search_mode, s.dot_newline, s.layers_panel);
+        assert_eq!(get(Settings::load_from(&subkey)), (SearchMode::Normal, false, false));
+        for want in [(SearchMode::Extended, true, false), (SearchMode::Regex, false, true), (SearchMode::Normal, false, false)] {
+            Settings { search_mode: want.0, dot_newline: want.1, layers_panel: want.2, ..Default::default() }.save_to(&subkey);
+            assert_eq!(get(Settings::load_from(&subkey)), want);
         }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }

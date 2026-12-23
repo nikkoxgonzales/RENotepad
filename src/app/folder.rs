@@ -73,6 +73,14 @@ impl App {
             let items = unsafe { crate::commands::read_menu(m, self.recent_menu) };
             tops.push((names.get(k).copied().unwrap_or_default().to_string(), items));
         }
+        // The status bar's menus: they open with a click only, so list them here.
+        let on = !self.overlay_active() && !self.active_edit().is_null();
+        let item = |id: u16, label: &str, enabled: bool| crate::commands::MenuNode { label: label.to_string(), id, enabled, children: Vec::new() };
+        let enc = on && !self.doc().large_mode;
+        let editable = on && self.indent_editable();
+        tops.push((tr.cmd_path_eol.to_string(), vec![item(IDM_EOL_CRLF, tr.status_eol_crlf, on), item(IDM_EOL_LF, tr.status_eol_lf, on), item(IDM_EOL_CR, tr.status_eol_cr, on)]));
+        tops.push((tr.cmd_path_encoding.to_string(), [(IDM_ENC_UTF8, Encoding::Utf8), (IDM_ENC_UTF8_BOM, Encoding::Utf8Bom), (IDM_ENC_UTF16_LE, Encoding::Utf16Le), (IDM_ENC_UTF16_BE, Encoding::Utf16Be), (IDM_ENC_ANSI, Encoding::Ansi)].into_iter().map(|(id, e)| item(id, e.label(), enc)).collect()));
+        tops.push((tr.cmd_path_indent.to_string(), vec![item(IDM_INDENT_SPACES, tr.indent_use_spaces, on), item(IDM_INDENT_TABS, tr.indent_use_tabs, on), item(IDM_CONVERT_TO_SPACES, tr.indent_convert_spaces, editable), item(IDM_CONVERT_TO_TABS, tr.indent_convert_tabs, editable)]));
         let rename = [(IDM_TOOLBAR_SPLIT, tr.cmd_show_split_btn), (IDM_TOOLBAR_PIN, tr.cmd_show_pin_btn), (IDM_TOOLBAR_LINE_NUMBERS, tr.cmd_show_line_numbers_btn), (IDM_TOOLBAR_AUTO_COMPLETE, tr.cmd_show_auto_complete_btn), (IDM_TOOLBAR_COMMAND_SEARCH, tr.cmd_show_command_search_btn), (IDM_TOOLBAR_WORD_WRAP, tr.cmd_show_word_wrap_btn)];
         // The gear (the last top) ranks below File, Edit and View on equal scores.
         let tweaks = crate::commands::Tweaks { skip: &[IDM_COMMAND_SEARCH], rename: &rename, secondary_from: crate::chrome::SETTINGS_MENU };

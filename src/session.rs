@@ -33,6 +33,30 @@ pub struct SessionTab {
     /// The file as the tab last loaded or saved it (time, length): a restored
     /// draft asks before Save when another program changed the file since.
     pub stamp: Option<(SystemTime, u64)>,
+    pub view: TabState,
+}
+
+/// How a tab shows its text. Columns that an older version does not write or read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TabState {
+    /// Percent; None in the session of an older version.
+    pub zoom: Option<i32>,
+    /// 0-based file lines.
+    pub bookmarks: Vec<usize>,
+    pub follow_tail: bool,
+    /// The formatted preview is open.
+    pub preview: bool,
+}
+
+/// The split view, by the numbers of the tabs in the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SplitSnap {
+    /// "markdown", "same" or a layout name (`SplitLayout::name`).
+    pub mode: String,
+    pub panes: Vec<usize>,
+    pub active_pane: usize,
+    /// The handle positions in 1/10000; -1 is the automatic size. The last one is the two-pane ratio.
+    pub ratios: Vec<i32>,
 }
 
 /// "100-nanosecond ticks since 1970:length", or nothing.
@@ -53,6 +77,7 @@ fn stamp_from_str(s: &str) -> Option<(SystemTime, u64)> {
 pub struct SessionSnapshot {
     pub active_tab: usize,
     pub tabs: Vec<SessionTab>,
+    pub split: Option<SplitSnap>,
 }
 
 /// Default session directory under `%LOCALAPPDATA%\RENotepad\session`,
@@ -158,6 +183,7 @@ pub fn adopt_orphaned_sessions<F: Fn(u32) -> bool>(root: &Path, current_pid: u32
     let mut buffers: Vec<(String, String)> = Vec::new();
     let mut adopted_dirs: Vec<PathBuf> = Vec::new();
     let mut active_tab = 0usize;
+    let mut split = None;
     for cand in &candidate_dirs {
         let Some(snap) = load_snapshot_from(cand) else { continue };
         let base = merged_tabs.len();
@@ -176,12 +202,14 @@ pub fn adopt_orphaned_sessions<F: Fn(u32) -> bool>(root: &Path, current_pid: u32
             merged_tabs.push(SessionTab { buffer_file, id, ..t.clone() });
         }
         active_tab = base + snap.active_tab.min(snap.tabs.len().saturating_sub(1));
+        // The split of the window whose tab becomes active.
+        split = snap.split.map(|s| SplitSnap { panes: s.panes.iter().map(|p| p + base).collect(), ..s });
         adopted_dirs.push(cand.clone());
     }
     if merged_tabs.is_empty() {
         return None;
     }
-    let merged = SessionSnapshot { active_tab, tabs: merged_tabs };
+    let merged = SessionSnapshot { active_tab, tabs: merged_tabs, split };
     save_snapshot_to(&own, &merged, &buffers).ok()?;
     for d in &adopted_dirs {
         if d.as_path() == root {
@@ -270,6 +298,14 @@ fn is_safe_buffer_name(name: &str) -> bool {
         && !name.contains("..")
 }
 
+fn join<T: ToString>(v: &[T]) -> String {
+    v.iter().map(T::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn split_list<T: std::str::FromStr>(s: &str) -> Vec<T> {
+    s.split(',').filter_map(|x| x.parse().ok()).collect()
+}
+
 /// Serialize a snapshot into the compact line-based manifest format.
 pub fn serialize_snapshot(snapshot: &SessionSnapshot) -> String {
     let mut out = String::new();
@@ -291,7 +327,12 @@ pub fn serialize_snapshot(snapshot: &SessionSnapshot) -> String {
         if out.ends_with('\n') {
             out.pop();
         }
-        out.push_str(&format!("\t{}\t{}\t{}\n", t.sel_end, t.first_visible_line, stamp_to_str(t.stamp)));
+        let v = &t.view;
+        let flags = v.follow_tail as u8 | (v.preview as u8) << 1;
+        out.push_str(&format!("\t{}\t{}\t{}\t{}\t{}\t{flags}\n", t.sel_end, t.first_visible_line, stamp_to_str(t.stamp), v.zoom.unwrap_or(0), join(&v.bookmarks)));
+    }
+    if let Some(s) = &snapshot.split {
+        out.push_str(&format!("split\t{}\t{}\t{}\t{}\n", s.mode, join(&s.panes), s.active_pane, join(&s.ratios)));
     }
     out
 }
@@ -304,6 +345,7 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
     }
     let mut active_tab = 0usize;
     let mut tabs = Vec::new();
+    let mut split = None;
     for line in lines {
         if let Some(rest) = line.strip_prefix("active=") {
             active_tab = rest.trim().parse().unwrap_or(0);
@@ -322,14 +364,26 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
             let path = if path_raw.is_empty() { None } else { Some(path_raw) };
             let sel_end = parts.get(6).and_then(|s| s.parse::<usize>().ok()).unwrap_or(caret);
             let first_visible_line = parts.get(7).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file, stamp: parts.get(8).and_then(|s| stamp_from_str(s)) });
+            let flags = parts.get(11).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+            let view = TabState {
+                zoom: parts.get(9).and_then(|s| s.parse().ok()).filter(|z| (crate::settings::ZOOM_MIN..=crate::settings::ZOOM_MAX).contains(z)),
+                bookmarks: parts.get(10).map(|s| split_list(s)).unwrap_or_default(),
+                follow_tail: flags & 1 != 0,
+                preview: flags & 2 != 0,
+            };
+            tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file, stamp: parts.get(8).and_then(|s| stamp_from_str(s)), view });
+        } else if let Some(rest) = line.strip_prefix("split\t") {
+            let p: Vec<&str> = rest.split('\t').collect();
+            if let [mode, panes, active_pane, ratios] = p[..] {
+                split = Some(SplitSnap { mode: mode.into(), panes: split_list(panes), active_pane: active_pane.parse().unwrap_or(0), ratios: split_list(ratios) });
+            }
         }
     }
     if tabs.is_empty() {
         return None;
     }
     let active_tab = active_tab.min(tabs.len().saturating_sub(1));
-    Some(SessionSnapshot { active_tab, tabs })
+    Some(SessionSnapshot { active_tab, tabs, split })
 }
 
 /// Crash-safe atomic write: stage and sync the new bytes beside the target,
@@ -467,7 +521,7 @@ mod tests {
 
     #[test]
     fn serialize_and_parse_roundtrip() {
-        let snap = SessionSnapshot {
+        let snap = SessionSnapshot { split: None,
             active_tab: 1,
             tabs: vec![
                 SessionTab {
@@ -478,7 +532,7 @@ mod tests {
                     caret: 42,
                     sel_end: 50,
                     first_visible_line: 12,
-                    buffer_file: None, stamp: None,
+                    buffer_file: None, stamp: None, view: TabState::default(),
                 },
                 SessionTab {
                     id: 2,
@@ -488,7 +542,7 @@ mod tests {
                     caret: 128,
                     sel_end: 128,
                     first_visible_line: 30,
-                    buffer_file: Some(buffer_filename(2)), stamp: None,
+                    buffer_file: Some(buffer_filename(2)), stamp: None, view: TabState::default(),
                 },
                 SessionTab {
                     id: 3,
@@ -498,13 +552,35 @@ mod tests {
                     caret: 5,
                     sel_end: 9,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(3)), stamp: None,
+                    buffer_file: Some(buffer_filename(3)), stamp: None, view: TabState::default(),
                 },
             ],
         };
         let encoded = serialize_snapshot(&snap);
         let decoded = parse_snapshot(&encoded).expect("valid snapshot");
         assert_eq!(decoded, snap);
+    }
+
+    /// The view state and the split come back, an adoption moves the pane
+    /// numbers with the tabs, and a line of an older version has neither.
+    #[test]
+    fn tab_state_and_split_roundtrip() {
+        let line = "tab\t1\tutf8\t0\t4\t\tC:\\a.md\t4\t0\t";
+        let old = parse_snapshot(&format!("{HEADER}\nactive=0\n{line}\n")).unwrap();
+        assert_eq!((old.tabs[0].view.clone(), old.split.clone()), (TabState::default(), None));
+        let mut snap = old;
+        snap.tabs[0].view = TabState { zoom: Some(150), bookmarks: vec![0, 7], follow_tail: true, preview: true };
+        snap.tabs.push(SessionTab { id: 2, view: TabState::default(), ..snap.tabs[0].clone() });
+        snap.split = Some(SplitSnap { mode: "rows".into(), panes: vec![1, 0], active_pane: 1, ratios: vec![-1, 4200, -1, -1, 5000] });
+        assert_eq!(parse_snapshot(&serialize_snapshot(&snap)), Some(snap.clone()));
+
+        let root = temp_dir("adopt_split");
+        let one = SessionSnapshot { split: None, active_tab: 0, tabs: vec![snap.tabs[0].clone()] };
+        save_snapshot_to(&process_session_dir(&root, 43001), &one, &[]).unwrap();
+        save_snapshot_to(&process_session_dir(&root, 43002), &snap, &[]).unwrap();
+        let merged = adopt_orphaned_sessions(&root, 43099, |_| false).unwrap();
+        assert_eq!(merged.split.unwrap().panes, vec![2, 1]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -517,7 +593,7 @@ mod tests {
     #[test]
     fn save_restore_prune_and_cleanup() {
         let dir = temp_dir("roundtrip");
-        let snap1 = SessionSnapshot {
+        let snap1 = SessionSnapshot { split: None,
             active_tab: 1,
             tabs: vec![
                 SessionTab {
@@ -528,7 +604,7 @@ mod tests {
                     caret: 5,
                     sel_end: 5,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(1)), stamp: None,
+                    buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default(),
                 },
                 SessionTab {
                     id: 2,
@@ -538,7 +614,7 @@ mod tests {
                     caret: 10,
                     sel_end: 14,
                     first_visible_line: 3,
-                    buffer_file: Some(buffer_filename(2)), stamp: None,
+                    buffer_file: Some(buffer_filename(2)), stamp: None, view: TabState::default(),
                 },
             ],
         };
@@ -558,7 +634,7 @@ mod tests {
         assert_eq!(read_buffer(&dir, &buffer_filename(2)).as_deref(), Some("modified file 2"));
 
         // Saving/closing tab 1 prunes tab_1.utf8 while keeping tab_2.utf8.
-        let snap2 = SessionSnapshot {
+        let snap2 = SessionSnapshot { split: None,
             active_tab: 0,
             tabs: vec![SessionTab {
                 id: 2,
@@ -568,7 +644,7 @@ mod tests {
                 caret: 10,
                 sel_end: 14,
                 first_visible_line: 3,
-                buffer_file: Some(buffer_filename(2)), stamp: None,
+                buffer_file: Some(buffer_filename(2)), stamp: None, view: TabState::default(),
             }],
         };
         save_snapshot_to(&dir, &snap2, &[]).unwrap();
@@ -591,7 +667,7 @@ mod tests {
         let root = temp_dir("multiwindow_isolation");
         let a = process_session_dir(&root, 41001);
         let b = process_session_dir(&root, 41002);
-        let snap_a = SessionSnapshot {
+        let snap_a = SessionSnapshot { split: None,
             active_tab: 0,
             tabs: vec![SessionTab {
                 id: 1,
@@ -601,10 +677,10 @@ mod tests {
                 caret: 3,
                 sel_end: 3,
                 first_visible_line: 0,
-                buffer_file: Some(buffer_filename(1)), stamp: None,
+                buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default(),
             }],
         };
-        let snap_b = SessionSnapshot {
+        let snap_b = SessionSnapshot { split: None,
             active_tab: 0,
             tabs: vec![SessionTab {
                 id: 1,
@@ -614,7 +690,7 @@ mod tests {
                 caret: 3,
                 sel_end: 3,
                 first_visible_line: 0,
-                buffer_file: Some(buffer_filename(1)), stamp: None,
+                buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default(),
             }],
         };
         save_snapshot_to(&a, &snap_a, &[(buffer_filename(1), "window A draft".into())]).unwrap();
@@ -622,9 +698,9 @@ mod tests {
 
         // Window A saves a state that no longer references its buffer: the
         // prune must remove only A's file, leaving B's manifest and buffer.
-        let snap_a2 = SessionSnapshot {
+        let snap_a2 = SessionSnapshot { split: None,
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: Some(r"C:\\work\\a.txt".into()), modified: false, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: None, stamp: None }],
+            tabs: vec![SessionTab { id: 1, path: Some(r"C:\\work\\a.txt".into()), modified: false, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: None, stamp: None, view: TabState::default() }],
         };
         save_snapshot_to(&a, &snap_a2, &[]).unwrap();
         assert!(!a.join(buffer_filename(1)).exists(), "A's own buffer pruned");
@@ -647,25 +723,25 @@ mod tests {
         let root = temp_dir("adopt_orphans");
         // Dead sibling p42001: two tabs (one dirty buffer, one clean file).
         let dead = process_session_dir(&root, 42001);
-        let dead_snap = SessionSnapshot {
+        let dead_snap = SessionSnapshot { split: None,
             active_tab: 1,
             tabs: vec![
-                SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 4, sel_end: 4, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None },
-                SessionTab { id: 2, path: Some(r"C:\\work\\dead.txt".into()), modified: false, encoding: Encoding::Ansi, caret: 1, sel_end: 1, first_visible_line: 0, buffer_file: None, stamp: None },
+                SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 4, sel_end: 4, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default() },
+                SessionTab { id: 2, path: Some(r"C:\\work\\dead.txt".into()), modified: false, encoding: Encoding::Ansi, caret: 1, sel_end: 1, first_visible_line: 0, buffer_file: None, stamp: None, view: TabState::default() },
             ],
         };
         save_snapshot_to(&dead, &dead_snap, &[(buffer_filename(1), "dead window draft".into())]).unwrap();
         // Live sibling p42002.
         let live = process_session_dir(&root, 42002);
-        let live_snap = SessionSnapshot {
+        let live_snap = SessionSnapshot { split: None,
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None }],
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default() }],
         };
         save_snapshot_to(&live, &live_snap, &[(buffer_filename(1), "live window draft".into())]).unwrap();
         // Legacy flat session at the root.
-        let legacy_snap = SessionSnapshot {
+        let legacy_snap = SessionSnapshot { split: None,
             active_tab: 0,
-            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None }],
+            tabs: vec![SessionTab { id: 1, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0, buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default() }],
         };
         save_snapshot_to(&root, &legacy_snap, &[(buffer_filename(1), "legacy draft".into())]).unwrap();
 
@@ -708,7 +784,7 @@ mod tests {
 
         let dir = temp_dir("escape_and_clear");
         let special_path = "C:\\work\\tab\tline\r\nname.txt".to_string();
-        let snap = SessionSnapshot {
+        let snap = SessionSnapshot { split: None,
             active_tab: 0,
             tabs: vec![
                 SessionTab {
@@ -719,7 +795,7 @@ mod tests {
                     caret: 7,
                     sel_end: 7,
                     first_visible_line: 0,
-                    buffer_file: Some(buffer_filename(1)), stamp: None,
+                    buffer_file: Some(buffer_filename(1)), stamp: None, view: TabState::default(),
                 },
                 SessionTab {
                     id: 2,
@@ -729,7 +805,7 @@ mod tests {
                     caret: 0,
                     sel_end: 0,
                     first_visible_line: 0,
-                    buffer_file: None, stamp: None,
+                    buffer_file: None, stamp: None, view: TabState::default(),
                 },
                 SessionTab {
                     id: 3,
@@ -739,7 +815,7 @@ mod tests {
                     caret: 2,
                     sel_end: 2,
                     first_visible_line: 0,
-                    buffer_file: None, stamp: None,
+                    buffer_file: None, stamp: None, view: TabState::default(),
                 },
             ],
         };
