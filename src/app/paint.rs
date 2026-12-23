@@ -551,6 +551,25 @@ impl App {
         self.composing != e && (!read_only || if e == self.edit() { self.overpaint_on() } else { self.marks_for(e) })
     }
 
+    /// WM_PAINT of editor `e` is for lines that a scroll brought in, and nothing goes over them.
+    /// The control draws these itself, only these and each line with its background, so no frame
+    /// is bare. `paint_colored` costs a draw of the whole view. Not with a selection: its edges
+    /// differ by a pixel from those of a full paint.
+    pub(super) unsafe fn scrolled_in(&self, e: HWND) -> bool {
+        let (mut new, mut view): (RECT, RECT) = std::mem::zeroed();
+        let (start, end) = dialogs::edit_sel(e);
+        SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+        start == end
+            && GetUpdateRect(e, &mut new, 0) != 0
+            && new.left >= view.left
+            && new.right <= view.right
+            && new.top >= view.top
+            && new.bottom <= view.bottom
+            && (new.bottom - new.top) * 2 < view.bottom - view.top
+            && !(e == self.edit() && (self.doc().brackets.is_some() || !self.word_hl_rects.is_empty() || self.colors_on()))
+            && !self.marks_for(e)
+    }
+
     /// The active editor has a layer over its text that stays: colors, whitespace marks
     /// or arrows. The gray hint is not one: it comes and goes with the keys.
     pub(super) fn layers_on(&self) -> bool {

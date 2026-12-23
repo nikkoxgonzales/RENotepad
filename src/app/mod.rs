@@ -7708,7 +7708,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
                 return 1;
             }
-            if msg == WM_PAINT && a.buffered(hwnd) {
+            if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
                 return a.paint_colored(hwnd);
             }
             // A key while the gray hint is the only layer: without a paint of the view.
@@ -7751,7 +7751,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             }
         } else if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
             return 1;
-        } else if msg == WM_PAINT && a.buffered(hwnd) {
+        } else if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
             return a.paint_colored(hwnd);
         } else if (msg == WM_PRINTCLIENT || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
