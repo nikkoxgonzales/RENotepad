@@ -32,10 +32,11 @@ public static class W {
     list.Sort((a, b) => { var x = Rect(main, a); var y = Rect(main, b); return x[0] != y[0] ? x[0].CompareTo(y[0]) : x[1].CompareTo(y[1]); });
     return list.ToArray();
   }
-  // The visible top windows of a process, without the main window.
+  static readonly HashSet<string> boxes = new HashSet<string> { "RENotepadDialog", "#32770", "RENotepadQuickOpen", "RENotepadOutline" };
+  // The visible dialogs and boxes of a process.
   public static IntPtr[] Tops(uint pid) {
     var list = new List<IntPtr>();
-    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && Cls(h) != "RENotepad" && Cls(h) != "tooltips_class32") list.Add(h); return true; }, IntPtr.Zero);
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && boxes.Contains(Cls(h))) list.Add(h); return true; }, IntPtr.Zero);
     return list.ToArray();
   }
   public static int[] Rect(IntPtr main, IntPtr h) {
@@ -44,6 +45,12 @@ public static class W {
   }
   public static uint WheelLines() { uint v; return SystemParametersInfoW(0x68, 0, out v, 0) ? v : 3; }
   public static IntPtr Next(IntPtr tree, IntPtr item, int code) { return SendMessageW(tree, 0x110A, (IntPtr)code, item); }
+  // The pixels of a bitmap, each fifth one: how many colors, and the mean brightness.
+  public static int[] Colors(int[] px, int w) {
+    var set = new HashSet<int>(); long sum = 0, n = 0;
+    for (int y = 4; y < px.Length / w; y += 5) for (int x = 4; x < w; x += 5) { int c = px[y * w + x]; set.Add(c); sum += (((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255)) / 3; n++; }
+    return new[] { set.Count, (int)(sum / Math.Max(1, n)) };
+  }
   // The text of a tree row (TVM_GETITEMW needs memory of the app).
   public static string Row(IntPtr tree, uint pid, IntPtr item) {
     IntPtr p = OpenProcess(0x38, false, pid), done;
@@ -117,9 +124,14 @@ function Overlap($rects) {
   }
   'none'
 }
+# A file of scripts/gen-viewer-fixtures.ps1, for example 'pdf-small.pdf'.
+function Fixture($name) { & "$PSScriptRoot\..\..\scripts\gen-viewer-fixtures.ps1" -Out $Dir -Only $name 6>$null | Out-Null; Join-Path $Dir $name }
+# The editors of the panes, from left to right.
+function Editors { , @(Kids 'Edit' | ForEach-Object { $_ } | Where-Object { $r = [W]::Rect($main, $_); $r[2] - $r[0] -gt 100 -and $r[3] - $r[1] -gt 100 }) }
 # How many colors a window shows, and the mean brightness of its pixels.
 function Colors($h) {
-  $f = Join-Path $Dir 'colors.png'; Snap $h $f; $b = [Drawing.Bitmap]::new($f); $set = @{}; $sum = 0; $n = 0
-  for ($x = 4; $x -lt $b.Width; $x += 5) { for ($y = 4; $y -lt $b.Height; $y += 5) { $c = $b.GetPixel($x, $y); $set[$c.ToArgb()] = 1; $sum += ($c.R + $c.G + $c.B) / 3; $n++ } }
-  $b.Dispose(); Remove-Item $f; [pscustomobject]@{ Count = $set.Count; Light = [int]($sum / [Math]::Max(1, $n)) }
+  $f = Join-Path $Dir 'colors.png'; Snap $h $f; $b = [Drawing.Bitmap]::new($f)
+  $d = $b.LockBits((New-Object Drawing.Rectangle 0, 0, $b.Width, $b.Height), 'ReadOnly', 'Format32bppArgb'); $px = New-Object int[] ($b.Width * $b.Height)
+  [Runtime.InteropServices.Marshal]::Copy($d.Scan0, $px, 0, $px.Length); $b.UnlockBits($d)
+  $r = [W]::Colors($px, $b.Width); $b.Dispose(); Remove-Item $f; [pscustomobject]@{ Count = $r[0]; Light = $r[1] }
 }
