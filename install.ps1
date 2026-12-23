@@ -282,7 +282,12 @@ function Save-Download($Ui, [string]$Url, [string]$Path, [switch]$ShowAmount) {
 function Invoke-Setup($Ui, [hashtable]$Start) {
   $process = Start-Process @Start -PassThru
   $null = $process.Handle # without it, ExitCode stays empty in 5.1
-  while (-not $process.WaitForExit(20)) { Update-Progress $Ui }
+  try {
+    while (-not $process.WaitForExit(20)) { Update-Progress $Ui }
+  } finally {
+    # After Ctrl+C Setup runs on: let it finish, and then its temp folder can go.
+    if (-not $process.HasExited) { [void]$process.WaitForExit(15000) }
+  }
   return $process.ExitCode
 }
 #endregion progress display

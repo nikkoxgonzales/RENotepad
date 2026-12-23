@@ -554,12 +554,6 @@ try {{
 }} catch {{
   $failure = $_.Exception.Message
   try {{ Stop-Progress $ui $failure }} catch {{}}
-  if ($movedToBak -and (Test-Path -LiteralPath $bakPath) -and (-not (Test-Path -LiteralPath $ExePath))) {{
-    try {{
-      Move-Item -LiteralPath $bakPath -Destination $ExePath -Force
-      Write-Step "Restored previous executable from backup."
-    }} catch {{}}
-  }}
   if (-not $ui.On) {{ Write-Err $failure }}
   Write-Host "[RENotepad] Opening GitHub Releases page in your browser..." -ForegroundColor Yellow
   try {{
@@ -568,6 +562,10 @@ try {{
   Start-Sleep -Seconds 6
   exit 1
 }} finally {{
+  # Also after Ctrl+C between the two moves: the old exe is back.
+  if ($movedToBak -and (Test-Path -LiteralPath $bakPath) -and -not (Test-Path -LiteralPath $ExePath)) {{
+    Move-Item -LiteralPath $bakPath -Destination $ExePath -Force -ErrorAction SilentlyContinue
+  }}
   Restore-Console $ui
   Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
   if ($CmdScriptPath -and (Test-Path -LiteralPath $CmdScriptPath)) {{
