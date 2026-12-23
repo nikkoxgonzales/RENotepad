@@ -121,7 +121,7 @@ function Updater-Scripts($u) {
   $q = { param($s) "'" + $s.Replace("'", "''") + "'" }
   Updater-Text 'build_ps1_script' @{ pid = $u.Pid; mode_str = $u.Mode; ver_q = & $q $u.Version; exe_q = & $q $u.Exe; asset_q = & $q $u.Asset; asset_url_q = & $q $u.AssetUrl; sums_url_q = & $q $u.SumsUrl; rel_url_q = & $q $u.Page; cmd_q = & $q $u.Cmd; trusted_q = & $q $u.Trusted; progress = $region }
   $e = { param($s) $s.Replace('%', '%%') }
-  Updater-Text 'build_cmd_script' @{ pid = $u.Pid; mode_str = $u.Mode; ver = & $e $u.Version; exe = & $e $u.Exe; asset = & $e $u.Asset; asset_url = & $e $u.AssetUrl; sums_url = & $e $u.SumsUrl; rel_url = & $e $u.Page; ps1 = & $e $u.Ps1; trusted = $u.Trusted }
+  Updater-Text 'build_cmd_script' @{ pid = $u.Pid; mode_str = $u.Mode; ver = & $e $u.Version; asset = & $e $u.Asset; asset_url = & $e $u.AssetUrl; sums_url = & $e $u.SumsUrl; rel_url = & $e $u.Page; trusted = $u.Trusted }
 }
 
 # ---- one test place
@@ -462,7 +462,7 @@ foreach ($mode in 'per-user', 'portable') { foreach ($how in 'ok', 'badsum') {
     if ($sh -ne '5.1') { return }
     $pl = New-Place; Place-Old $pl $f[0] "caf$([char]0xE9) (x) 100%"
     $u = New-Update $pl $f[0] "$dir\$app" 999999 $f[1]
-    $console = Start-In $pl "$env:SystemRoot\System32\conhost.exe" "cmd.exe /c $q2$($u.Cmd)$q2"
+    $console = Start-In $pl "$env:SystemRoot\System32\conhost.exe" "cmd.exe /c $q2$q2$($u.Cmd)$q2 > $q2$LogDir\updater-cmd-$($f -join '-').txt$q2 2>&1$q2" @{ RENOTEPAD_UPDATE_EXE = "$dir\$app"; RENOTEPAD_UPDATE_PS1 = $u.Ps1 }
     if (-not $console.WaitForExit(40000)) { $console.Kill($true) }
     T 'exe' (Exe-State "$dir\$app") $(if ($f[1] -eq 'ok') { $newState } else { 'old 0.28.0' }); T 'files' (Files $dir) "LICENSE.txt,$app"
     T 'opens the release page' (Test-Path "$($pl.Dir)\opened.txt") ($f[1] -ne 'ok'); T 'temp folder' (Leftovers $pl) ''

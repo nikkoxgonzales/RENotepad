@@ -604,29 +604,27 @@ pub fn build_cmd_script(plan: &UpdaterPlan) -> String {
         InstallMode::Portable => "portable",
     };
     let ver = cmd_escape_value(&plan.version);
-    let exe = cmd_escape_value(&plan.exe_path.to_string_lossy());
     let asset = cmd_escape_value(&plan.asset_name);
     let asset_url = cmd_escape_value(&plan.asset_url);
     let sums_url = cmd_escape_value(&plan.sums_url);
     let rel_url = cmd_escape_value(&plan.release_page_url);
-    let ps1 = cmd_escape_value(&plan.ps1_path.to_string_lossy());
 
     format!(
         r#"@echo off
-rem This file is UTF-8: a folder can have any letter in its name.
-chcp 65001 >nul
+rem ASCII only: cmd.exe reads a script by its byte offset, so another letter in it
+rem can send it to a wrong line. The paths come in the environment (cmd_env).
 setlocal EnableExtensions
 title RE:Notepad Updater v{ver}
 
 set "TARGET_PID={pid}"
 set "MODE={mode_str}"
 set "TARGET_VERSION={ver}"
-set "EXE_PATH={exe}"
+set "EXE_PATH=%RENOTEPAD_UPDATE_EXE%"
 set "ASSET_NAME={asset}"
 set "ASSET_URL={asset_url}"
 set "SUMS_URL={sums_url}"
 set "RELEASE_PAGE_URL={rel_url}"
-set "PS1_PATH={ps1}"
+set "PS1_PATH=%RENOTEPAD_UPDATE_PS1%"
 set "TMP_DIR=%TEMP%\renotepad-upd-%TARGET_PID%"
 set "BAK_PATH=%EXE_PATH%.bak"
 set "MOVED_BAK=0"
@@ -784,6 +782,11 @@ exit /b 0
     )
 }
 
+/// The paths for the .cmd script: a folder can have any letter in its name.
+fn cmd_env(plan: &UpdaterPlan) -> [(&'static str, &std::path::Path); 2] {
+    [("RENOTEPAD_UPDATE_EXE", &plan.exe_path), ("RENOTEPAD_UPDATE_PS1", &plan.ps1_path)]
+}
+
 fn open_url_shell(hwnd: HWND, url: &str) {
     let verb = wide("open");
     let target = wide(url);
@@ -792,9 +795,9 @@ fn open_url_shell(hwnd: HWND, url: &str) {
     }
 }
 
-fn spawn_console(program: &str, args: &[&str]) -> bool {
+fn spawn_console(program: &str, args: &[&str], env: &[(&str, &std::path::Path)]) -> bool {
     let mut cmd = Command::new(program);
-    cmd.args(args).creation_flags(CREATE_NEW_CONSOLE);
+    cmd.args(args).envs(env.iter().copied()).creation_flags(CREATE_NEW_CONSOLE);
     cmd.spawn().is_ok()
 }
 
@@ -843,17 +846,17 @@ pub fn launch_updater(hwnd: HWND, tag: &str, version: &str, release_page: &str) 
 
     if ps1_written {
         let ps1_str = ps1_path.to_string_lossy();
-        if spawn_console("pwsh.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1_str]) {
+        if spawn_console("pwsh.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1_str], &[]) {
             return true;
         }
-        if spawn_console("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1_str]) {
+        if spawn_console("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1_str], &[]) {
             return true;
         }
     }
 
     if cmd_written {
         let cmd_str = cmd_path.to_string_lossy();
-        if spawn_console("cmd.exe", &["/c", &cmd_str]) {
+        if spawn_console("cmd.exe", &["/c", &cmd_str], &cmd_env(&plan)) {
             return true;
         }
     }
@@ -1204,7 +1207,12 @@ mod tests {
         let cmd = build_cmd_script(&plan);
         assert!(!cmd.contains("EnableDelayedExpansion"));
         assert!(cmd.contains(r#"if exist "%%F" if not defined NEW_EXE set "NEW_EXE=%%F""#));
-        assert!(cmd.contains(r#"set "EXE_PATH=D:\My Tools (v2)\Bob's $App & 100%%\RENotepad.exe""#));
+        // Any letter in the path: it is not in the script, which stays ASCII.
+        let plan = UpdaterPlan { exe_path: PathBuf::from("D:\\caf\u{E9} \u{65E5}\\RENotepad.exe"), ..plan };
+        let cmd = build_cmd_script(&plan);
+        assert!(cmd.is_ascii());
+        assert!(cmd.contains(r#"set "EXE_PATH=%RENOTEPAD_UPDATE_EXE%""#));
+        assert_eq!(cmd_env(&plan)[0], ("RENOTEPAD_UPDATE_EXE", plan.exe_path.as_path()));
         assert!(cmd.contains(r#"set "RELEASE_PAGE_URL=https://github.com/nikkoxgonzales/RENotepad/releases/tag/v0.20.0""#));
         assert!(cmd.contains(r#"start "" "%RELEASE_PAGE_URL%""#));
         assert!(cmd.contains("SHA256SUMS.txt"));
