@@ -553,8 +553,9 @@ impl App {
 
     /// WM_PAINT of editor `e` is for lines that a scroll brought in, and nothing goes over them.
     /// The control draws these itself, only these and each line with its background, so no frame
-    /// is bare. `paint_colored` costs a draw of the whole view. Not with a selection: its edges
-    /// differ by a pixel from those of a full paint.
+    /// is bare. `paint_colored` costs a draw of the whole view. Only lines with
+    /// no selection and only ASCII letters: other text (a tab, right to left, a character of
+    /// another font) gets other edge pixels on the screen than in the memory bitmap.
     pub(super) unsafe fn scrolled_in(&self, e: HWND) -> bool {
         let (mut new, mut view): (RECT, RECT) = std::mem::zeroed();
         let (start, end) = dialogs::edit_sel(e);
@@ -568,6 +569,20 @@ impl App {
             && (new.bottom - new.top) * 2 < view.bottom - view.top
             && !(e == self.edit() && (self.doc().brackets.is_some() || !self.word_hl_rects.is_empty() || self.colors_on()))
             && !self.marks_for(e)
+            && {
+                let line_at = |y: i32| {
+                    let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+                    // The answer has the low 16 bits of the line.
+                    let r = SendMessageW(e, EM_CHARFROMPOS, 0, ((y as isize) << 16) | view.left as isize) as usize;
+                    first + ((r >> 16).wrapping_sub(first) & 0xFFFF)
+                };
+                let start = SendMessageW(e, EM_LINEINDEX, line_at(new.top), 0) as i32;
+                let end = SendMessageW(e, EM_LINEINDEX, line_at(new.bottom - 1) + 1, 0) as i32;
+                with_edit_text(e, |t| {
+                    let lines = t.get(start.max(0) as usize..if end < 0 { t.len() } else { end as usize });
+                    lines.is_some_and(|l| l.len() < 16_384 && l.iter().all(|&c| (32..127).contains(&c) || c == 13 || c == 10))
+                })
+            }
     }
 
     /// The active editor has a layer over its text that stays: colors, whitespace marks
