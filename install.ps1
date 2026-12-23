@@ -479,6 +479,10 @@ try {
 
   $targetDir = if ($InstallDir) { $InstallDir } elseif ($existing) { $existing.Dir } else { $DefaultDir }
 
+  $open = Get-Process -Name 'RENotepad' -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -ieq (Join-Path $targetDir 'RENotepad.exe') } catch { $false }
+  }
+
   if ($usePortable) {
     $dstExe = Join-Path $targetDir 'RENotepad.exe'
     Set-Step $ui 'Installing'
@@ -487,18 +491,21 @@ try {
     $srcExe = Get-ChildItem -Path $extractDir -Filter 'RENotepad.exe' -Recurse | Select-Object -First 1
     if (-not $srcExe) { throw "RENotepad.exe not found inside $assetName." }
 
-    $running = Get-Process -Name 'RENotepad' -ErrorAction SilentlyContinue | Where-Object {
-      try { $_.Path -ieq $dstExe } catch { $false }
-    }
-    if ($running) {
-      Set-Step $ui 'Closing RE:Notepad' "Closing running RENotepad instance at $dstExe..."
-      $running | Stop-Process -Force
-      Start-Sleep -Milliseconds 400
-      Set-Step $ui 'Copying'
-    }
-
+    # An open RE:Notepad can hold text that is in no file, so it stays open. A
+    # running exe takes no new content, but it takes a new name.
     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-    Copy-Item -Path $srcExe.FullName -Destination $dstExe -Force
+    Get-ChildItem -LiteralPath $targetDir -Filter 'RENotepad.exe.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue
+    $newExe = "$dstExe.new"
+    $oldExe = "$dstExe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    try {
+      Copy-Item -LiteralPath $srcExe.FullName -Destination $newExe -Force
+      if (Test-Path -LiteralPath $dstExe) { Move-Item -LiteralPath $dstExe -Destination $oldExe }
+      Move-Item -LiteralPath $newExe -Destination $dstExe
+    } finally {
+      # Also after an error or Ctrl+C between the two moves: one exe is there.
+      if ((Test-Path -LiteralPath $oldExe) -and -not (Test-Path -LiteralPath $dstExe)) { Move-Item -LiteralPath $oldExe -Destination $dstExe }
+      Remove-Item -LiteralPath $oldExe, $newExe -Force -ErrorAction SilentlyContinue
+    }
     $licenseFile = Get-ChildItem -Path $extractDir -Filter 'LICENSE*' -Recurse | Select-Object -First 1
     if ($licenseFile) {
       Copy-Item -Path $licenseFile.FullName -Destination (Join-Path $targetDir $licenseFile.Name) -Force
@@ -547,6 +554,7 @@ try {
     Write-Ok "RE:Notepad v$finalVer is ready at $finalExe"
     Write-Host "Run 'RENotepad' from a terminal or Win+R to launch."
   }
+  if ($open) { Write-Warn 'RE:Notepad is still open in the old version. Close it and start it again.' }
 } catch {
   Stop-Progress $ui $_.Exception.Message
   throw
