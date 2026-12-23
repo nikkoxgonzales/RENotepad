@@ -1,9 +1,174 @@
 //! Property-based invariant tests and regression tests for historical bug fixes.
 //! Uses a deterministic PRNG with zero external dependencies.
+//! The bugs, the rules and the tests are in docs/dev/BUGS.md.
+//!
+//! `check` runs a rule on many generated inputs. When one fails, it makes the
+//! input smaller as long as it still fails, then prints the seed and that input.
 
 use crate::{encoding, frontmatter, json, lines, markdown, mdhtml, quick_open, syntax, undo};
 
+/// Leave a rule with a message when the condition is false.
+macro_rules! ensure {
+    ($ok:expr, $($why:tt)+) => {
+        if !$ok {
+            return Err(format!($($why)+));
+        }
+    };
+}
+
+mod editing;
+mod open_bugs;
+mod panes;
+mod search;
+mod store;
+mod views;
+mod words;
+
+/// What a rule says about one input: Err = the rule is broken, and why.
+type Rule = Result<(), String>;
+
+fn same<T: PartialEq + std::fmt::Debug + ?Sized>(what: &str, got: &T, want: &T) -> Rule {
+    ensure!(got == want, "{what}: got {got:?}, want {want:?}");
+    Ok(())
+}
+
+/// One generated input: pieces of text, and numbers that the rule uses as it needs.
+#[derive(Clone)]
+struct Case {
+    atoms: Vec<&'static str>,
+    nums: Vec<usize>,
+}
+
+impl std::fmt::Debug for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "text {:?}, numbers {:?}", self.text(), self.nums)
+    }
+}
+
+/// The list without each half, each quarter, ... each single item.
+fn without<T: Clone>(v: &[T]) -> Vec<Vec<T>> {
+    let mut out = Vec::new();
+    let mut size = v.len();
+    while size > 0 {
+        for at in (0..v.len()).step_by(size) {
+            out.push([&v[..at], &v[(at + size).min(v.len())..]].concat());
+        }
+        size /= 2;
+    }
+    out
+}
+
+impl Case {
+    fn text(&self) -> String { self.atoms.concat() }
+    fn units(&self) -> Vec<u16> { w(&self.text()) }
+    /// Number k. 0 when the smaller input lost it.
+    fn n(&self, k: usize) -> usize { self.nums.get(k).copied().unwrap_or(0) }
+    /// Number k as a caret place in `t`: never inside a surrogate pair or a CR LF.
+    fn pos(&self, k: usize, t: &[u16]) -> usize {
+        let p = self.n(k) % (t.len() + 1);
+        if whole(t, p) { p } else { p - 1 }
+    }
+    /// Numbers 0 and 1 as a selection.
+    fn sel(&self, t: &[u16]) -> (usize, usize) {
+        let (a, b) = (self.pos(0, t), self.pos(1, t));
+        (a.min(b), a.max(b))
+    }
+    fn smaller(&self) -> Vec<Case> {
+        let mut out: Vec<Case> = without(&self.atoms).into_iter().map(|atoms| Case { atoms, nums: self.nums.clone() }).collect();
+        out.extend(without(&self.nums).into_iter().map(|nums| Case { atoms: self.atoms.clone(), nums }));
+        for (k, &n) in self.nums.iter().enumerate() {
+            for less in [0, n / 2, n.saturating_sub(1)] {
+                if less < n {
+                    let mut c = self.clone();
+                    c.nums[k] = less;
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Run `rule` on `cases` inputs with up to `most` pieces of text and `nums` numbers.
+/// A panic in the code under test counts as a broken rule.
+fn check(seed: u64, cases: u64, atoms: &[&'static str], most: usize, nums: usize, rule: impl Fn(&Case) -> Rule) {
+    let run = |c: &Case| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rule(c))).unwrap_or_else(|p| {
+            let text = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+            Err(format!("panic: {}", text.unwrap_or_default()))
+        })
+    };
+    for k in 0..cases {
+        let mut rng = Rng::new(seed + k);
+        let count = if atoms.is_empty() { 0 } else { rng.usize(most + 1) };
+        let atoms: Vec<&'static str> = (0..count).map(|_| *rng.pick(atoms)).collect();
+        let nums: Vec<usize> = (0..nums).map(|_| rng.usize(1 << 16)).collect();
+        let mut case = Case { atoms, nums };
+        let Err(mut why) = run(&case) else { continue };
+        let mut tries = 0;
+        'smaller: loop {
+            for c in case.smaller() {
+                tries += 1;
+                if tries > 400 {
+                    break 'smaller;
+                }
+                if let Err(e) = run(&c) {
+                    (case, why) = (c, e);
+                    continue 'smaller;
+                }
+            }
+            break;
+        }
+        panic!("seed {:#x}: {why}\nsmallest input: {case:?}", seed + k);
+    }
+}
+
+/// The reference for lines: (content, line break) of each row. CR LF, LF and CR
+/// end a row, and the text after the last break is a row too.
+fn rows(t: &[u16]) -> Vec<(Vec<u16>, Vec<u16>)> {
+    let mut out = vec![(Vec::new(), Vec::new())];
+    for (i, &c) in t.iter().enumerate() {
+        let row = out.last_mut().unwrap();
+        match c {
+            13 => {
+                row.1.push(13);
+                if t.get(i + 1) != Some(&10) {
+                    out.push(Default::default());
+                }
+            }
+            10 => {
+                row.1.push(10);
+                out.push(Default::default());
+            }
+            _ => row.0.push(c),
+        }
+    }
+    out
+}
+
+const EOLS: [&[u16]; 3] = [&[13, 10], &[10], &[13]];
+
+/// The same rows with one kind of line break.
+fn with_eol(t: &[u16], eol: &[u16]) -> Vec<u16> {
+    rows(t).into_iter().map(|r| r.0).collect::<Vec<_>>().join(eol)
+}
+
+/// `p` is in the text, and not inside a surrogate pair or a CR LF.
+fn whole(t: &[u16], p: usize) -> bool {
+    p == 0 || p == t.len() || (p < t.len()
+        && (t[p - 1], t[p]) != (13, 10)
+        && !((0xD800..0xDC00).contains(&t[p - 1]) && (0xDC00..0xE000).contains(&t[p])))
+}
+
 struct Rng(u64);
+/// A test that uses the generator directly prints its state when it fails.
+impl Drop for Rng {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("generator state {:#x}", self.0);
+        }
+    }
+}
 impl Rng {
     fn new(seed: u64) -> Self { Self(seed) }
     fn next_u64(&mut self) -> u64 {
