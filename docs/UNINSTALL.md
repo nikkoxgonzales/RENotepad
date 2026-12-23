@@ -42,11 +42,11 @@ Your documents stay where they are. The uninstaller also leaves these, so that a
 
 | What | Where |
 |---|---|
-| Settings and the list of recent files | `HKCU\Software\RENotepad` in the registry |
+| Settings, the list of recent files, the folder of the folder pane, and **the last texts that you searched for or typed in Replace** | `HKCU\Software\RENotepad` in the registry |
 | Open tabs, **also text that you never saved** | `%LOCALAPPDATA%\RENotepad` |
 | The install folder in your `PATH`, if you used the install script | *Edit environment variables for your account* in the Start menu |
 
-To delete the settings and the open tabs, paste this into PowerShell. **It cannot be undone.**
+To delete all of these settings and the open tabs, paste this into PowerShell. **It cannot be undone.**
 
 ```powershell
 Remove-Item HKCU:\Software\RENotepad -Recurse

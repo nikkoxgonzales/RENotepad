@@ -41,7 +41,7 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
   - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.
   - With this setting off, closing the window asks about each tab with unsaved changes.
 - **Smooth scrolling:** *Settings › Smooth scrolling* moves the editor and the preview one step for each frame of your display. It is off by default. Small touchpad movements scroll in proportion with it on or off.
-- **Language:** English and Simplified Chinese, for menus, dialogs, the status bar and messages. *Settings › Language* follows Windows or sets one.
+- **Language:** English, Simplified Chinese, Japanese, German, Spanish and Brazilian Portuguese, for menus, dialogs, the status bar and messages. *Settings › Language* follows Windows or sets one.
 - **Status bar:** line and column, characters (and how many are selected), indentation, zoom, line endings and encoding. Click the indentation, the line endings or the encoding to change it. An image, a PDF or a table shows its own details there, for example the page or the size.
 
 ## Split view

@@ -42,11 +42,11 @@
 
 | 内容 | 位置 |
 |---|---|
-| 设置和最近打开的文件列表 | 注册表中的 `HKCU\Software\RENotepad` |
+| 设置、最近打开的文件列表、文件夹面板的文件夹，以及**最近搜索和替换过的文本** | 注册表中的 `HKCU\Software\RENotepad` |
 | 打开的标签页，**包括从未保存的文本** | `%LOCALAPPDATA%\RENotepad` |
 | `PATH` 中的安装文件夹（如果使用过安装脚本） | “开始”菜单中的 *编辑帐户的环境变量* |
 
-要删除设置和打开的标签页，请将以下命令粘贴到 PowerShell 中。**此操作无法撤销。**
+要删除以上所有设置和打开的标签页，请将以下命令粘贴到 PowerShell 中。**此操作无法撤销。**
 
 ```powershell
 Remove-Item HKCU:\Software\RENotepad -Recurse
