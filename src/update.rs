@@ -427,6 +427,7 @@ function Assert-TrustedUrl([string]$Url) {{
   }}
 }}
 
+{progress}
 function Get-ExpectedHash([string]$SumsPath, [string]$Name) {{
   foreach ($line in (Get-Content -LiteralPath $SumsPath)) {{
     if ($line -match '^\s*([0-9a-fA-F]{{64}})\s+\*?(.+?)\s*$') {{
@@ -441,33 +442,22 @@ function Get-ExpectedHash([string]$SumsPath, [string]$Name) {{
 $tmpDir = Join-Path $env:TEMP ("renotepad-upd-$TargetPid-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $bakPath = "$ExePath.bak"
 $movedToBak = $false
+$ui = New-Progress $TargetVersion
 
 try {{
-  Write-Step "Updating RE:Notepad to v$TargetVersion ($Mode)..."
+  if (-not $ui.On) {{ Write-Step "Updating RE:Notepad to v$TargetVersion ($Mode)..." }}
   Assert-TrustedUrl $AssetUrl
   Assert-TrustedUrl $SumsUrl
-
-  Write-Step "Waiting for RE:Notepad (PID $TargetPid) to close..."
-  $deadline = (Get-Date).AddSeconds(30)
-  while ((Get-Date) -lt $deadline) {{
-    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-    if (-not $proc) {{ break }}
-    Start-Sleep -Milliseconds 250
-  }}
-  if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {{
-    throw "Timed out waiting for RE:Notepad (PID $TargetPid) to exit."
-  }}
-  Start-Sleep -Milliseconds 300
 
   New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
   $assetPath = Join-Path $tmpDir $AssetName
   $sumsPath  = Join-Path $tmpDir 'SHA256SUMS.txt'
 
-  Write-Step "Downloading $AssetName..."
-  Invoke-WebRequest -Uri $AssetUrl -OutFile $assetPath -UseBasicParsing
+  Set-Step $ui 'Downloading' "Downloading $AssetName..."
+  Save-Download $ui $AssetUrl $assetPath -ShowAmount
 
-  Write-Step "Downloading SHA256SUMS.txt..."
-  Invoke-WebRequest -Uri $SumsUrl -OutFile $sumsPath -UseBasicParsing
+  Set-Step $ui 'Verifying' "Downloading SHA256SUMS.txt..."
+  Save-Download $ui $SumsUrl $sumsPath
 
   $expectedHash = Get-ExpectedHash $sumsPath $AssetName
   if (-not $expectedHash) {{
@@ -477,39 +467,53 @@ try {{
   if ($actualHash -ne $expectedHash) {{
     throw "SHA-256 verification failed for $AssetName (expected $expectedHash, got $actualHash)."
   }}
-  Write-Ok "SHA-256 verified."
+  $ui.Detail = 'SHA-256'
+  if (-not $ui.On) {{ Write-Ok "SHA-256 verified." }}
+
+  Set-Step $ui 'Closing RE:Notepad' "Waiting for RE:Notepad (PID $TargetPid) to close..."
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $deadline) {{
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+    if (-not $proc) {{ break }}
+    Update-Progress $ui
+    Start-Sleep -Milliseconds 30
+  }}
+  if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {{
+    throw "Timed out waiting for RE:Notepad (PID $TargetPid) to exit."
+  }}
+  Start-Sleep -Milliseconds 300
 
   if ($Mode -eq 'per-user') {{
-    Write-Step "Installing update silently..."
+    Set-Step $ui 'Installing' "Installing update silently..."
     $innoArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER')
-    $p = Start-Process -FilePath $assetPath -ArgumentList $innoArgs -Wait -PassThru
-    if ($p.ExitCode -ne 0) {{
-      throw "Installer exited with code $($p.ExitCode)."
+    $code = Invoke-Setup $ui @{{ FilePath = $assetPath; ArgumentList = $innoArgs }}
+    if ($code -ne 0) {{
+      throw "Installer exited with code $code."
     }}
-    Write-Ok "Update installed. Relaunching RE:Notepad..."
+    Set-Step $ui 'Starting RE:Notepad' "Update installed. Relaunching RE:Notepad..." Green
     $launchExe = if (Test-Path -LiteralPath $ExePath) {{ $ExePath }} else {{ Join-Path $env:LOCALAPPDATA 'Programs\RENotepad\RENotepad.exe' }}
     if (Test-Path -LiteralPath $launchExe) {{
       Start-Process -FilePath $launchExe
     }}
   }} elseif ($Mode -eq 'all-users') {{
-    Write-Step "Launching installer (elevation may be requested)..."
-    $p = Start-Process -FilePath $assetPath -ArgumentList @('/SP-', '/NORESTART') -Verb RunAs -Wait -PassThru
-    if ($p.ExitCode -ne 0) {{
-      throw "Installer exited with code $($p.ExitCode)."
+    Set-Step $ui 'Installing' "Launching installer (elevation may be requested)..."
+    $code = Invoke-Setup $ui @{{ FilePath = $assetPath; ArgumentList = @('/SP-', '/NORESTART'); Verb = 'RunAs' }}
+    if ($code -ne 0) {{
+      throw "Installer exited with code $code."
     }}
-    Write-Ok "Update installed. Relaunching RE:Notepad..."
+    Set-Step $ui 'Starting RE:Notepad' "Update installed. Relaunching RE:Notepad..." Green
     if (Test-Path -LiteralPath $ExePath) {{
       Start-Process -FilePath $ExePath
     }}
   }} else {{
-    Write-Step "Extracting portable archive..."
+    Set-Step $ui 'Installing' "Extracting portable archive..."
     $extractDir = Join-Path $tmpDir 'extract'
     Expand-Archive -LiteralPath $assetPath -DestinationPath $extractDir -Force
     $srcExe = Get-ChildItem -LiteralPath $extractDir -Filter 'RENotepad.exe' -Recurse | Select-Object -First 1
     if (-not $srcExe) {{
       throw "RENotepad.exe not found inside $AssetName."
     }}
-    Write-Step "Backing up current executable and swapping in v$TargetVersion..."
+    Set-Step $ui 'Installing' "Backing up current executable and swapping in v$TargetVersion..."
     if (Test-Path -LiteralPath $bakPath) {{
       Remove-Item -LiteralPath $bakPath -Force
     }}
@@ -536,17 +540,27 @@ try {{
       $targetDir = Split-Path -Parent $ExePath
       Copy-Item -LiteralPath $licenseFile.FullName -Destination (Join-Path $targetDir $licenseFile.Name) -Force -ErrorAction SilentlyContinue
     }}
-    Write-Ok "Portable update complete. Relaunching RE:Notepad..."
+    Set-Step $ui 'Starting RE:Notepad' "Portable update complete. Relaunching RE:Notepad..." Green
     Start-Process -FilePath $ExePath
   }}
+  Stop-Progress $ui
+  if ($ui.On) {{
+    Write-Host ''
+    Write-Host "  RE:Notepad v$TargetVersion is ready." -ForegroundColor Green
+    Write-Host "  Place: $ExePath"
+    # The app runs already. This window closes after a moment to read.
+    Start-Sleep -Milliseconds 1500
+  }}
 }} catch {{
+  $failure = $_.Exception.Message
+  try {{ Stop-Progress $ui $failure }} catch {{}}
   if ($movedToBak -and (Test-Path -LiteralPath $bakPath) -and (-not (Test-Path -LiteralPath $ExePath))) {{
     try {{
       Move-Item -LiteralPath $bakPath -Destination $ExePath -Force
       Write-Step "Restored previous executable from backup."
     }} catch {{}}
   }}
-  Write-Err $_.Exception.Message
+  if (-not $ui.On) {{ Write-Err $failure }}
   Write-Host "[RENotepad] Opening GitHub Releases page in your browser..." -ForegroundColor Yellow
   try {{
     Start-Process -FilePath $ReleasePageUrl
@@ -554,6 +568,7 @@ try {{
   Start-Sleep -Seconds 6
   exit 1
 }} finally {{
+  Restore-Console $ui
   Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
   if ($CmdScriptPath -and (Test-Path -LiteralPath $CmdScriptPath)) {{
     Remove-Item -LiteralPath $CmdScriptPath -Force -ErrorAction SilentlyContinue
@@ -563,8 +578,19 @@ try {{
   }}
 }}
 "#,
-        pid = plan.pid
+        pid = plan.pid,
+        progress = progress_functions()
     )
+}
+
+/// The functions of install.ps1 that show the logo and the live line. The
+/// updater script gets the same text, so that there is one source.
+fn progress_functions() -> &'static str {
+    const INSTALL_PS1: &str = include_str!("../install.ps1");
+    const END: &str = "#endregion progress display";
+    let from = INSTALL_PS1.find("#region progress display").expect("the region in install.ps1");
+    let to = INSTALL_PS1.find(END).expect("its end") + END.len();
+    &INSTALL_PS1[from..to]
 }
 
 /// Generate the pure `cmd.exe` fallback script (`%TEMP%\renotepad-update-<pid>.cmd`).
@@ -1165,6 +1191,8 @@ mod tests {
         assert!(ps1.contains("https://github.com/nikkoxgonzales/RENotepad/"));
         assert!(ps1.contains("Start-Process -FilePath $ReleasePageUrl"));
         assert!(ps1.contains("$bakPath"));
+        assert!(ps1.contains("function New-Progress("));
+        assert!(!ps1.contains("Get-HostArch"), "only the region of install.ps1");
 
         // CMD escaping doubles % and keeps fallback browser launch
         assert_eq!(cmd_escape_value("100% \"ok\""), "100%% ok");
