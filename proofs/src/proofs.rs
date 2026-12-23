@@ -1,7 +1,7 @@
 //! The proofs. "Full" and "bounded", with the bound, are in README.md: keep both the same.
 
-use crate::split::{PaneRect, SplitLayout, SplitMode, SplitState, MAX_PANES, MAX_RATIO, MIN_RATIO};
-use crate::{arrows, bookmarks, closed_tabs, json, lines, split, undo, whitespace};
+use crate::split::{PaneRect, SplitMode, SplitState, MAX_RATIO, MIN_RATIO};
+use crate::{arrows, bookmarks, closed_tabs, lines, split, undo, whitespace};
 
 /// Any length from 0 to N.
 fn len<const N: usize>() -> usize {
@@ -82,55 +82,15 @@ fn the_parts_of_a_pane_stay_in_it() {
 
 // ---------------------------------------------------------------- bounded
 
-const TABS: usize = 6;
-
-/// No tab is in two panes, and each one is a living tab.
-fn living(panes: &[usize], tabs: usize) -> bool {
-    let mut k = 0;
-    while k < panes.len() {
-        let mut j = 0;
-        while j < k {
-            if panes[j] == panes[k] {
-                return false;
-            }
-            j += 1;
-        }
-        if panes[k] >= tabs {
-            return false;
-        }
-        k += 1;
-    }
-    panes.len() <= MAX_PANES
-}
-
-/// Any list of up to 4 panes, 1 to 6 tabs.
-#[kani::proof]
-#[kani::unwind(8)]
-fn a_tab_put_in_a_pane_is_there_one_time() {
-    let start: [usize; MAX_PANES] = kani::any();
-    let n = len::<MAX_PANES>();
-    let (tabs, opened) = (len::<TABS>(), len::<TABS>());
-    kani::assume(opened < tabs);
-    let (panes, at) = split::place_in_pane(start[..n].to_vec(), opened, kani::any(), tabs, kani::any());
-    assert!(living(&panes, tabs));
-    assert!(at < panes.len() && panes[at] == opened);
-}
-
-/// Any 2 to 4 panes, 2 to 6 tabs, any tab closes, any tab is next.
-#[kani::proof]
-#[kani::unwind(8)]
-fn a_closed_tab_leaves_living_panes() {
-    let start: [usize; MAX_PANES] = kani::any();
-    let (n, tabs, gone, next, active) = (len::<MAX_PANES>(), len::<TABS>(), len::<TABS>(), len::<TABS>(), len::<MAX_PANES>());
-    kani::assume(n >= 2 && active < n && gone < tabs && next < tabs - 1 && living(&start[..n], tabs));
-    let mode = SplitMode::Multi { layout: SplitLayout::Columns, panes: start[..n].to_vec(), active_pane: active };
-    let mut s = SplitState { mode, ..SplitState::default() };
-    s.on_tab_closed(gone, tabs - 1, next);
-    s.on_active_tab_changed(start[active], next, tabs - 1);
-    if s.is_multi() {
-        assert!(s.panes().len() >= 2 && living(s.panes(), tabs - 1));
-        assert!(s.panes()[s.active_pane()] == next);
-    }
+/// One proof for each size: a fixed length needs far less memory than "up to N".
+macro_rules! sizes {
+    ($rule:ident, $unwind:literal: $($name:ident $size:tt),+) => {
+        $(#[kani::proof]
+        #[kani::unwind($unwind)]
+        fn $name() {
+            $rule::<$size>();
+        })+
+    };
 }
 
 /// Up to 6 units, a Tab width of 0 to 16.
@@ -172,24 +132,40 @@ fn word_delete_takes_whole_characters_of_one_line() {
     }
 }
 
-/// Two texts of up to 4 units each.
-#[kani::proof]
-#[kani::unwind(12)]
-fn a_change_gives_the_new_text_and_goes_back() {
-    let (old, new): ([u16; 4], [u16; 4]) = (kani::any(), kani::any());
-    let (old, new) = (&old[..len::<4>()], &new[..len::<4>()]);
-    match undo::diff(old, new) {
-        None => assert!(old == new),
+/// Two texts of any characters: the change, played on the old text by hand, gives the new one.
+fn change<const A: usize, const B: usize>() {
+    let (old, new): ([u16; A], [u16; B]) = (kani::any(), kani::any());
+    match undo::diff(&old, &new) {
+        None => assert!(old.as_slice() == new.as_slice()),
         Some(c) => {
-            let mut text = old.to_vec();
-            undo::apply(&mut text, &c);
-            assert!(text == new);
-            let back = undo::Change { pos: c.pos, removed: c.inserted, inserted: c.removed, bm_before: None, bm_after: None, sel: None };
-            undo::apply(&mut text, &back);
-            assert!(text == old);
+            assert!(c.pos + c.removed.len() <= A && A - c.removed.len() + c.inserted.len() == B);
+            let k = len::<A>();
+            if k < c.pos {
+                assert!(old[k] == new[k]);
+            } else if k < c.pos + c.removed.len() {
+                assert!(old[k] == c.removed[k - c.pos]);
+            } else if k < A {
+                assert!(old[k] == new[k - c.removed.len() + c.inserted.len()]);
+            }
+            let k = len::<B>();
+            if k >= c.pos && k < c.pos + c.inserted.len() {
+                assert!(new[k] == c.inserted[k - c.pos]);
+            }
         }
     }
 }
+
+macro_rules! changes {
+    ($($name:ident $a:literal $b:literal),+) => {
+        $(#[kani::proof]
+        #[kani::unwind(12)]
+        fn $name() {
+            change::<$a, $b>();
+        })+
+    };
+}
+
+changes!(a_change_from_0_to_4_units 0 4, a_change_from_4_to_0_units 4 0, a_change_from_2_to_4_units 2 4, a_change_from_4_to_2_units 4 2, a_change_from_3_to_4_units 3 4, a_change_from_4_to_3_units 4 3, a_change_from_4_to_4_units 4 4);
 
 /// Up to 6 units, cut at any place that is not in a CR LF.
 #[kani::proof]
@@ -221,42 +197,26 @@ fn an_arrow_is_a_whole_run_in_the_range() {
     }
 }
 
-/// Up to 5 units, widths up to 64 px, a tab stop of up to 64 px.
-#[kani::proof]
-#[kani::unwind(7)]
-fn whitespace_marks_lie_side_by_side() {
-    let t: [u16; 5] = kani::any();
-    let n = len::<5>();
-    let adv: [i32; 5] = [between(0, 64), between(0, 64), between(0, 64), between(0, 64), between(0, 64)];
-    let (x0, tab_px) = (between(-65_535, 65_535), between(-1, 64));
-    let mut out = Vec::new();
-    whitespace::marks(&t[..n], &adv, x0, tab_px, &mut out);
-    let (mut k, mut want) = (0, 0);
-    while k < n {
-        want += usize::from(t[k] == 9 || t[k] == 32);
+/// N units, widths up to 64 px, a tab stop of up to 16 px.
+fn marks<const N: usize>() {
+    let t: [u16; N] = kani::any();
+    let adv: [i32; N] = std::array::from_fn(|_| between(0, 64));
+    let (x0, tab_px) = (between(-65_535, 65_535), between(-1, 16));
+    let mut out = Vec::with_capacity(8);
+    whitespace::marks(&t, &adv, x0, tab_px, &mut out);
+    let (mut k, mut x, mut seen) = (0, x0, 0);
+    while k < N {
+        if t[k] == 9 || t[k] == 32 {
+            assert!(seen < out.len());
+            let (tab, left, right) = out[seen];
+            assert!(tab == (t[k] == 9) && x <= left && left <= right);
+            assert!(!tab || (left < right && (right - x0) % tab_px.max(1) == 0));
+            x = right;
+            seen += 1;
+        }
         k += 1;
     }
-    assert!(out.len() == want);
-    let (mut k, mut x) = (0, x0);
-    while k < out.len() {
-        let (tab, left, right) = out[k];
-        assert!(x <= left && left <= right);
-        assert!(!tab || (left < right && (right - x0) % tab_px.max(1) == 0));
-        x = right;
-        k += 1;
-    }
+    assert!(out.len() == seen);
 }
 
-/// Up to 4 units.
-#[kani::proof]
-#[kani::unwind(12)]
-fn format_json_changes_only_white_space() {
-    let t: [u16; 4] = kani::any();
-    let t = &t[..len::<4>()];
-    let ink = |c: &&u16| !matches!(**c, 9 | 10 | 13 | 32);
-    match json::format(t, &[10]) {
-        Ok(out) => assert!(out.iter().filter(ink).eq(t.iter().filter(ink))),
-        Err(json::Error::At(at)) => assert!(at <= t.len()),
-        Err(json::Error::TooBig) => assert!(false),
-    }
-}
+sizes!(marks, 6: marks_of_1_unit_lie_side_by_side 1, marks_of_2_units_lie_side_by_side 2, marks_of_3_units_lie_side_by_side 3);

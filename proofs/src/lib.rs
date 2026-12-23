@@ -21,6 +21,8 @@ mod whitespace;
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(test)]
+mod every_state;
 
 // Stand-ins for the names that these files take from the rest of the app.
 // No proof goes through them.
