@@ -7,7 +7,7 @@ mod find;
 use find::*;
 mod folder;
 mod hint;
-use hint::{HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
+use hint::{HINT_RETRY_TIMER, HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
 mod reopen;
@@ -6662,6 +6662,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.hint_read();
             0
         }
+        WM_TIMER if wparam == HINT_RETRY_TIMER => {
+            a.hint_retry();
+            0
+        }
         WM_WORDS_READ => {
             a.hint_words(Box::from_raw(lparam as *mut hint::Read));
             0
@@ -7492,8 +7496,15 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         {
             a.vim.clear_pending();
         }
-        // Tab takes the gray hint. Esc hides it, and also leaves Vim's insert mode.
-        if msg == WM_CHAR && wparam == 9 && GetKeyState(VK_SHIFT as i32) >= 0 && a.hint_take(hwnd) {
+        // Tab takes the gray hint, and in a text file also Right. Esc hides it, and also
+        // leaves Vim's insert mode.
+        if msg == WM_CHAR && !SUPPRESS.with(|f| f.get()) && a.hint_settle(hwnd, wparam) {
+            return 0;
+        }
+        if msg == WM_CHAR && wparam == 9 && GetKeyState(VK_SHIFT as i32) >= 0 && a.hint_take(hwnd, true) {
+            return 0;
+        }
+        if msg == WM_KEYDOWN && hint::takes_right(hwnd, wparam) && a.hint_take(hwnd, false) {
             return 0;
         }
         if msg == WM_KEYDOWN && wparam == VK_ESCAPE as usize && a.hint_mute(hwnd) && !a.settings.modal_mode.is_enabled() {

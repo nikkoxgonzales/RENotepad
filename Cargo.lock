@@ -561,6 +561,7 @@ version = "0.28.0"
 dependencies = [
  "calamine",
  "embed-resource",
+ "flate2",
  "lopdf",
  "pulldown-cmark",
  "quick-xml",

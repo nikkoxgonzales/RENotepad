@@ -35,6 +35,7 @@ mod jumplist;
 mod lines;
 mod markdown;
 mod mdhtml;
+mod ngram;
 mod org;
 mod outline;
 mod pdf_edit;
