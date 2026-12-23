@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'test/**']
   pull_request:
 
 jobs:
@@ -16,3 +16,16 @@ jobs:
         run: cargo test --locked
       - name: Clippy
         run: cargo clippy --release --locked --all-targets -- -D warnings
+
+  # Install, update and uninstall as a user does them, on a Windows that never had the app.
+  clean-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Release files of this commit
+        run: pwsh scripts/package.ps1
+      - name: Install, update and uninstall
+        run: pwsh tests/ui/clean_windows.ps1
