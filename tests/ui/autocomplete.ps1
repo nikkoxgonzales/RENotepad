@@ -42,6 +42,8 @@ public static class Ac {
   /// The pixels of the editor, from its own DC.
   public static int[] Grab(IntPtr h, int w, int hgt) {
     UpdateWindow(h);
+    // A round trip: once in about 150 repaints the text was erased but not drawn yet (0.27.0 too).
+    SendMessageW(h, 0, IntPtr.Zero, IntPtr.Zero);
     IntPtr dc = GetDC(h), m = CreateCompatibleDC(dc), b = CreateCompatibleBitmap(dc, w, hgt), old = SelectObject(m, b);
     BitBlt(m, 0, 0, w, hgt, dc, 0, 0, 0x00CC0020); SelectObject(m, old);
     var px = new int[w * hgt]; var bi = new int[11]; bi[0] = 40; bi[1] = w; bi[2] = -hgt; bi[3] = 1 | (32 << 16);
@@ -116,7 +118,11 @@ function Press($h, $s) { foreach ($c in $s.ToCharArray()) { Char $h ([int]$c) } 
 function Tab($h) { Key $h 9; Char $h 9 }
 function Esc($h) { Key $h 27; Char $h 27 }
 function Hint { [Ac]::Hint($main) }
-function Set-Text($h, $s) { [void][Q]::SendMessageW($h, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][Q]::SendMessageW($h, 0xC2, [IntPtr]1, $s) }
+# The app reads the words 0.8 s after a letter. Between "select all" and "replace" the
+# caret is at the start, and a read there takes a half-typed word for a word of the
+# tab. So Set-Text waits until no read is due (1.7 s: two reads).
+function Set-Text($h, $s) { for ($i = 0; $i -lt 85 -and [Q]::SendMessageW($main, 0x8000 + 76, [IntPtr]2, [IntPtr]::Zero) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 20 }; Put-Text $h $s }
+function Put-Text($h, $s) { [void][Q]::SendMessageW($h, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][Q]::SendMessageW($h, 0xC2, [IntPtr]1, $s) }
 function Send-Cmd($id) { [void][Q]::SendMessageW($main, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) }
 function Grab($h) { [Ac]::Grab($h, 700, 300) }
 # Until the words of all tabs are read: the first letter starts it.
@@ -219,7 +225,7 @@ try {
   Send-Cmd $WRAP; $e = [Q]::VisibleEdit($main)
   $rc = New-Object int[] 4; [void][Q]::GetClientRect($e, $rc); $seen = @{}
   for ($k = 4; $k -lt 120; $k++) {
-    Set-Text $e (('i' * $k) + ' '); End-Sel $e; Press $e 'impor'
+    Put-Text $e (('i' * $k) + ' '); End-Sel $e; Press $e 'impor'
     $r = [Q]::SendMessageW($e, 0xD6, [IntPtr]($k + 5), [IntPtr]::Zero).ToInt64()
     $left = $rc[2] - ($r -band 0xFFFF)
     if ($left -gt 90) { $seen["far $(Hint)"] = 1 } elseif ($left -lt 35 -and $left -gt 0) { $seen["near $(Hint)"] = 1 }

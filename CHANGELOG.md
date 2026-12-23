@@ -2,6 +2,12 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-23 — 0.28.0:
+  - **New features since v0.27.0**:
+    - **Auto-complete**: while you type a word at the end of a line, the rest of it shows in gray after the caret. `Tab` takes it, as one undo step. `Esc` hides it until the next word. The words come from your open tabs and a list of common English words. No AI: it works offline, and the words stay in memory only. It never reads `.env`, key and certificate files. On by default. To turn it off, use the new toolbar button or *View › Auto-complete*. *Settings › Toolbar buttons* can hide the button.
+  - **Fixes**:
+    - **One file in two panes**: the Edit menu commands, Find and Replace, and the Vim and Helix keys act at the caret of the pane you type in, not at the caret of the first pane.
+    - **Find and Replace**: the gray ". matches newline" label is readable in dark mode.
 - 2026-12-23 — 0.27.0:
   - **New features since v0.26.0**:
     - **Word and line keys** (#136 — idea by @Halleys123): `Ctrl+Backspace` deletes to the start of the previous word and `Ctrl+Delete` to the start of the next word. They work in the editor and in the Find, Replace, Go to, Quick open, folder filter and rename boxes. Before, `Ctrl+Backspace` typed a control character. `Alt+Up` and `Alt+Down` move the line or the selected lines in every text file, not only in Org files. Each press is one undo step.
