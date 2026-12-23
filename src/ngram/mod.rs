@@ -10,6 +10,8 @@
 
 mod hygiene;
 mod model;
+#[cfg(test)]
+mod props;
 mod prose;
 mod query;
 mod structures;

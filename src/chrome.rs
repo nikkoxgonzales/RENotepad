@@ -1883,6 +1883,8 @@ mod tests {
         let mut chrome = Chrome::new(96);
         chrome.pane = Some(false);
         chrome.auto_complete = Some(true);
+        chrome.command_search = true;
+        chrome.word_wrap = Some(false);
         chrome.line_numbers = Some(true);
         chrome.preview = Some(ModeButton::MarkdownPreview);
         chrome.pin = Some(false);

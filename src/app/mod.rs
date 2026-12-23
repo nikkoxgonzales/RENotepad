@@ -7708,7 +7708,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
                 return 1;
             }
-            if msg == WM_PAINT && a.buffered(hwnd) {
+            if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
                 return a.paint_colored(hwnd);
             }
             // A key while the gray hint is the only layer: without a paint of the view.
@@ -7751,7 +7751,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             }
         } else if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
             return 1;
-        } else if msg == WM_PAINT && a.buffered(hwnd) {
+        } else if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
             return a.paint_colored(hwnd);
         } else if (msg == WM_PRINTCLIENT || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
@@ -8453,12 +8453,14 @@ mod tooltip_tests {
                 Hit::NewTab => IDM_NEW,
                 Hit::TabClose(_) => IDM_CLOSE_TAB,
                 Hit::Preview => IDM_PREVIEW,
+                // Quick open, then the > of the commands.
+                Hit::CommandSearch => IDM_QUICK_OPEN,
                 h => panic!("{h:?} shows {key:?}: add its command to this test"),
             };
-            let (flags, vk) = parse_key(&key);
+            let (flags, vk) = parse_key(key.trim_end_matches(", >"));
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
-        assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
+        assert_eq!(checked, 8, "Pane, New tab, Close tab, File, Edit, View, Command search and the mode button show a shortcut");
         for hit in [Hit::TabList, Hit::AutoComplete, Hit::WordWrap, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
             assert_eq!(chrome::tip_shortcut(&i18n::EN, hit), None, "{hit:?} has no shortcut of its own");
         }

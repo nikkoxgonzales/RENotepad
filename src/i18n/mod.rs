@@ -1152,7 +1152,7 @@ mod tests {
     fn every_toolbar_tooltip_has_a_name_and_a_sentence() {
         for (lang, s) in ALL.map(|l| (l, strings_for(l))) {
             let tips: Vec<_> = s.entries().into_iter().filter(|(k, _)| k.starts_with("tip_") && !k.ends_with("_jumplist")).collect();
-            assert_eq!(tips.len(), 22, "{lang:?}: the toolbar has 21 tooltip texts, the split pane header's x 1");
+            assert_eq!(tips.len(), 24, "{lang:?}: the toolbar has 23 tooltip texts, the split pane header's x 1");
             for (k, v) in tips {
                 let lines: Vec<&str> = v.split('\n').collect();
                 assert_eq!(lines.len(), 2, "{lang:?} {k}: two lines: {v:?}");

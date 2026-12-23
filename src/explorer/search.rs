@@ -189,7 +189,7 @@ impl Explorer {
         let mut k = 0usize;
         loop {
             k += 1;
-            if k % 32 == 0 && start.elapsed() >= SLICE {
+            if k.is_multiple_of(32) && start.elapsed() >= SLICE {
                 break;
             }
             if let Some((item, last, n)) = self.text.filling {

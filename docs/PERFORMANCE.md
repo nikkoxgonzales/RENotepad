@@ -4,6 +4,31 @@
 
 Each table names the version that it measured. A newer version can be faster or slower. The scripts are in [tests/perf/](../tests/perf/), so you can measure your own PC.
 
+## Everyday actions (v0.29.0)
+
+Intel Core i5-13500HX, 32 GB RAM, Windows 11 (10.0.26300), release build. Each number is the median of 9 runs (15 for the starts with no session). The runs of the two versions alternate, so other work on the PC hits both. Memory is the private memory of the process.
+
+| Action | v0.28.0 | v0.29.0 |
+|---|---:|---:|
+| One wheel notch in a 5 MB file | 2.02 ms | 1.84 ms |
+| Switch tab, the command alone | 3.76 ms | 3.21 ms |
+| Switch tab, with the paint | 6.43 ms | 6.10 ms |
+| Key press in a 20 KB text file | 1.39 ms | 1.38 ms |
+| Key press with the file in two panes | 5.30 ms | 5.06 ms |
+| Key press in a 5 MB file | 2.89 ms | 2.92 ms |
+| Start with a restored session of 10 tabs | 263 ms | 262 ms |
+| Start, empty window | 117 ms | 118 ms |
+| Start with a 5 MB file | 169 ms | 165 ms |
+| Memory with a 5 MB file | 26.8 MB | 26.9 MB |
+
+The middle half of the runs spreads over up to 22 % of a number. Only the tab switch command got faster by more than that in two series of 9 runs. The other rows did not change. A scroll paints only the lines that it brings in, when they hold only ASCII text and nothing is selected.
+
+To measure two builds against each other:
+
+```sh
+pwsh tests/perf/journeys.ps1 -Exe old.exe,new.exe -Runs 9
+```
+
 ## Startup (v0.19.0)
 
 Intel Core i5-13500HX, 32 GB RAM, Windows 11 (10.0.26300), release build. Each number is the median of 9 runs. Each run starts a fresh process with a hidden window.

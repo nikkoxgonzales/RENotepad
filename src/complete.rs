@@ -385,7 +385,9 @@ mod tests {
 
     #[test]
     fn the_word_before_helps() {
-        let own = "red marble, red marble, red marble, blue market, blue market, blue market";
+        // In turns, so that both words are as near to the caret: nearness counts more.
+        let own = "red marble, blue market, red marble, blue market, red marble, blue market";
+        assert_eq!(hint("the mar", own, "", code()).as_deref(), Some("ket"));
         assert_eq!(hint("the red mar", own, "", code()).as_deref(), Some("ble"));
         assert_eq!(hint("the blue mar", own, "", code()).as_deref(), Some("ket"));
     }
