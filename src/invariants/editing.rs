@@ -221,36 +221,86 @@ fn prop_a_diff_is_small_and_gives_the_new_text() {
     });
 }
 
-/// A bookmark stays with its row when rows come in or a row changes. Removed rows:
-/// see open_bugs.rs.
+/// The bookmarks after `old` became `new`, by the diff that the editor uses.
+fn moved(old: &[u16], new: &[u16], marks: &[usize]) -> Vec<usize> {
+    let mut bm = bookmarks::Bookmarks::from_line_numbers(marks);
+    if let Some(d) = undo::diff(old, new) {
+        bm.adjust_for_edit_at(old, d.pos, &d.removed, &d.inserted);
+    }
+    bm.line_numbers()
+}
+
+/// Judge: a list of rows, each with its own mark. A bookmark stays with its row when rows
+/// come in or go, when each row changes (Replace all) and when the line breaks change.
+/// Undo and redo give each row that is in both texts its bookmark back.
 #[test]
-fn prop_a_bookmark_stays_on_its_row_when_rows_come_in() {
-    check(0x100A_0000, 1000, &[], 0, 30, |c| {
-        let mut next = 0x4E00u16;
+fn prop_a_bookmark_follows_its_row() {
+    check(0x100A_0000, 1500, &[], 0, 31, |c| {
+        // Rows of a log start with the same text, so a diff can start inside a row.
+        let lead = ["", "2026-12-23 10:15 "][c.n(30) % 2];
+        let mut next = 0;
         let mut row = || {
             next += 1;
-            next
+            (format!("{lead}{next}"), false)
         };
-        // Each row is one character that no other row has, so the diff has one answer.
-        let mut doc: Vec<(u16, bool)> = vec![(row(), false), (row(), false)];
-        let mut bm = bookmarks::Bookmarks::default();
-        let text = |d: &[(u16, bool)]| d.iter().map(|r| vec![r.0]).collect::<Vec<_>>().join(&[13u16, 10][..]);
+        let mut doc = vec![row(), row(), row()];
+        let mut eol = 0;
+        let text = |d: &[(String, bool)], eol: usize| w(&d.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(["\r\n", "\n", "\r"][eol]));
+        let marks = |d: &[(String, bool)]| (0..d.len()).filter(|&i| d[i].1).collect::<Vec<usize>>();
         for op in c.nums.chunks(2) {
-            let at = op.get(1).copied().unwrap_or(0) % doc.len();
-            if op[0] % 2 == 0 {
-                doc[at].1 = bm.toggle(at);
-            } else {
-                let old = text(&doc);
-                for _ in 0..1 + op[0] / 2 % 3 {
-                    doc.insert(at, (row(), false));
+            let arg = op.get(1).copied().unwrap_or(0);
+            let at = arg % doc.len();
+            let (before, old_eol) = (doc.clone(), eol);
+            match op[0] % 5 {
+                0 => {
+                    doc[at].1 = !doc[at].1;
+                    continue;
                 }
-                let d = undo::diff(&old, &text(&doc)).ok_or("no change")?;
-                bm.adjust_for_edit_at(&old, d.pos, &d.removed, &d.inserted);
+                1 => (0..1 + arg / 64 % 3).for_each(|_| doc.insert(at, row())),
+                2 if doc.len() > 1 => {
+                    let end = (at + 1 + arg / 64 % 3).min(doc.len());
+                    doc.drain(at..end.min(at + doc.len() - 1));
+                }
+                3 => doc.iter_mut().for_each(|r| r.0.push('x')),
+                _ => eol = arg % 3,
             }
-            let want: Vec<usize> = (0..doc.len()).filter(|&i| doc[i].1).collect();
-            same("bookmarks", &bm.line_numbers(), &want)?;
-            same("next", &bm.next(at), &want.iter().find(|&&l| l > at).or(want.first()).copied())?;
-            same("previous", &bm.prev(at), &want.iter().rfind(|&&l| l < at).or(want.last()).copied())?;
+            let (old, new) = (text(&before, old_eol), text(&doc, eol));
+            same("bookmarks", &moved(&old, &new, &marks(&before)), &marks(&doc))?;
+            // Undo: a row that was gone has no bookmark, each other one is on its row.
+            let back = moved(&new, &old, &marks(&doc));
+            let key = |r: &(String, bool)| r.0.trim_end_matches('x').to_string();
+            let want: Vec<usize> = (0..before.len()).filter(|&i| before[i].1 && doc.iter().any(|d| key(d) == key(&before[i]))).collect();
+            same("undo", &back, &want)?;
+            same("redo", &moved(&old, &new, &back), &marks(&doc))?;
+        }
+        let bm = bookmarks::Bookmarks::from_line_numbers(&marks(&doc));
+        let (at, all) = (c.n(29) % doc.len(), marks(&doc));
+        same("next", &bm.next(at), &all.iter().find(|&&l| l > at).or(all.first()).copied())?;
+        same("previous", &bm.prev(at), &all.iter().rfind(|&&l| l < at).or(all.last()).copied())
+    });
+}
+
+/// Any edit at any place, also between a CR and its LF: a bookmark on a row outside
+/// the edit is on the same row after it, and no bookmark is past the last row.
+#[test]
+fn prop_bookmarks_survive_any_edit() {
+    check(0x1012_0000, 3000, TEXT, 24, 6, |c| {
+        let old = c.units();
+        let (a, b) = (c.n(0) % (old.len() + 1), c.n(1) % (old.len() + 1));
+        let with = w(["", "z", "\r", "\n", "\r\n", "z\nz"][c.n(2) % 6]);
+        let mut new = old.clone();
+        new.splice(a.min(b)..a.max(b), with);
+        let (o, n) = (rows(&old), rows(&new));
+        let pre = o.iter().zip(&n).take_while(|(x, y)| x == y).count();
+        let suf = o.iter().rev().zip(n.iter().rev()).take(o.len().min(n.len()) - pre).take_while(|(x, y)| x == y).count();
+        let mark = c.n(3) % o.len();
+        let got = moved(&old, &new, &[mark]);
+        ensure!(got.iter().all(|&l| l < n.len()), "{got:?} of {} rows", n.len());
+        let same_rows = |x: usize| o.iter().filter(|r| *r == &o[x]).count() == 1 && n.iter().filter(|r| *r == &o[x]).count() == 1;
+        if same_rows(mark) && mark < pre {
+            same("above", &got, &vec![mark])?;
+        } else if same_rows(mark) && mark >= o.len() - suf {
+            same("below", &got, &vec![mark + n.len() - o.len()])?;
         }
         Ok(())
     });
