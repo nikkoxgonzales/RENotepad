@@ -1,4 +1,5 @@
-//! A LISTBOX that scrolls by pixel, for the box of Quick open and Command search.
+//! A LISTBOX that scrolls by pixel, for the boxes of Quick open, Command search
+//! and the Outline.
 //!
 //! The system control moves by whole rows and draws each row on the screen. Here
 //! it stays as the store (texts, item data, selection, screen reader names), and
@@ -425,6 +426,8 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             SetFocus(hwnd);
+            // The rows stand still under the pointer until the button is up.
+            s.stop();
             if let Some(i) = s.row_at(y_of(lp)) {
                 s.double_click = msg == WM_LBUTTONDBLCLK;
                 s.dragging = true;
