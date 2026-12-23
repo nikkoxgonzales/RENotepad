@@ -18,6 +18,7 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
 - [Image editor](#image-editor)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Command line](#command-line)
+- [Portable mode](#portable-mode)
 - [Updates](#updates)
 - [Known limits](#known-limits)
 
@@ -27,12 +28,13 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
 - **Dark and light:** dark is the default. *Settings › Dark mode* switches.
 - **Backdrop:** *Settings › Backdrop* is *None (Classic)*, *Mica* or *Acrylic*. The last two need Windows 11. The text stays on a solid color.
 - **Opacity:** *Settings › Opacity* makes the window see-through, from 100% (off) down to 40%.
-- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Pin, Auto-complete, Line numbers and Split view buttons one by one. Their menu commands stay.
+- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Command search, Pin, Auto-complete, Line numbers and Split view buttons one by one, and shows a Word wrap button, which is off by default. Their menu commands stay.
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
 - **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
 - **Tab menu:** right-click a tab to close it, the other tabs, the tabs to its right or left, or all tabs, or to reopen a closed tab.
 - **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default.
+  - Each tab also keeps its zoom, bookmarks, *Follow tail* and Markdown preview, and the split view comes back with its panes and their sizes.
   - Closing the window then keeps the unsaved text of text, Markdown, CSV and RTF files with no question. It asks about unsaved changes to an image, a PDF or the code of an SVG, because the session cannot keep those. If the session cannot be written, for example on a full disk, it asks about the texts too. So does a shutdown of Windows.
   - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.
   - With this setting off, closing the window asks about each tab with unsaved changes.
@@ -50,7 +52,7 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
 ## Editing
 
 - **Undo and redo** in many steps, kept when you turn word wrap on or off.
-- **Find and Replace** in three modes: normal, extended (`\n`, `\r`, `\t`, `\0`, `\x..`) and regular expression. Both can count the matches, search only the selection, wrap around, and remember what you searched for.
+- **Find and Replace** in three modes: normal, extended (`\n`, `\r`, `\t`, `\0`, `\x..`) and regular expression. Both can count the matches, search only the selection, wrap around, and remember what you searched for and the mode, also after a restart.
 - **Same words:** select a whole word, and the other places on the screen that have it are marked.
 - **Brackets:** the pair of `()`, `[]` or `{}` at the caret is marked.
 - **Line operations** (*Edit › Line operations*): remove empty, blank or duplicate lines, sort up or down, and trim trailing whitespace. `Ctrl+D` duplicates the line.
@@ -58,6 +60,7 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
 - **Outline:** `Ctrl+Shift+O` lists the headings of a Markdown or Org file. Type to filter, and press Enter to jump.
 - **Indentation:** `Tab` and `Shift+Tab` move all selected lines, as one undo step. *Settings › Tab width* shows a tab 2, 4 or 8 columns wide in the editor, the status bar and print. The default is 8, as in classic Notepad.
 - **Indentation menu:** the status bar shows `Spaces: 4` or `Tab: 8`. Click it to indent with spaces or tabs, to set the tab width, or to convert the indentation of the whole file.
+- **Zoom:** `Ctrl` and the wheel, or `Ctrl+Plus` and `Ctrl+Minus`. New tabs start with the last text zoom that you set, also after a restart. Other open tabs keep theirs, and `Ctrl+0` goes back to 100%. PDF pages and images have their own zoom.
 - **Show whitespace:** *View › Show whitespace* draws a faint arrow for each tab and a faint dot for each space, in every pane and at any zoom. It does not change the text, what you copy, or what you save.
 - **Show arrows:** *View › Show arrows* draws typed arrows such as `->`, `=>` and `<->` as real arrows. It is on by default, and your text does not change.
 - **Auto-complete:** while you type a word at the end of a line, the rest of it shows in gray after the caret. `Tab` takes it, as one undo step. `Esc` hides it until the next word, and any other key works as always. With no gray text, `Tab` indents. It is on by default. The toolbar button or *View › Auto-complete* turns it off.
@@ -158,7 +161,7 @@ Code blocks in the Markdown preview use the same colors. Only the lines on the s
 ## Quick open and Command search
 
 - **Quick open** (`Ctrl+Shift+P`) finds a file in the folder of the pane from a few letters of its path. It looks at up to 4,000 files, 8 folders deep, and skips folders such as `.git`, `node_modules` and `target`.
-- **Command search:** type `>` first, or use *View › Command search*. It lists every menu command with its menu and shortcut. A command that you cannot use now is grey. Enter runs the selected one.
+- **Command search:** type `>` first, click the magnifier on the toolbar, or use *View › Command search*. It lists every menu command with its menu and shortcut, and the line ending, encoding and indentation commands of the status bar. A command that you cannot use now is grey. Enter runs the selected one.
 
 ## Viewers
 
@@ -215,7 +218,7 @@ An image opens in its viewer with a ribbon like the one in Windows 11 Paint.
 - **Tools:** pencil, fill, text, eraser, color picker and magnifier.
 - **Brushes:** brush, marker, highlighter and pencil.
 - **Shapes:** 22 shapes, with an outline, a fill or both.
-- **Layers:** up to 32. Add, duplicate, hide, move, merge down, delete, and set the opacity.
+- **Layers:** up to 32. Add, duplicate, hide, move, merge down, delete, and set the opacity. The panel stays open or closed as you left it, also after a restart.
 - **New image:** *File › New image*, or `Ctrl+Shift+V` for the picture on the clipboard.
 - **Save** writes PNG, JPEG and BMP in place, with all layers in one. Other types save as a new PNG. JPEG and BMP have no transparency.
 - Undo keeps 20 steps. An image can have up to 16,384 pixels on a side and 64 million pixels in total.
@@ -266,6 +269,17 @@ An image opens in its viewer with a ribbon like the one in Windows 11 Paint.
 | `RENotepad /W file` | Open it as UTF-16 LE |
 | `RENotepad /P file` | Print it to the default printer |
 | `RENotepad C:\path\to\folder` | Open the folder in the folder pane |
+
+## Portable mode
+
+Put a file `portable.ini` next to `RENotepad.exe`. It can be empty. From the next start, everything that the app keeps goes there:
+
+- `portable.ini` holds the settings and the recent files, as `name=value` lines in UTF-8. Lines that the app does not know stay.
+- The folder `session` next to it holds the session and the unsaved text.
+
+The app then writes nothing to its registry key or to `%LOCALAPPDATA%`, and it does not add your files to the recent files of Windows. What you click on purpose still works on the PC, for example *Set as default* and *Pin to jump list*. A portable copy and an installed RE:Notepad never send files to each other. *Settings › About* shows "Portable", and an update keeps the file and the folder.
+
+If the folder cannot be written, the app says so once and keeps the settings only until you close it. Without the file, nothing changes.
 
 ## Updates
 
