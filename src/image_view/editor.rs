@@ -2630,11 +2630,11 @@ mod tests {
 
     #[test]
     fn the_ribbon_comes_back_and_a_bad_text_changes_nothing() {
-        let mut a = EditState::new(ie::Canvas::new(4, 4, 0), "a.png");
+        let mut a = EditState::new(ie::Canvas::new(4, 4, [0; 4]), "a.png");
         (a.tool, a.shape, a.size_idx, a.slot2) = (Tool::Brush, Shape::ALL[5], 0, true);
         a.editor.color1 = c(1, 2, 3);
         a.custom[0] = Some(c(9, 9, 9));
-        let mut b = EditState::new(ie::Canvas::new(4, 4, 0), "b.png");
+        let mut b = EditState::new(ie::Canvas::new(4, 4, [0; 4]), "b.png");
         b.apply_ribbon(&a.ribbon_state());
         assert_eq!(b.ribbon_state(), a.ribbon_state());
         assert_eq!((b.tool, b.editor.color1, b.custom[0]), (Tool::Brush, c(1, 2, 3), Some(c(9, 9, 9))));
