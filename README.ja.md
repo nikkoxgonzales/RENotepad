@@ -81,6 +81,10 @@ irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.ps1 
 
 すべての機能、ビューアー、プライバシー、制限事項、ソースからのビルドについては、[英語の README](README.md) と[機能の一覧 (英語)](docs/FEATURES.md) をご覧ください。
 
+## アンインストール
+
+Windows の [設定] › [アプリ] から RE:Notepad をアンインストールします。ポータブル版はフォルダーを削除します。[アンインストールの方法と PC に残るもの (英語)](docs/UNINSTALL.md) をご覧ください。
+
 ## ライセンス
 
 [MIT](LICENSE) © 2026 Nikko Gonzales

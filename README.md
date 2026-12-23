@@ -283,6 +283,10 @@ cargo test --locked
 - Everyone who sent an idea or a bug report. The [changelog](CHANGELOG.md) names them.
 - Microsoft, for the classic Windows Notepad. RE:Notepad is an independent project, not affiliated with or endorsed by Microsoft. Windows and Notepad are trademarks of Microsoft Corporation.
 
+## Uninstall
+
+Uninstall RE:Notepad in *Settings › Apps*, or delete the folder of a portable copy: [how to uninstall, and what stays on your PC](docs/UNINSTALL.md).
+
 ## License
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
