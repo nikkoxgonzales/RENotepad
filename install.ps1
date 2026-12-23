@@ -23,6 +23,8 @@ param(
   [switch]$NoPath
 )
 
+# With "irm | iex" these two are the ones of the user's shell: the end puts them back.
+$shellPreferences = $ErrorActionPreference, $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -551,4 +553,5 @@ try {
 } finally {
   Restore-Console $ui
   if ($tmpDir) { Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+  $ErrorActionPreference, $ProgressPreference = $shellPreferences
 }
