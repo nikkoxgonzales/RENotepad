@@ -217,7 +217,19 @@ fn prop_the_recent_list_is_short_and_has_no_file_twice() {
     });
 }
 
-/// ASCII is in every ANSI code page. Letters that are not: see open_bugs.rs.
+/// A save as ANSI turned U+0101 into a, and other letters into near ones, with no question.
+#[test]
+fn prop_an_ansi_save_without_a_question_loses_no_letter() {
+    check(0x300C_0000, 1500, &["a", "\u{E9}", "\u{101}", "\u{141}", "\u{221E}", "\u{2212}", "\u{FF21}", "\u{4E2D}", "\u{1F600}", "\r\n"], 6, 0, |c| {
+        let t = c.units();
+        let asked = encoding::encode(&t, Encoding::Ansi, true).unwrap();
+        same("a text and its bytes", &asked.is_empty(), &t.is_empty())?;
+        let Ok(bytes) = encoding::encode(&t, Encoding::Ansi, false) else { return Ok(()) };
+        same("text", &encoding::decode(&bytes, Encoding::Ansi), &t)
+    });
+}
+
+/// ASCII is in every ANSI code page, so such a text never brings the question.
 #[test]
 fn prop_ansi_text_that_fits_the_code_page_is_kept() {
     check(0x300B_0000, 1000, &["a", "Z", "0", " ", "\r\n", "~", "\t"], 40, 0, |c| {
