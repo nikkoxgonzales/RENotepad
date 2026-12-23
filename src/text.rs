@@ -200,8 +200,9 @@ fn after_match(hay: &str, start: usize, end: usize) -> usize {
 /// for ^ $ and \b at the end of the selection, but not to know which way of an "a|b"
 /// wins: with "abcd|a" and the selection "ab" it depends on the text behind.
 const LOOK: usize = 4096;
-/// How many bytes the matches that leave the selection can cost, in all.
-const CROSS_BUDGET: usize = 2 << 20;
+/// How many bytes the matches that leave the selection can cost, in all. The engine reads
+/// about 4 MB in a second with "(a+)+$" and 5.5 MB with ".*", so this is about 0.13 s.
+const CROSS_BUDGET: usize = 512 << 10;
 
 /// The text up to `LOOK` bytes behind `hi`, with whole characters and whole CR LF.
 fn cut_after(hay: &str, hi: usize) -> &str {

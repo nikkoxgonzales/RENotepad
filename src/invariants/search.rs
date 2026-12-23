@@ -441,7 +441,7 @@ fn prop_a_path_in_the_update_script_stays_one_text() {
         ensure!(!inside.replace("''", "").contains('\''), "{q} ends early");
         same("value", &inside.replace("''", "'"), &c.text().replace(['\n', '\r', '\0'], ""))?;
         let v = update::cmd_escape_value(&c.text());
-        ensure!(!v.contains(['"', '\n', '\r']) && v.matches('%').count() % 2 == 0, "{v}");
+        ensure!(!v.contains(['"', '\n', '\r']) && v.matches('%').count().is_multiple_of(2), "{v}");
         Ok(())
     });
 }

@@ -215,14 +215,6 @@ pub fn count_newlines(slice: &[u16]) -> usize {
     count
 }
 
-/// Return `(0-based line index, at_line_start)` for UTF-16 offset `pos` in `text`.
-pub fn line_and_col_at(text: &[u16], pos: usize) -> (usize, bool) {
-    let p = pos.min(text.len());
-    let line = count_newlines(&text[..p]);
-    let at_start = p == 0 || matches!(text[p - 1], 10 | 13);
-    (line, at_start)
-}
-
 /// Split UTF-16 `text` into logical lines `(content_start, content_end, full_end)`
 /// where `full_end` includes the trailing CRLF/LF/CR if present.
 fn split_line_spans(text: &[u16]) -> Vec<(usize, usize, usize)> {
@@ -389,14 +381,9 @@ mod tests {
     }
 
     #[test]
-    fn count_newlines_and_line_col_handle_crlf_lf_cr() {
+    fn count_newlines_handles_crlf_lf_cr() {
         let t = u16s("a\r\nb\nc\rd");
         assert_eq!(count_newlines(&t), 3);
-        assert_eq!(line_and_col_at(&t, 0), (0, true));
-        assert_eq!(line_and_col_at(&t, 1), (0, false));
-        assert_eq!(line_and_col_at(&t, 3), (1, true));
-        assert_eq!(line_and_col_at(&t, 5), (2, true));
-        assert_eq!(line_and_col_at(&t, 7), (3, true));
     }
 
     #[test]

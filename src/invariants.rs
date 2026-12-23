@@ -9,11 +9,12 @@ use crate::{encoding, frontmatter, json, lines, markdown, mdhtml, quick_open, sy
 
 /// Leave a rule with a message when the condition is false.
 macro_rules! ensure {
-    ($ok:expr, $($why:tt)+) => {
-        if !$ok {
+    ($ok:expr, $($why:tt)+) => {{
+        let ok: bool = $ok; // a name, so that clippy does not see a negated a <= b
+        if !ok {
             return Err(format!($($why)+));
         }
-    };
+    }};
 }
 
 mod editing;

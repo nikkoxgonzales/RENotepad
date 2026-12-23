@@ -84,7 +84,7 @@ fn layout(c: &Case) -> (SplitState, PaneRect, i32) {
     let mut s = SplitState::default();
     s.set_multi_layout(LAYOUTS[c.n(0) % 5], (0..2 + c.n(1) % 3).collect(), 0);
     for k in 0..4 {
-        if c.n(2 + k) % 3 > 0 {
+        if !c.n(2 + k).is_multiple_of(3) {
             s.set_handle_ratio(k, c.n(2 + k) as f32 / 65536.0);
         }
     }
