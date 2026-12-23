@@ -4280,19 +4280,19 @@ impl App {
                 if (k != i && !in_multi) || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
-                if k != i && !d.preview.is_null() {
+                if k != i && !in_multi && !d.preview.is_null() {
                     ShowWindow(d.preview, SW_HIDE);
                 }
-                if k != i && !d.image_view.is_null() {
+                if k != i && !in_multi && !d.image_view.is_null() {
                     ShowWindow(d.image_view, SW_HIDE);
                 }
-                if k != i && !d.table_view.is_null() {
+                if k != i && !in_multi && !d.table_view.is_null() {
                     ShowWindow(d.table_view, SW_HIDE);
                 }
-                if k != i && !d.pdf_view.is_null() {
+                if k != i && !in_multi && !d.pdf_view.is_null() {
                     ShowWindow(d.pdf_view, SW_HIDE);
                 }
-                if k != i && !d.gate.is_null() {
+                if k != i && !in_multi && !d.gate.is_null() {
                     ShowWindow(d.gate, SW_HIDE);
                 }
             }
