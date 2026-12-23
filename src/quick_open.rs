@@ -3,7 +3,7 @@
 //! with ">" searches the menu commands instead (`crate::commands`).
 
 use crate::commands::{self, Command};
-use crate::{dialogs, theme, wide};
+use crate::{dialogs, smooth_list, theme, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -11,11 +11,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
     HFONT, OPAQUE, TRANSPARENT,
 };
-use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::Ime::{ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    EnableWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,7 +26,7 @@ const MAX_SHOWN: usize = 60;
 const ID_FILTER: usize = 201;
 const ID_LIST: usize = 202;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn", "__pycache__"];
+pub const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn", "__pycache__"];
 
 /// Collect relative file paths under `root`, skipping heavy VCS/build dirs.
 pub fn collect_files(root: &Path, show_hidden: bool, max_files: usize) -> Vec<String> {
@@ -343,7 +342,7 @@ pub fn show(owner: HWND, root: Option<&Path>, show_hidden: bool, commands: Vec<C
             0,
             wide("LISTBOX").as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | 0x0151u32 /* LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS */,
+            smooth_list::STYLE,
             pad, ly, cw, lh,
             hwnd,
             ID_LIST as HMENU,
@@ -359,6 +358,7 @@ pub fn show(owner: HWND, root: Option<&Path>, show_hidden: bool, commands: Vec<C
         SendMessageW(list, WM_SETFONT, font as WPARAM, 0);
         SendMessageW(list, 0x01A0u32 /* LB_SETITEMHEIGHT */, 0, s(26) as LPARAM);
         theme::apply_control(list, "Explorer");
+        smooth_list::attach(list, ctrl_brush, draw_row);
 
         let prev = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
         st.edit = edit;
@@ -429,7 +429,6 @@ fn rows_for(files: &[String], cmds: &[Command], query: &str) -> Vec<Row> {
 }
 
 unsafe fn refill(st: &mut State, query: &str) {
-    SendMessageW(st.list, WM_SETREDRAW, 0, 0);
     SendMessageW(st.list, 0x0184u32, 0, 0);
     st.rows = rows_for(&st.files, &st.commands, query);
     for (i, r) in st.rows.iter().enumerate() {
@@ -441,7 +440,7 @@ unsafe fn refill(st: &mut State, query: &str) {
     if !st.rows.is_empty() {
         SendMessageW(st.list, 0x0186u32, 0, 0);
     }
-    SendMessageW(st.list, WM_SETREDRAW, 1, 0);
+    smooth_list::refilled(st.list);
 }
 
 /// Enter or a double-click: a greyed command does not run, and the box stays.
@@ -458,12 +457,12 @@ unsafe fn accept(st: &mut State) {
 }
 
 /// Whether Quick Open grabs vk instead of leaving it to the EDIT
-/// control. While an IME composition is active, Return/Up/Down (and
+/// control. While an IME composition is active, Return, the arrows, the page keys (and
 /// Escape, which cancels the composition) belong to the IME: Enter
 /// commits a candidate, the arrows move in the candidate window.
 fn intercepts_key(vk: u16, composing: bool) -> bool {
     if composing { return false; }
-    matches!(vk, x if x == VK_ESCAPE || x == VK_RETURN || x == VK_DOWN || x == VK_UP)
+    matches!(vk, x if x == VK_ESCAPE || x == VK_RETURN || x == VK_DOWN || x == VK_UP || x == VK_PRIOR || x == VK_NEXT)
 }
 
 /// True while the IME reports an in-progress composition string for
@@ -492,13 +491,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if intercepts_key(vk, composing) {
                 if vk == VK_ESCAPE { st.done = true; return 0; }
                 if vk == VK_RETURN { accept(st); return 0; }
-                let cur = SendMessageW(st.list, 0x0188u32, 0, 0);
-                let count = st.rows.len() as isize;
-                if count > 0 {
-                    let next = if vk == VK_DOWN { (cur + 1).min(count - 1) } else { (cur - 1).max(0) };
-                    SendMessageW(st.list, 0x0186u32, next as WPARAM, 0);
-                }
-                return 0;
+                return SendMessageW(st.list, msg, wp, lp);
             }
         }
         _ => {}
@@ -520,6 +513,38 @@ unsafe fn draw(hdc: HDC, text: &str, rc: &mut RECT, color: COLORREF, flags: u32)
     (m.right - m.left).min(rc.right - rc.left)
 }
 
+/// Draw row `index` of the list in `rc` (`smooth_list::DrawRow`).
+unsafe fn draw_row(hdc: HDC, index: usize, rc: &RECT, selected: bool) {
+    if STATE.is_null() {
+        return;
+    }
+    let st = &*STATE;
+    FillRect(hdc, rc, if selected { st.sel_brush } else { st.ctrl_brush });
+    if selected {
+        let bar = RECT { left: rc.left, top: rc.top + st.bar_inset, right: rc.left + st.accent_w, bottom: rc.bottom - st.bar_inset };
+        FillRect(hdc, &bar, st.accent_brush);
+    }
+    let Some(row) = st.rows.get(index) else { return };
+    let mut area = *rc;
+    area.left += st.pad_x;
+    area.right -= st.pad_x;
+    let prev = SelectObject(hdc, st.font);
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let (fg, dim) = if row.enabled { (st.fg_color, st.dim_color) } else { (st.disabled_color, st.disabled_color) };
+    // The shortcut at the right, then the name, then the menu path in dim text.
+    let mut keys = area;
+    let kw = draw(hdc, &row.shortcut, &mut keys, dim, DT_RIGHT);
+    if kw > 0 {
+        area.right -= kw + st.gap;
+    }
+    let mut name = area;
+    let nw = draw(hdc, &row.label, &mut name, fg, 0);
+    let mut path = area;
+    path.left += nw + st.gap;
+    draw(hdc, &row.path, &mut path, dim, 0);
+    SelectObject(hdc, prev);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if STATE.is_null() {
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -539,44 +564,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             FrameRect(hdc, &st.list_frame, st.sep_brush);
             1
         }
-        WM_DRAWITEM => {
-            let dis = &*(lp as *const DRAWITEMSTRUCT);
-            if dis.itemID == u32::MAX {
-                return 1;
-            }
-            let selected = (dis.itemState & 0x0001) != 0;
-            FillRect(dis.hDC, &dis.rcItem, if selected { st.sel_brush } else { st.ctrl_brush });
-            if selected {
-                let bar = RECT {
-                    left: dis.rcItem.left,
-                    top: dis.rcItem.top + st.bar_inset,
-                    right: dis.rcItem.left + st.accent_w,
-                    bottom: dis.rcItem.bottom - st.bar_inset,
-                };
-                FillRect(dis.hDC, &bar, st.accent_brush);
-            }
-            if let Some(row) = st.rows.get(dis.itemID as usize) {
-                let mut area = dis.rcItem;
-                area.left += st.pad_x;
-                area.right -= st.pad_x;
-                let prev = SelectObject(dis.hDC, st.font);
-                SetBkMode(dis.hDC, TRANSPARENT as i32);
-                let (fg, dim) = if row.enabled { (st.fg_color, st.dim_color) } else { (st.disabled_color, st.disabled_color) };
-                // The shortcut at the right, then the name, then the menu path in dim text.
-                let mut keys = area;
-                let kw = draw(dis.hDC, &row.shortcut, &mut keys, dim, DT_RIGHT);
-                if kw > 0 {
-                    area.right -= kw + st.gap;
-                }
-                let mut name = area;
-                let nw = draw(dis.hDC, &row.label, &mut name, fg, 0);
-                let mut path = area;
-                path.left += nw + st.gap;
-                draw(dis.hDC, &row.path, &mut path, dim, 0);
-                SelectObject(dis.hDC, prev);
-            }
-            1
-        }
+        // The list paints its own rows (smooth_list).
+        WM_DRAWITEM => 1,
+        // The box itself or the text box has the pointer: the list scrolls.
+        WM_MOUSEWHEEL => SendMessageW(st.list, msg, wp, lp),
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = wp as HDC;
             SetTextColor(hdc, st.fg_color);
@@ -648,7 +639,7 @@ mod tests {
 
     #[test]
     fn intercepts_key_defers_to_ime_while_composing() {
-        for vk in [VK_RETURN, VK_DOWN, VK_UP, VK_ESCAPE] {
+        for vk in [VK_RETURN, VK_DOWN, VK_UP, VK_PRIOR, VK_NEXT, VK_ESCAPE] {
             assert!(intercepts_key(vk, false));
             assert!(!intercepts_key(vk, true));
         }

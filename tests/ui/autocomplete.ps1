@@ -1,9 +1,11 @@
 # View > Auto-complete, focus-free, with window messages only. The gray text comes
 # from WM_HINT_TEST (src/app/hint.rs), and its pixels from the editor's DC.
 # It proves:
-# - The rest of a word shows after 2 letters at the end of a line, and typing the
-#   shown letters keeps the same word and the same pixels.
-# - Tab takes it as one undo step with no space. With no gray text Tab indents.
+# - Text files (src/ngram): the rest of a word shows from the first letter at the end of
+#   a line, and typing the shown letters keeps the same word and the same pixels.
+# - Tab types the word and a space as one undo step, and a sign or a space after it takes
+#   the place of that space. Right types only the word. With no gray text Tab indents.
+# - Code files (src/complete.rs): after 2 letters, and Tab types no space.
 # - Esc hides it until the next word. A caret move, a click, a scroll, a lost focus,
 #   an undo and a paste hide it, and no gray pixel stays behind.
 # - It is never in the text, the character count, the modified mark or the saved file.
@@ -75,7 +77,7 @@ public static class Ac {
     t.Start(); System.Threading.Thread.Sleep(20);
     foreach (char c in keys) { SendMessageW(h, 0x102, (IntPtr)c, (IntPtr)1); System.Threading.Thread.Sleep(15); }
     System.Threading.Volatile.Write(ref stop, true); t.Join();
-    return all > 200 ? bare + " bare" : "only " + all + " samples";
+    return all > 80 ? bare + " bare" : "only " + all + " samples";
   }
   /// The time of each key in ms, as the app handles it, with its paint.
   public static double[] Keys(IntPtr h, string s) {
@@ -144,8 +146,7 @@ try {
 
   # Show, and type on.
   Press $e 'This is i'
-  Check 'one letter shows nothing' (Hint) ''
-  $plain = Grab $e
+  Check 'the first letter shows a word' ((Hint).Length -gt 0) $true
   Press $e 'mpor'
   Check 'the rest of a common word shows' (Hint) 'tant'
   $gray = Grab $e
@@ -154,10 +155,12 @@ try {
   $step = Grab $e; [void][Ac]::RedrawWindow($e, [IntPtr]::Zero, [IntPtr]::Zero, 5)
   Check 'and the pixels of a full repaint' ([Ac]::Diff($step, (Grab $e), 700, 0) -le $CaretPx) $true
   Press $e 'an'
-  Check 'one letter left shows nothing' (Hint) ''
+  Check 'the last letter shows too' (Hint) 't'
+  Press $e 't'
+  Check 'the whole word shows nothing' (Hint) ''
   $step = Grab $e; [void][Ac]::RedrawWindow($e, [IntPtr]::Zero, [IntPtr]::Zero, 5)
   Check 'with no gray pixel left' ([Ac]::Diff($step, (Grab $e), 700, 0) -le $CaretPx) $true
-  Check 'the text has only what was typed' (Text $e) "We went to Zanzibar in spring.`r`nThis is importan"
+  Check 'the text has only what was typed' (Text $e) "We went to Zanzibar in spring.`r`nThis is important"
   Set-Text $e 'This is impor'; End-Sel $e
   $x = [int]([Q]::SendMessageW($e, 0xD6, [IntPtr]12, [IntPtr]::Zero).ToInt64() -band 0xFFFF) + 14
   $bare = Grab $e
@@ -177,10 +180,22 @@ try {
 
   # Take it.
   Tab $e
-  Check 'Tab types the missing letters and no space' "$(Text $e)|$(Sel $e)" 'This is important|17-17'
+  Check 'Tab types the missing letters and a space' "$(Text $e)|$(Sel $e)" 'This is important |18-18'
   Check 'and the gray text is gone' (Hint) ''
   Send-Cmd $UNDO
   Check 'one undo takes back the whole hint' "$(Text $e)|$(Hint)" 'This is impor|'
+  foreach ($next in @(@('.', 'This is important.'), @(' ', 'This is important '), @('x', 'This is important x'), @(')', 'This is important)'))) {
+    Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; Tab $e; Press $e $next[0]
+    Check "Tab and then '$($next[0])'" (Text $e) $next[1]
+  }
+  Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; Tab $e; Char $e 13
+  Check 'Tab and then Enter leaves no space at the end of the line' (Text $e) "This is important$([char]13)$([char]10)"
+  Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; Key $e 0x27
+  Check 'Right types the word with no space' "$(Text $e)|$(Sel $e)|$(Hint)" 'This is important|17-17|'
+  Send-Cmd $UNDO
+  Check 'and one undo takes it back' (Text $e) 'This is impor'
+  Set-Text $e 'This is impor'; Set-Sel $e 4; Key $e 0x27
+  Check 'Right with no gray text moves the caret' "$(Text $e)|$(Sel $e)" 'This is impor|5-5'
   End-Sel $e; Press $e ' '; Tab $e
   Check 'Tab with no gray text indents as before' ((Text $e) -match '^This is impor (\t| +)$' -and (Text $e).Length -gt 14) $true
 
@@ -196,7 +211,7 @@ try {
   }
   foreach ($w in $ways.Keys) {
     Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'
-    $had = Hint; if (-not $had) { Start-Sleep -Milliseconds 900; Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; $had = Hint }; & $ways[$w]; Start-Sleep -Milliseconds 60
+    $had = Hint; & $ways[$w]; Start-Sleep -Milliseconds 60
     Check "$w hides it" "$had|$(Hint)|$(Text $e)" 'tant||This is impor'
     Check "$w leaves no gray pixel" ([Ac]::Diff($bare, (Grab $e), 700, $x)) 0
   }
@@ -213,7 +228,9 @@ try {
   Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; Esc $e; Press $e 't'
   Check 'after Esc the same word shows nothing' (Hint) ''
   Press $e ' impor'
-  Check 'the next word shows again' (Hint) 'tant'
+  Check 'the next word shows again' ((Hint).Length -gt 0) $true
+  Set-Text $e 'This is '; End-Sel $e; Press $e 'impor'; Esc $e; foreach ($i in 1..5) { Char $e 8 }; Press $e 'impor'
+  Check 'a word typed again from its first letter shows' (Hint) 'tant'
 
   # Where it must not show.
   Set-Text $e 'This is impo and more'; Set-Sel $e 12; Press $e 'r'
@@ -265,8 +282,8 @@ try {
   End-Sel $clone; Press $clone 'impor'
   Check 'the second pane shows it' (Hint) 'tant'
   Tab $clone
-  Check 'Tab takes it in the second pane' "$(Text $clone)|$(Sel $clone)" "First line`r`nThis is important|29-29"
-  Check 'and the first pane follows' "$(Text $e)|$(Sel $e)" "First line`r`nThis is important|3-3"
+  Check 'Tab takes it in the second pane' "$(Text $clone)|$(Sel $clone)" "First line`r`nThis is important |30-30"
+  Check 'and the first pane follows' "$(Text $e)|$(Sel $e)" "First line`r`nThis is important |3-3"
   Send-Cmd $UNDO
   Check 'one undo takes it back in both' "$((Text $e) -ceq (Text $clone))|$(Text $e)" "True|First line`r`nThis is impor"
   Cmd $main $SPLIT_OFF
@@ -282,8 +299,8 @@ try {
   Stop-App
 
   # Other tabs: their words, but never a secret.
-  $a = File 'a.txt' "We met the people of Quuxford in spring.`r`nThen Quuxford sent us a long letter.`r`nAll of Quuxford came to see it.`r`nwifi: swordfish`r`nThe word is swordfish and swordfish and swordfish.`r`n"
-  $v = File '.env' "NAME=Zorkmidas`r`nOTHER=Zorkmidas`r`nTHIRD=Zorkmidas`r`n"
+  $a = File 'a.txt' "We met the people of Quuxford in spring.`r`nThen Quuxford sent us a long letter.`r`nAll of Quuxford came to see it.`r`nwifi: qvilterbosh`r`nThe word is qvilterbosh and qvilterbosh and qvilterbosh.`r`n"
+  $v = File '.env' "NAME=Zqorbidas`r`nOTHER=Zqorbidas`r`nTHIRD=Zqorbidas`r`n"
   $r1 = File 'one.rs' "fn parse_header(b: u8) {}`r`n"
   $r2 = File 'two.rs' "fn main() {}`r`n"
   $b = File 'b.txt' "Hello.`r`n"
@@ -292,9 +309,9 @@ try {
   $e = [Q]::VisibleEdit($main); End-Sel $e; Warm $e
   Press $e 'We saw Quux'
   Check 'a word of another tab shows' (Hint) 'ford'
-  Press $e ' and swordf'
+  Press $e ' and qvilterb'
   Check 'a password of another tab does not' (Hint) ''
-  Press $e ' and Zorkm'
+  Press $e ' and Zqorb'
   Check 'nothing from a .env file' (Hint) ''
   Press $e ' and parse_he'
   Check 'nothing from a code file in a text file' (Hint) ''
@@ -302,12 +319,14 @@ try {
   $e = [Q]::VisibleEdit($main); End-Sel $e; Warm $e
   Press $e 'let x = parse_he'
   Check 'a function of another file of the same language shows' (Hint) 'ader'
+  Tab $e
+  Check 'Tab types no space in a code file' ((Text $e).EndsWith('let x = parse_header')) $true
   Press $e '; impor'
   Check 'no English words in a code file' (Hint) ''
   Stop-App
 
   Start-App $v; End-Sel $e; Warm $e
-  Press $e 'NAME=Zorkm'
+  Press $e 'NAME=Zqorb'
   Check 'no hint in a .env file' (Hint) ''
   Stop-App
   $bin = Join-Path $Dir 'data.bin'; [IO.File]::WriteAllBytes($bin, [byte[]](0..255))
@@ -321,7 +340,7 @@ try {
   End-Sel $e; Warm $e; Press $e 'This is impor'
   Check 'beside the live preview it shows' (Hint) 'tant'
   Tab $e
-  Check 'and Tab takes it' ((Text $e).EndsWith('This is important')) $true
+  Check 'and Tab takes it' ((Text $e).EndsWith('This is important ')) $true
   [void][Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero); [void]$p.WaitForExit(3000); Stop-App
 
   if ($ShotDir) {

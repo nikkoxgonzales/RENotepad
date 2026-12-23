@@ -5,7 +5,7 @@
 # tracking tool): no real cursor is over the window, so the hover delay never ends.
 # The hide-on-menu-open checks open a real File/Edit menu, which flashes near the
 # top-left of the screen for about a second. It never takes focus.
-# -ShotDir dir saves the tooltip in dark and light, English and Chinese: the
+# -ShotDir dir saves the tooltip in dark and light, in each language: the
 # tooltip is captured from the screen (BitBlt) and put over a PrintWindow of the app.
 # Usage: pwsh tests/ui/toolbar.ps1 [-Exe target\release\RENotepad.exe] [-ShotDir dir]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$ShotDir)
@@ -143,25 +143,29 @@ Check 'Escape closes the menu' ((OpenMenu) -eq [IntPtr]::Zero) $true
 [Q]::PostMessageW($main, 0x202, [IntPtr]::Zero, $lp) | Out-Null # WM_LBUTTONUP
 
 Cmd $main 79 # Settings > Language > Chinese
-foreach ($n in 'NewTab', 'Settings', 'AutoComplete', 'LineNumbers', 'SplitView', 'Pin', 'File', 'Edit', 'View') {
-  $lines = (Tip $main $n) -split $NL
-  Check "$n has a two-line Chinese tooltip" ($lines.Count -eq 2 -and $lines[0] -match '[\u4e00-\u9fff]' -and $lines[1] -match '[\u4e00-\u9fff]') $true
-}
 Check 'Chinese New tab keeps the shortcut' (Tip $main 'NewTab') "新建标签页 (Ctrl+N)$($NL)打开一个空白标签页，用于新文档。"
 Check 'Chinese File keeps the mnemonic' (Tip $main 'File') "文件 (Alt+F)$($NL)新建、打开、保存、打印和最近使用的文件。"
+foreach ($lang in @($Langs.Keys) -ne 'en') {
+  Cmd $main $Langs[$lang]
+  foreach ($n in 'NewTab', 'Settings', 'AutoComplete', 'LineNumbers', 'SplitView', 'Pin', 'File', 'Edit', 'View') {
+    $lines = (Tip $main $n) -split $NL
+    Check "$n has a two-line tooltip in $lang" ($lines.Count -eq 2 -and $lines[0] -ne '' -and $lines[1] -ne '' -and $lines[1] -ne ($en[$n] -split $NL)[1]) $true
+  }
+  if ($lang -eq 'de') { Check 'German New tab has the German key names' ((Tip $main 'NewTab') -like '*(Strg+N)*') $true }
+}
 Cmd $main 78 # back to English
 
 if ($ShotDir) {
   New-Item -ItemType Directory -Force $ShotDir | Out-Null
   foreach ($theme in 'dark', 'light') {
     if ($theme -eq 'light') { Cmd $main 44 }
-    foreach ($lang in 'en', 'zh') {
-      if ($lang -eq 'zh') { Cmd $main 79 }
+    foreach ($lang in $Langs.Keys) {
+      Cmd $main $Langs[$lang]
       Shot 'TabClose' (Join-Path $ShotDir "tip-$theme-$lang-close.png")
       Shot 'File' (Join-Path $ShotDir "tip-$theme-$lang-file.png")
       Shot 'Preview' (Join-Path $ShotDir "tip-$theme-$lang-preview.png")
-      if ($lang -eq 'zh') { Cmd $main 78 }
     }
+    Cmd $main 78
     if ($theme -eq 'light') { Cmd $main 44 }
   }
   Tip $main 'NewTab' | Out-Null
@@ -180,7 +184,8 @@ Cmd $main 62 # View > Line numbers still works
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes' ($p.WaitForExit(5000)) $true
 $k = Get-ItemProperty $TestKey
-Check 'the hidden button is saved' "$($k.fPinButton) $($k.fLineNumbersButton) $($k.fSplitViewButton)" '1 0 1'
+# Only a changed value is stored, and these buttons are on by default.
+Check 'the hidden button is saved' "$($k.fPinButton -ne 0) $($k.fLineNumbersButton) $($k.fSplitViewButton -ne 0)" 'True 0 True'
 Check 'View > Line numbers still toggled line numbers' $k.fLineNumbers 0
 
 Start-App

@@ -222,7 +222,7 @@ impl EditState {
         let mut editor = Editor::new(canvas);
         editor.transparent_bg = transparent_for(path);
         editor.set_layer_name(0, i18n::tr().img_layer_name.replace("{n}", "1"));
-        EditState {
+        let mut state = EditState {
             editor,
             tool: Tool::Hand,
             prev_tool: Tool::Hand,
@@ -249,9 +249,65 @@ impl EditState {
             text_brush: std::ptr::null_mut(),
             sel_bmp: std::ptr::null_mut(),
             sel_dirty: true,
-            layers_open: false,
+            // As the user left it, also after a restart.
+            layers_open: crate::app::try_app().is_some_and(|a| a.settings.layers_panel),
             panel_scroll: 0,
             layer_seq: 1,
+        };
+        if let Some(a) = crate::app::try_app() {
+            state.apply_ribbon(&a.settings.image_ribbon);
+        }
+        state
+    }
+
+    /// The tool, colors and sizes, for the next image and the next start. The
+    /// color picker counts as the tool before it, as a pick goes back to that.
+    fn ribbon_state(&self) -> String {
+        let tool = if self.tool == Tool::Picker { self.prev_tool } else { self.tool };
+        let at = |n: Option<usize>| n.unwrap_or(0) as u32;
+        let mut v = vec![
+            at(Tool::ALL.iter().position(|&t| t == tool)),
+            at(BrushKind::ALL.iter().position(|&b| b == self.brush)),
+            at(Shape::ALL.iter().position(|&s| s == self.shape)),
+            self.outline as u32,
+            self.fill as u32,
+            self.size_idx as u32,
+            self.text_size_idx as u32,
+            self.slot2 as u32,
+            self.editor.color1,
+            self.editor.color2,
+        ];
+        v.extend(self.custom.iter().map(|c| c.unwrap_or(0)));
+        v.extend(self.cust16);
+        ribbon::pack(&v)
+    }
+
+    /// Takes a `ribbon_state`. Another text changes nothing.
+    fn apply_ribbon(&mut self, s: &str) {
+        let v = ribbon::unpack(s);
+        if v.len() != 10 + self.custom.len() + self.cust16.len() {
+            return;
+        }
+        let i = |k: usize| v[k] as usize;
+        self.tool = Tool::ALL.get(i(0)).copied().unwrap_or(self.tool);
+        self.prev_tool = self.tool;
+        self.brush = BrushKind::ALL.get(i(1)).copied().unwrap_or(self.brush);
+        self.shape = Shape::ALL.get(i(2)).copied().unwrap_or(self.shape);
+        (self.outline, self.fill, self.slot2) = (v[3] != 0, v[4] != 0, v[7] != 0);
+        self.size_idx = i(5).min(ie::SIZES.len() - 1);
+        self.text_size_idx = i(6).min(ie::TEXT_SIZES.len() - 1);
+        (self.editor.color1, self.editor.color2) = (v[8], v[9]);
+        for (c, &n) in self.custom.iter_mut().zip(&v[10..]) {
+            *c = (n != 0).then_some(n);
+        }
+        let from = 10 + self.custom.len();
+        self.cust16.copy_from_slice(&v[from..]);
+    }
+
+    /// After an input of the user: the ribbon goes to the settings.
+    fn keep_ribbon(&self) {
+        if let Some(a) = crate::app::try_app() {
+            a.settings.image_ribbon = self.ribbon_state();
         }
     }
 
@@ -397,9 +453,21 @@ const GALLERY_ROWS: usize = 3;
 
 fn gallery_cols(width: i32, dpi: u32) -> usize {
     let s = |v: i32| muldiv(v, dpi as i32, 96);
+    let t = i18n::tr();
     // Every group but the gallery itself, with the gaps, and the pinned Layers group.
-    let fixed = s(6 + 48 + 66 + 100 + 48 + 16 + 4 + 46 + 48 + 88 + 200 + 4 + 44) + s(20) * 7 + s(LAYERS_PIN);
+    let groups = [(t.img_group_selection, 48), (t.img_group_image, 66), (t.img_group_tools, 100), (t.img_group_brushes, 48), (t.img_group_size, 48), (t.img_group_colors, 88 + 200 + 4 + 44)];
+    let fixed = s(6) + groups.map(|(label, w)| ribbon::group_width(label, s(w), dpi)).iter().sum::<i32>() + s(16 + 4 + 46) + s(20) * 7 + layers_pin(dpi);
     (((width - fixed) / s(20)).clamp(4, 8)) as usize
+}
+
+/// The width of the Layers button.
+fn layers_w(dpi: u32) -> i32 {
+    ribbon::group_width(i18n::tr().img_group_layers, muldiv(48, dpi as i32, 96), dpi)
+}
+
+/// The width of the pinned Layers group: its button, the margin and a separator gap.
+fn layers_pin(dpi: u32) -> i32 {
+    layers_w(dpi) + muldiv(6 + 20, dpi as i32, 96)
 }
 
 fn layout(es: &EditState, width: i32, dpi: u32) -> Layout {
@@ -410,7 +478,9 @@ fn layout(es: &EditState, width: i32, dpi: u32) -> Layout {
     let mut groups = Vec::new();
     let mut x = s(6);
     let mut group = |items: &mut Items, x: &mut i32, label: &'static str, f: &mut dyn FnMut(&mut Items, i32) -> i32| {
-        let w = f(items, *x);
+        let first = items.len();
+        let content = f(items, *x);
+        let w = ribbon::fit_group(&mut items[first..], label, content, dpi);
         groups.push((label, *x, *x + w));
         *x += w + gap * 2;
     };
@@ -484,19 +554,17 @@ fn layout(es: &EditState, width: i32, dpi: u32) -> Layout {
     let total = x - gap * 2 + s(6);
     // Layers stays at the right end, as in Windows 11 Paint; the groups use the rest.
     // Too narrow (for example with the folder pane open): scroll the groups between two arrows.
-    let avail = (width - s(LAYERS_PIN)).max(s(64));
+    let avail = (width - layers_pin(dpi)).max(s(64));
     let ov = ribbon::overflow(&mut items, &mut groups, total, avail, es.ribbon_scroll, dpi);
     if ov.scroll_max > 0 {
         items.push((Hit::ScrollLeft, ov.left));
         items.push((Hit::ScrollRight, ov.right));
     }
-    let lx = width - s(6) - s(48);
-    items.push((Hit::Layers, rc(lx, top, s(48), full)));
-    Layout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max, pinned: (t.img_group_layers, lx, lx + s(48)) }
+    let lw = layers_w(dpi);
+    let lx = width - s(6) - lw;
+    items.push((Hit::Layers, rc(lx, top, lw, full)));
+    Layout { items, groups, clip: ov.clip, scroll_max: ov.scroll_max, pinned: (t.img_group_layers, lx, lx + lw) }
 }
-
-/// The width (96 DPI) of the pinned Layers group: its button, the margin and a separator gap.
-const LAYERS_PIN: i32 = 48 + 6 + 20;
 
 unsafe fn ribbon_layout_of(hwnd: HWND, es: &EditState) -> Layout {
     let mut cr: RECT = std::mem::zeroed();
@@ -1711,10 +1779,12 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
     match msg {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             button_down(hwnd, st, x, y, msg == WM_RBUTTONDOWN, false);
+            es(st).keep_ribbon();
             Some(0)
         }
         WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => {
             button_down(hwnd, st, x, y, msg == WM_RBUTTONDBLCLK, true);
+            es(st).keep_ribbon();
             Some(0)
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -1769,7 +1839,11 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_SETCURSOR if (lp as u32 & 0xFFFF) == HTCLIENT => set_cursor(hwnd, st).then_some(1),
-        WM_KEYDOWN => key_down(hwnd, st, wp as u16).then_some(0),
+        WM_KEYDOWN => {
+            let done = key_down(hwnd, st, wp as u16);
+            es(st).keep_ribbon();
+            done.then_some(0)
+        }
         WM_COMMAND => {
             if lp != 0 && lp as HWND == es(st).text_box && (wp >> 16) as u32 == EN_CHANGE {
                 fit_text_box(hwnd, st);
@@ -2154,6 +2228,9 @@ unsafe fn toggle_layers(hwnd: HWND, st: &mut State, open: bool) {
     finish_pending(hwnd, st);
     let e = es(st);
     e.layers_open = open;
+    if let Some(a) = crate::app::try_app() {
+        a.settings.layers_panel = open;
+    }
     e.hover = None;
     InvalidateRect(hwnd, std::ptr::null(), 0);
     notify(hwnd, st);
@@ -2455,20 +2532,32 @@ unsafe extern "system" fn resize_proc(dlg: HWND, msg: u32, wp: WPARAM, lp: LPARA
     }
 }
 
+/// The Resize dialog in the size of its texts.
+fn resize_template() -> dialogs::Template {
+    let t = i18n::tr();
+    let r = dialogs::Ruler::new();
+    let radio = r.check(t.img_resize_percent, 85).max(r.check(t.img_resize_pixels, 85));
+    let label = 70.max(r.text(t.img_resize_horizontal)).max(r.text(t.img_resize_vertical));
+    let keep = r.check(t.img_resize_keep, 170);
+    let button = r.button(t.dlg_ok, 52).max(r.button(t.dlg_cancel, 52));
+    let w = 190.max(10 + radio * 2 + 10).max(10 + label + 5 + 95 + 10).max(10 + keep + 10);
+    let (field, style) = (10 + label + 5, WS_TABSTOP | WS_BORDER | 0x2000 | 0x80);
+    let mut tpl = dialogs::Template::new(&t.img_resize_title.replace('&', ""), 0, w, 112);
+    tpl.check(t.img_resize_percent, IDC_PERCENT, true, true, 10, 10, radio);
+    tpl.check(t.img_resize_pixels, IDC_PIXELS, true, false, 10 + radio + 5, 10, w - 10 - radio - 5);
+    tpl.label(t.img_resize_horizontal, 10, 31, label, 9);
+    tpl.item(dialogs::EDIT, "", IDC_HORZ, style, field, 29, w - 10 - field, 12);
+    tpl.label(t.img_resize_vertical, 10, 49, label, 9);
+    tpl.item(dialogs::EDIT, "", IDC_VERT, style, field, 47, w - 10 - field, 12);
+    tpl.check(t.img_resize_keep, IDC_KEEP, false, true, 10, 68, keep);
+    tpl.button_sized(t.dlg_ok, IDOK as u16, true, w - 10 - button * 2 - 4, 90, button);
+    tpl.button_sized(t.dlg_cancel, IDCANCEL as u16, false, w - 10 - button, 90, button);
+    tpl
+}
+
 /// The Resize dialog: by percentage or pixels, aspect ratio kept by default.
 pub unsafe fn resize_dialog(view: HWND, w: i32, h: i32) -> Option<(i32, i32)> {
-    let t = i18n::tr();
-    let mut tpl = dialogs::Template::new(&t.img_resize_title.replace('&', ""), 0, 190, 112);
-    tpl.check(t.img_resize_percent, IDC_PERCENT, true, true, 10, 10, 85);
-    tpl.check(t.img_resize_pixels, IDC_PIXELS, true, false, 100, 10, 85);
-    tpl.label(t.img_resize_horizontal, 10, 31, 70, 9);
-    tpl.item(dialogs::EDIT, "", IDC_HORZ, WS_TABSTOP | WS_BORDER | 0x2000 | 0x80, 85, 29, 95, 12);
-    tpl.label(t.img_resize_vertical, 10, 49, 70, 9);
-    tpl.item(dialogs::EDIT, "", IDC_VERT, WS_TABSTOP | WS_BORDER | 0x2000 | 0x80, 85, 47, 95, 12);
-    tpl.check(t.img_resize_keep, IDC_KEEP, false, true, 10, 68, 170);
-    tpl.button_sized(t.dlg_ok, IDOK as u16, true, 72, 90, 52);
-    tpl.button_sized(t.dlg_cancel, IDCANCEL as u16, false, 128, 90, 52);
-    let bytes = tpl.build();
+    let bytes = resize_template().build();
     let mut d = ResizeDlg { w, h, out: None, busy: false };
     DialogBoxIndirectParamW(dialogs::hinstance(), bytes.as_ptr() as *const DLGTEMPLATE, GetParent(view), Some(resize_proc), &mut d as *mut ResizeDlg as LPARAM);
     d.out
@@ -2523,6 +2612,37 @@ mod tests {
         let l = layout(&es, 700, 96);
         let (_, r) = l.items.iter().find(|(h, _)| *h == Hit::EditColors).expect("Edit colors shows at the far end");
         assert!(r.right <= l.clip.right && r.left >= l.clip.left, "{}..{} outside {}..{}", r.left, r.right, l.clip.left, l.clip.right);
+    }
+
+    #[test]
+    fn no_text_of_the_ribbon_or_the_resize_dialog_is_cut_in_any_language() {
+        let es = EditState::new(ie::Canvas::new(4, 4, [0; 4]), "a.png");
+        i18n::in_each_language(|lang| {
+            for dpi in [96, 120, 144, 192] {
+                let l = layout(&es, muldiv(1400, dpi as i32, 96), dpi);
+                assert_eq!(l.scroll_max, 0, "{lang:?} at {dpi}: every group shows in a wide window");
+                ribbon::assert_labels_fit(&l.groups, dpi);
+                ribbon::assert_labels_fit(&[l.pinned], dpi);
+            }
+            dialogs::assert_layout_fits(&resize_template(), "", &format!("{lang:?} Resize"));
+        });
+    }
+
+    #[test]
+    fn the_ribbon_comes_back_and_a_bad_text_changes_nothing() {
+        let mut a = EditState::new(ie::Canvas::new(4, 4, [0; 4]), "a.png");
+        (a.tool, a.shape, a.size_idx, a.slot2) = (Tool::Brush, Shape::ALL[5], 0, true);
+        a.editor.color1 = c(1, 2, 3);
+        a.custom[0] = Some(c(9, 9, 9));
+        let mut b = EditState::new(ie::Canvas::new(4, 4, [0; 4]), "b.png");
+        b.apply_ribbon(&a.ribbon_state());
+        assert_eq!(b.ribbon_state(), a.ribbon_state());
+        assert_eq!((b.tool, b.editor.color1, b.custom[0]), (Tool::Brush, c(1, 2, 3), Some(c(9, 9, 9))));
+        let before = b.ribbon_state();
+        for bad in ["", "1,2", "zz"] {
+            b.apply_ribbon(bad);
+        }
+        assert_eq!(b.ribbon_state(), before);
     }
 
     #[test]
@@ -2584,8 +2704,8 @@ mod tests {
     }
 
     #[test]
-    fn shape_names_cover_every_shape_in_both_languages() {
-        for s in [i18n::EN.img_shape_names, i18n::ZH_CN.img_shape_names] {
+    fn shape_names_cover_every_shape_in_each_language() {
+        for s in i18n::ALL.map(|l| i18n::strings_for(l).img_shape_names) {
             assert_eq!(s.split('|').count(), Shape::ALL.len(), "{s}");
             assert!(s.split('|').all(|n| !n.trim().is_empty()));
         }

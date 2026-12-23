@@ -87,16 +87,17 @@ const INSET: i32 = 11;
 const PAD: i32 = 12;
 /// Minimum widths of the left parts (Ln/Col, characters); they grow to fit.
 const LEFT_MIN: [i32; 2] = [85, 208];
-/// Fixed widths of the right parts: zoom, line endings, encoding.
-const RIGHT: [i32; 3] = [68, 168, 136];
-/// Width of the indent part at 96 DPI, when it has text.
-const INDENT_W: i32 = 96;
+/// The right parts from the right edge, with their minimum widths. A long text makes
+/// its part wider. The indent part has no width without a text.
+const RIGHT: [(usize, i32); 4] = [(ENCODING, 136), (EOL, 168), (ZOOM, 68), (INDENT, 96)];
 
 pub struct Status {
     pub hwnd: HWND,
     font: HFONT,
     dpi: u32,
     texts: [Vec<u16>; PARTS],
+    /// The widths of the RIGHT parts in px, measured when a text or the font changes.
+    right_w: [i32; 4],
     /// Cached message hit-test bounds, measured once per text/font/DPI/width.
     msg_hit: Option<MessageHit>,
     /// The message part is clickable (hand cursor, WM_COMMAND MESSAGE_CLICKED).
@@ -119,19 +120,17 @@ struct MessageHit {
     pos: Vec<u16>,
     chars: Vec<u16>,
     message: Vec<u16>,
-    /// The indent part shows: the message slot is narrower.
-    indent: bool,
     start: i32,
     end: i32,
 }
 
 impl MessageHit {
     fn new(width: i32, dpi: u32, font: usize, texts: &[Vec<u16>; PARTS], start: i32, end: i32) -> MessageHit {
-        MessageHit { width, dpi, font, mode: texts[MODE].clone(), pos: texts[POS].clone(), chars: texts[CHARS].clone(), message: texts[MESSAGE].clone(), indent: !texts[INDENT].is_empty(), start, end }
+        MessageHit { width, dpi, font, mode: texts[MODE].clone(), pos: texts[POS].clone(), chars: texts[CHARS].clone(), message: texts[MESSAGE].clone(), start, end }
     }
 
     fn matches(&self, width: i32, dpi: u32, font: usize, texts: &[Vec<u16>; PARTS]) -> bool {
-        self.width == width && self.dpi == dpi && self.font == font && self.mode == texts[MODE] && self.pos == texts[POS] && self.chars == texts[CHARS] && self.message == texts[MESSAGE] && self.indent == !texts[INDENT].is_empty()
+        self.width == width && self.dpi == dpi && self.font == font && self.mode == texts[MODE] && self.pos == texts[POS] && self.chars == texts[CHARS] && self.message == texts[MESSAGE]
     }
 }
 
@@ -143,7 +142,7 @@ fn text_unchanged(cached: &[u16], new: &str) -> bool {
 
 impl Status {
     pub fn empty() -> Status {
-        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), msg_hit: None, link: false, click: TEXT_CLICK }
+        Status { hwnd: std::ptr::null_mut(), font: std::ptr::null_mut(), dpi: 96, texts: Default::default(), right_w: [0; 4], msg_hit: None, link: false, click: TEXT_CLICK }
     }
 
     pub fn create(parent: HWND, dpi: u32) -> Status {
@@ -161,7 +160,7 @@ impl Status {
             };
             RegisterClassExW(&wc);
             let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD, 0, 0, 0, 0, parent, std::ptr::null_mut(), wc.hInstance, std::ptr::null());
-            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), msg_hit: None, link: false, click: TEXT_CLICK };
+            let mut s = Status { hwnd, font: std::ptr::null_mut(), dpi, texts: Default::default(), right_w: [0; 4], msg_hit: None, link: false, click: TEXT_CLICK };
             s.set_dpi(dpi);
             s
         }
@@ -184,15 +183,31 @@ impl Status {
         }
         self.font = theme::font(theme::ui_face(), 12, dpi);
         self.invalidate_caches();
+        self.measure_right();
         // Text is unchanged but its metrics are not: repaint with the new font.
         if !self.hwnd.is_null() {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
     }
 
+    /// Also drops the message hit: the message slot ends where these parts begin.
+    fn measure_right(&mut self) {
+        self.msg_hit = None;
+        for (w, (part, min)) in self.right_w.iter_mut().zip(RIGHT) {
+            let t = &self.texts[part];
+            *w = if part == INDENT && t.is_empty() {
+                0
+            } else if t.is_empty() || self.font.is_null() {
+                muldiv(min, self.dpi as i32, 96)
+            } else {
+                muldiv(min, self.dpi as i32, 96).max(crate::content_dialog::measure(self.font, t, None).0 + muldiv(PAD + 6, self.dpi as i32, 96))
+            };
+        }
+    }
+
     /// Drop measurements derived from the current font and DPI. A theme flip
-    /// needs no hook: paint reads the palette live and the UI face never
-    /// changes after first use.
+    /// needs no hook: paint reads the palette live. A language change that
+    /// changes the UI face calls set_dpi.
     fn invalidate_caches(&mut self) {
         self.msg_hit = None;
     }
@@ -208,6 +223,8 @@ impl Status {
         self.texts[part] = text.encode_utf16().collect();
         if part == MESSAGE {
             self.invalidate_caches();
+        } else if RIGHT.iter().any(|r| r.0 == part) {
+            self.measure_right();
         }
         if !self.hwnd.is_null() {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
@@ -247,11 +264,6 @@ impl Status {
         String::from_utf16_lossy(&self.texts[part])
     }
 
-    /// The indent part has text, so it takes room left of zoom.
-    fn indent_on(&self) -> bool {
-        !self.texts[INDENT].is_empty()
-    }
-
     /// Is client x inside the position part? Measures only when it takes a click (PDF tabs).
     fn over_pos(&self, x: i32) -> bool {
         if !self.clickable(POS) || self.font.is_null() {
@@ -277,7 +289,7 @@ impl Status {
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rc);
-            let (l, _) = right_part_bounds(rc.right, self.dpi, part, self.indent_on())?;
+            let (l, _) = right_part_bounds(rc.right, &self.right_w, part)?;
             let mut pt = windows_sys::Win32::Foundation::POINT { x: l, y: 0 };
             ClientToScreen(self.hwnd, &mut pt);
             Some((pt.x, pt.y))
@@ -359,7 +371,7 @@ impl Status {
         }
         let mut right = width;
         for part in [ENCODING, EOL, ZOOM, INDENT] {
-            let (l, r) = right_part_bounds(width, self.dpi, part, self.indent_on()).unwrap_or((right, right));
+            let (l, r) = right_part_bounds(width, &self.right_w, part).unwrap_or((right, right));
             out[part] = (l, r);
             right = l;
         }
@@ -477,7 +489,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 ReleaseDC(hwnd, hdc);
                 return ((l + r) / 2) as isize;
             }
-            right_part_bounds(rc.right, app.status.dpi, part, app.status.indent_on()).map_or(-1, |(l, r)| ((l + r) / 2) as isize)
+            right_part_bounds(rc.right, &app.status.right_w, part).map_or(-1, |(l, r)| ((l + r) / 2) as isize)
         }
         WM_SETCURSOR | WM_LBUTTONUP => {
             let Some(app) = crate::app::try_app().filter(|a| a.status.hwnd == hwnd) else {
@@ -498,7 +510,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             } else if app.status.over_pos(x) {
                 Some(POS_CLICKED)
             } else {
-                match hit_test_right_part(x, rc.right, app.status.dpi, app.status.indent_on()) {
+                match hit_test_right_part(x, rc.right, &app.status.right_w) {
                     Some(INDENT) if app.status.clickable(INDENT) => Some(INDENT_CLICKED),
                     Some(ZOOM) if app.status.clickable(ZOOM) => Some(ZOOM_CLICKED),
                     Some(EOL) if app.status.clickable(EOL) => Some(EOL_CLICKED),
@@ -521,14 +533,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 }
 
 /// Left/right client x bounds of a right-aligned status bar part (INDENT,
-/// ZOOM, EOL, ENCODING). The indent part has no bounds while `indent` is off.
-pub fn right_part_bounds(width: i32, dpi: u32, target: usize, indent: bool) -> Option<(i32, i32)> {
+/// ZOOM, EOL, ENCODING) with the widths `right_w`. A part without width has no bounds.
+fn right_part_bounds(width: i32, right_w: &[i32; 4], target: usize) -> Option<(i32, i32)> {
     let mut right = width;
-    for (part, w) in [(ENCODING, RIGHT[2]), (EOL, RIGHT[1]), (ZOOM, RIGHT[0]), (INDENT, if indent { INDENT_W } else { 0 })] {
-        let sw = muldiv(w, dpi as i32, 96);
-        let l = right - sw;
-        if part == target {
-            return (sw > 0).then_some((l, right));
+    for ((part, _), &w) in RIGHT.iter().zip(right_w) {
+        let l = right - w;
+        if *part == target {
+            return (w > 0).then_some((l, right));
         }
         right = l;
     }
@@ -536,12 +547,12 @@ pub fn right_part_bounds(width: i32, dpi: u32, target: usize, indent: bool) -> O
 }
 
 /// Hit-test a client x coordinate against the right-aligned status segments (INDENT, ZOOM, EOL, ENCODING).
-pub fn hit_test_right_part(x: i32, width: i32, dpi: u32, indent: bool) -> Option<usize> {
+fn hit_test_right_part(x: i32, width: i32, right_w: &[i32; 4]) -> Option<usize> {
     if x < 0 || x >= width {
         return None;
     }
     for part in [ENCODING, EOL, ZOOM, INDENT] {
-        if let Some((l, r)) = right_part_bounds(width, dpi, part, indent) {
+        if let Some((l, r)) = right_part_bounds(width, right_w, part) {
             if x >= l && x < r {
                 return Some(part);
             }
@@ -556,6 +567,14 @@ mod tests {
 
     #[test]
     fn right_segment_hit_testing_96_and_144_dpi() {
+        let widths = |dpi: u32, indent: bool| {
+            let mut s = Status { dpi, ..Status::empty() };
+            s.set(INDENT, if indent { "Tab: 8" } else { "" });
+            s.measure_right();
+            s.right_w
+        };
+        let hit_test_right_part = |x, width, dpi, indent| super::hit_test_right_part(x, width, &widths(dpi, indent));
+        let right_part_bounds = |width, dpi, part, indent| super::right_part_bounds(width, &widths(dpi, indent), part);
         assert_eq!(hit_test_right_part(999, 1000, 96, false), Some(ENCODING));
         assert_eq!(hit_test_right_part(864, 1000, 96, false), Some(ENCODING));
         assert_eq!(hit_test_right_part(863, 1000, 96, false), Some(EOL));
@@ -581,16 +600,43 @@ mod tests {
         assert_eq!(right_part_bounds(1000, 96, EOL, true), right_part_bounds(1000, 96, EOL, false));
     }
 
+    /// Each right part is as wide as its longest text, in each language.
+    #[test]
+    fn no_right_part_is_cut_in_any_language() {
+        use crate::i18n;
+        i18n::in_each_language(|lang| {
+            let t = i18n::tr();
+            for dpi in [96, 144] {
+                let mut s = Status::empty();
+                s.set_dpi(dpi);
+                for (part, texts) in [
+                    (INDENT, vec![t.status_indent_ec_mark.replace("{label}", &t.status_indent_spaces.replace("{n}", "8")), t.status_indent_tab.replace("{n}", "8")]),
+                    (ZOOM, vec![t.status_fit_width.into(), t.status_fit_page.into(), "500%".into()]),
+                    (EOL, vec![t.status_eol_cr.into(), t.status_unsaved.into()]),
+                    (ENCODING, vec![t.enc_utf8_bom.into(), t.status_large_file.into()]),
+                ] {
+                    for text in texts {
+                        s.set(part, &text);
+                        let (l, r) = right_part_bounds(2000, &s.right_w, part).unwrap();
+                        let need = crate::content_dialog::measure(s.font, &s.texts[part], None).0;
+                        assert!(need <= r - s.s(4) - (l + s.s(PAD)), "{lang:?} at {dpi}: {text:?}");
+                    }
+                }
+                unsafe { DeleteObject(s.font) };
+            }
+        });
+    }
+
     /// The indent label shows on a text tab and takes a click; a viewer tab hides it.
     #[test]
     fn indent_part_shows_on_text_tabs_and_hides_in_viewers() {
         let mut s = Status::empty();
         s.set(INDENT, "Spaces: 4");
-        assert!(s.clickable(INDENT) && s.indent_on());
+        assert!(s.clickable(INDENT) && s.right_w[3] > 0);
         let seg = Segments { pos: "Page 1 of 2".into(), zoom: "100%".into(), ..Default::default() };
         s.set_segments(&seg);
         assert_eq!(s.text(INDENT), "");
-        assert!(!s.clickable(INDENT) && !s.indent_on());
+        assert!(!s.clickable(INDENT) && s.right_w[3] == 0);
         s.set_text_clicks();
         s.set(INDENT, "Tab: 8");
         assert!(s.clickable(INDENT));

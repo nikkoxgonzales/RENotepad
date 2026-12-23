@@ -87,7 +87,7 @@ public static int SendOpenFiles(IntPtr target, string path) {
 '@
 
 $Dir = Join-Path $env:TEMP ("renotepad-v18-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$SessionDir = Join-Path $env:LOCALAPPDATA 'RENotepad\session_Software_RENotepad_Test'
+$SessionDir = Join-Path $env:LOCALAPPDATA "RENotepad\session_$($env:RENOTEPAD_KEY -replace '[^A-Za-z0-9]', '_')"
 New-Item -ItemType Directory -Force $Dir | Out-Null
 Remove-Item $SessionDir -Recurse -Force -ErrorAction SilentlyContinue
 

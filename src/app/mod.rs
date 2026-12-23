@@ -7,7 +7,8 @@ mod find;
 use find::*;
 mod folder;
 mod hint;
-use hint::{HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
+mod keep;
+use hint::{HINT_RETRY_TIMER, HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
 mod reopen;
@@ -111,8 +112,8 @@ const IDM_OPACITY_85: u16 = 74;
 const IDM_OPACITY_80: u16 = 75;
 const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
-const IDM_LANG_EN: u16 = 78;
-const IDM_LANG_ZH_CN: u16 = 79;
+/// The items of i18n::CHOICES.
+const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175];
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 const IDM_SPLIT_OFF: u16 = 82;
@@ -182,6 +183,12 @@ const IDM_SHOW_ARROWS: u16 = 169;
 /// View › Auto-complete, and Settings › Toolbar buttons › Auto-complete.
 const IDM_AUTO_COMPLETE: u16 = 170;
 const IDM_TOOLBAR_AUTO_COMPLETE: u16 = 171;
+const IDM_TOOLBAR_COMMAND_SEARCH: u16 = 176;
+const IDM_TOOLBAR_WORD_WRAP: u16 = 177;
+const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
+const IDM_TOOLBAR_PREVIEW: u16 = 179;
+/// Edit › Find in files (Ctrl+Shift+F).
+const IDM_FIND_IN_FILES: u16 = 180;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -209,6 +216,8 @@ const STARTUP_DEFER_TIMER: usize = 11;
 /// The folder pane filter waits this long after the last key before it filters.
 const FILTER_TIMER: usize = 13;
 const FILTER_DEBOUNCE_MS: u32 = 100;
+/// A text search reads the files, so it waits a little longer.
+const FILES_DEBOUNCE_MS: u32 = 250;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -256,7 +265,7 @@ const CHROME_TIP_ID: usize = 1;
 /// The id of the tracking tool that WM_CHROME_TIP adds to show the tooltip at once.
 const CHROME_TIP_TRACK_ID: usize = 2;
 /// The chrome buttons that WM_CHROME_TIP knows, in its wparam order. TabClose is the active tab's.
-const TIP_BUTTONS: [Hit; 14] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete];
+const TIP_BUTTONS: [Hit; 16] = [Hit::NewTab, Hit::TabList, Hit::TabClose(0), Hit::Menu(SETTINGS_MENU), Hit::Preview, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Pane, Hit::Menu(0), Hit::Menu(1), Hit::Menu(2), Hit::AutoComplete, Hit::CommandSearch, Hit::WordWrap];
 /// The width at which line 2 of a chrome tooltip wraps, at 96 DPI.
 const CHROME_TIP_WIDTH: i32 = 320;
 
@@ -341,6 +350,21 @@ impl Doc {
     /// editable text of that file.
     fn session_keeps(&self) -> bool {
         matches!(self.kind, DocKind::Text | DocKind::Markdown | DocKind::Csv | DocKind::Rtf) && !self.binary_readonly && !self.image_hex_readonly && self.gate.is_null()
+    }
+}
+
+impl Doc {
+    /// How the tab shows its text, for the session and Reopen closed tab.
+    /// `live`: its preview belongs to the live split, which makes its own. A
+    /// Word or RTF file opens in its preview by itself.
+    fn view_state(&self, live: bool) -> session::TabState {
+        session::TabState {
+            zoom: Some(self.zoom),
+            bookmarks: self.bookmarks.line_numbers(),
+            follow_tail: self.follow_tail,
+            preview: !self.preview.is_null() && !live && matches!(self.kind, DocKind::Text | DocKind::Markdown),
+            table: table_view::saved_view(self.table_view),
+        }
     }
 }
 
@@ -520,11 +544,7 @@ pub struct App {
     pub status: Status,
     pub find_dlg: HWND,
     find_is_replace: bool,
-    search_mode: text::SearchMode,
-    dot_matches_newline: bool,
     in_selection: bool,
-    find_history: Vec<String>,
-    replace_history: Vec<String>,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -569,6 +589,7 @@ pub struct App {
     split_syncing: bool,
     /// Sidebar header button hover & press states.
     pane_hdr_hover: Option<chrome::PaneHeaderBtn>,
+    pane_switch_hover: Option<chrome::PaneSwitch>,
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
@@ -599,9 +620,9 @@ pub struct App {
     /// An editor, not a flag: a tab switch during a composition must not
     /// leave the other tabs plain.
     composing: HWND,
-    /// The last editor paint was colored.
+    /// The last editor paint had a layer that stays (`layers_on`).
     colored_painted: bool,
-    /// The line height and the y of the first visible line at the last colored paint.
+    /// The line height and the y of the first visible line for `quiet` and the paint layers.
     paint_line: (i32, i32),
     /// Re-entrancy guard while the external-change reload prompt is open.
     prompting_reload: bool,
@@ -668,11 +689,7 @@ impl App {
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
-            find_history: Vec::new(),
-            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings: Settings::default(),
@@ -705,6 +722,7 @@ impl App {
             split_clone_edit: std::ptr::null_mut(),
             split_syncing: false,
             pane_hdr_hover: None,
+            pane_switch_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
             split_hdr: split::HeaderState::default(),
@@ -793,11 +811,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             status: Status::empty(),
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
-            search_mode: text::SearchMode::Normal,
-            dot_matches_newline: false,
             in_selection: false,
-            find_history: Vec::new(),
-            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
@@ -830,6 +844,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             split_clone_edit: std::ptr::null_mut(),
             split_syncing: false,
             pane_hdr_hover: None,
+            pane_switch_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
             split_hdr: split::HeaderState::default(),
@@ -898,6 +913,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             return None;
         }
         a.hwnd = hwnd;
+        ipc::mark_window(hwnd);
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
@@ -953,11 +969,14 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
         // An update can leave an old icon on the user's file types (issue #138).
-        std::thread::spawn(|| {
-            if let Ok(exe) = std::env::current_exe() {
-                assoc::fix_file_icons(&exe);
-            }
-        });
+        // A portable copy writes nothing to the registry on its own.
+        if !crate::portable::on() {
+            std::thread::spawn(|| {
+                if let Ok(exe) = std::env::current_exe() {
+                    assoc::fix_file_icons(&exe);
+                }
+            });
+        }
         if a.settings.autosave {
             a.adopt_orphaned_sessions();
             a.restore_session();
@@ -1017,6 +1036,7 @@ fn accel_list(global: bool) -> Vec<(u8, u16, u16)> {
             (c, VK_NEXT, IDM_NEXT_TAB),
             (c, VK_PRIOR, IDM_PREV_TAB),
             (c, b'F' as u16, IDM_FIND),
+            (cs, b'F' as u16, IDM_FIND_IN_FILES),
             (c, b'H' as u16, IDM_REPLACE),
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
@@ -1106,6 +1126,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_CLEAR_CANVAS, tr.edit_clear_canvas);
         sep(edit);
         add(edit, IDM_FIND, tr.edit_find);
+        add(edit, IDM_FIND_IN_FILES, tr.edit_find_in_files);
         add(edit, IDM_FIND_NEXT, tr.edit_find_next);
         add(edit, IDM_FIND_PREV, tr.edit_find_prev);
         add(edit, IDM_REPLACE, tr.edit_replace);
@@ -1190,15 +1211,20 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
         add(lang_menu, IDM_LANG_AUTO, tr.settings_lang_auto);
-        add(lang_menu, IDM_LANG_EN, tr.settings_lang_en);
-        add(lang_menu, IDM_LANG_ZH_CN, tr.settings_lang_zh_cn);
+        for (id, (_, name)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
+            add(lang_menu, id, name);
+        }
         let lw = wide(tr.settings_language);
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
+        add(toolbar_menu, IDM_TOOLBAR_COMMAND_SEARCH, tr.toolbar_btn_command_search);
+        add(toolbar_menu, IDM_TOOLBAR_WORD_WRAP, tr.toolbar_btn_word_wrap);
         add(toolbar_menu, IDM_TOOLBAR_AUTO_COMPLETE, tr.toolbar_btn_auto_complete);
         add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
+        add(toolbar_menu, IDM_TOOLBAR_FOLDER_PANE, tr.toolbar_btn_folder_pane);
+        add(toolbar_menu, IDM_TOOLBAR_PREVIEW, tr.toolbar_btn_preview);
         let tw = wide(tr.settings_toolbar_buttons);
         AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
@@ -1226,7 +1252,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
         add(settings, IDM_FILE_ASSOC, tr.settings_file_assoc);
         sep(settings);
-        add(settings, IDM_ABOUT, &format!("{} {APP_NAME}", tr.settings_about_prefix));
+        add(settings, IDM_ABOUT, &tr.settings_about.replace("{app}", APP_NAME));
         ([file, edit, view, settings], recent)
     }
 }
@@ -1339,6 +1365,10 @@ impl App {
             for d in &self.docs {
                 SendMessageW(d.edit, WM_SETFONT, self.font as usize, 1);
                 set_tab_stops(d.edit, self.settings.tab_width);
+            }
+            if !self.split_clone_edit.is_null() {
+                SendMessageW(self.split_clone_edit, WM_SETFONT, self.font as usize, 1);
+                set_tab_stops(self.split_clone_edit, self.settings.tab_width);
             }
         }
         self.layout();
@@ -1521,6 +1551,7 @@ impl App {
             if ch >= 0 {
                 let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                 self.doc_mut().bookmarks.toggle(file_line);
+                self.schedule_autosave();
                 SetFocus(e);
                 SendMessageW(e, EM_SETSEL, ch as usize, ch as isize);
                 SendMessageW(e, EM_SCROLLCARET, 0, 0);
@@ -1554,8 +1585,22 @@ impl App {
             let g = self.gate();
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let mut hdwp = BeginDeferWindowPos(12);
+            let mut hdwp = BeginDeferWindowPos(13);
+            // The style, not IsWindowVisible: that is false while the main window is hidden.
+            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
+            let main = self.hwnd;
             let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
+                // Already there: SWP_NOCOPYBITS would repaint the whole view for a
+                // layout that moves nothing (a click in the other split pane).
+                let shown = styled(h);
+                if (shown || f & SWP_SHOWWINDOW == 0) && (!shown || f & SWP_HIDEWINDOW == 0) {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(h, &mut r);
+                    MapWindowPoints(std::ptr::null_mut(), main, (&mut r as *mut RECT).cast(), 2);
+                    if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, ht) {
+                        return;
+                    }
+                }
                 if !hdwp.is_null() {
                     hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
                 } else {
@@ -1563,24 +1608,30 @@ impl App {
                 }
             };
 
-            // The style, not IsWindowVisible: that is false while the main window is hidden.
-            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
-            let (fbox, results) = (self.explorer.filter_edit, self.explorer.results);
+            let (fbox, pbox, results) = (self.explorer.filter_edit, self.explorer.pattern_edit, self.explorer.results);
             if pane > 0 && !tree.is_null() {
-                let hdr = self.chrome.pane_header_height() + self.chrome.pane_filter_height();
-                let (_, er, _) = self.chrome.pane_filter_parts(&self.pane_filter_rect());
-                if !fbox.is_null() {
-                    defer(fbox, er.left, er.top, (er.right - er.left).max(0), (er.bottom - er.top).max(0), flags | SWP_SHOWWINDOW);
+                let hdr = self.pane_filter_rect().bottom - top;
+                let [switch, first, second] = self.pane_filter_rows();
+                for (h, row) in [(fbox, first), (pbox, second)] {
+                    if h.is_null() {
+                        continue;
+                    }
+                    let (_, er, _) = self.chrome.pane_filter_parts(&row);
+                    let show = if row.bottom > row.top { SWP_SHOWWINDOW } else if styled(h) { SWP_HIDEWINDOW } else { 0 };
+                    defer(h, er.left, er.top, (er.right - er.left).max(0), (er.bottom - er.top).max(0), flags | show);
                 }
+                let toggles = self.chrome.pane_switch_parts(&switch);
+                self.explorer.place_toggle_tips(if self.explorer.text_mode() { [toggles[2].1, toggles[3].1] } else { [std::mem::zeroed(); 2] });
                 // The tree and the filter view share one place; the filter state picks the one that shows.
                 let (show, hide) = if self.explorer.filter_active() { (results, tree) } else { (tree, results) };
                 defer(show, 0, top + hdr, pane, (height - hdr).max(0), flags | SWP_SHOWWINDOW);
                 if !hide.is_null() {
                     defer(hide, 0, top + hdr, pane, (height - hdr).max(0), flags | if styled(hide) { SWP_HIDEWINDOW } else { 0 });
                 }
-            } else if styled(tree) || styled(fbox) || styled(results) {
+            } else if styled(tree) || styled(fbox) || styled(pbox) || styled(results) {
                 let focus = GetFocus();
-                for h in [tree, results, fbox] {
+                self.explorer.place_toggle_tips([std::mem::zeroed(); 2]);
+                for h in [tree, results, fbox, pbox] {
                     if !h.is_null() {
                         ShowWindow(h, SW_HIDE);
                     }
@@ -1683,6 +1734,7 @@ impl App {
             if !edit.is_null() {
                 self.pad_edit(edit);
             }
+            self.pad_edit(self.split_clone_edit);
             if self.view_split.is_multi() {
                 for &tab_idx in self.view_split.panes() {
                     if tab_idx != self.cur && tab_idx < self.docs.len() && !self.docs[tab_idx].edit.is_null() {
@@ -1763,34 +1815,98 @@ impl App {
         RECT { left: 0, top, right: w, bottom: if w > 0 { top + self.chrome.pane_header_height() } else { top } }
     }
 
-    /// The filter row under the pane header.
-    fn pane_filter_rect(&self) -> RECT {
+    /// The rows under the pane header: the switch between names and text, the box,
+    /// and the box of the file names, which is empty in names mode.
+    fn pane_filter_rows(&self) -> [RECT; 3] {
         let h = self.pane_header_rect();
-        let fh = if h.right > h.left { self.chrome.pane_filter_height() } else { 0 };
-        RECT { left: h.left, top: h.bottom, right: h.right, bottom: h.bottom + fh }
+        let on = h.right > h.left;
+        let row = self.chrome.pane_filter_height();
+        let mut top = h.bottom;
+        [(on, self.chrome.pane_switch_height()), (on, row), (on && self.explorer.text_mode(), row)].map(|(shows, height)| {
+            let r = RECT { left: h.left, top, right: h.right, bottom: top + if shows { height } else { 0 } };
+            top = r.bottom;
+            r
+        })
+    }
+
+    /// All rows of the filter under the pane header.
+    fn pane_filter_rect(&self) -> RECT {
+        let [first, _, last] = self.pane_filter_rows();
+        RECT { bottom: last.bottom, ..first }
     }
 
     fn paint_pane_filter(&mut self, hdc: HDC) {
-        let r = self.pane_filter_rect();
-        if r.right > r.left && r.bottom > r.top {
-            let f = self.explorer.filter_edit;
-            let has_text = !f.is_null() && unsafe { GetWindowTextLengthW(f) } > 0;
-            let focused = !f.is_null() && unsafe { GetFocus() } == f;
-            self.chrome.paint_pane_filter(hdc, &r, has_text, focused);
+        let [switch, first, second] = self.pane_filter_rows();
+        if switch.right <= switch.left {
+            return;
         }
+        let s = &self.settings;
+        let look = chrome::SwitchLook { text: self.explorer.text_mode(), case: s.files_match_case, regex: s.files_regex, hover: self.pane_switch_hover };
+        self.chrome.paint_pane_switch(hdc, &switch, look);
+        for (row, f, pattern) in [(first, self.explorer.filter_edit, false), (second, self.explorer.pattern_edit, true)] {
+            if row.bottom > row.top {
+                let has_text = !f.is_null() && unsafe { GetWindowTextLengthW(f) } > 0;
+                let focused = !f.is_null() && unsafe { GetFocus() } == f;
+                self.chrome.paint_pane_filter(hdc, &row, has_text, focused, pattern);
+            }
+        }
+    }
+
+    /// A click on the rows of the filter. false = it was elsewhere.
+    fn pane_filter_down(&mut self, x: i32, y: i32) -> bool {
+        let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        let [switch, first, second] = self.pane_filter_rows();
+        if inside(&switch) {
+            if let Some(part) = self.chrome.pane_switch_hit(&switch, self.explorer.text_mode(), x, y) {
+                self.pane_switch(part);
+                unsafe { SetFocus(self.explorer.filter_edit) };
+            }
+            return true;
+        }
+        for (row, edit) in [(first, self.explorer.filter_edit), (second, self.explorer.pattern_edit)] {
+            if !inside(&row) {
+                continue;
+            }
+            let (_, _, clear) = self.chrome.pane_filter_parts(&row);
+            unsafe {
+                if inside(&clear) && GetWindowTextLengthW(edit) > 0 {
+                    if edit == self.explorer.filter_edit {
+                        KillTimer(self.hwnd, FILTER_TIMER);
+                        self.explorer.clear_filter();
+                    } else {
+                        dialogs::set_text(edit, "");
+                    }
+                }
+                SetFocus(edit);
+                InvalidateRect(self.hwnd, &row, 0);
+            }
+            return true;
+        }
+        false
     }
 
     /// Filter now, without waiting for the debounce timer.
     pub(super) fn flush_filter(&mut self) {
         unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
-        self.explorer.start_filter();
+        self.run_filter(false);
     }
 
-    /// A key that the filter box gave to the app.
-    fn filter_key(&mut self, vk: u16) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
-        let has_text = !self.explorer.filter_text().trim().is_empty();
+    /// A key that a box of the pane gave to the app. false = the key is not for us.
+    fn filter_key(&mut self, vk: u16, from: HWND) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
+        let text_mode = self.explorer.text_mode();
+        let has_text = if text_mode { !self.explorer.filter_text().is_empty() } else { !self.explorer.filter_text().trim().is_empty() };
         match vk {
+            VK_TAB if text_mode => {
+                let other = if from == self.explorer.filter_edit { self.explorer.pattern_edit } else { self.explorer.filter_edit };
+                unsafe {
+                    SetFocus(other);
+                    SendMessageW(other, EM_SETSEL, 0, -1);
+                }
+            }
+            0x43 if text_mode => self.pane_switch(chrome::PaneSwitch::Case), // Alt+C
+            0x52 if text_mode => self.pane_switch(chrome::PaneSwitch::Regex), // Alt+R
+            VK_TAB | 0x43 | 0x52 => return false,
             VK_ESCAPE if has_text || self.explorer.filter_active() => {
                 unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
                 self.explorer.clear_filter();
@@ -1806,6 +1922,14 @@ impl App {
             VK_DOWN => unsafe {
                 SetFocus(self.explorer.hwnd);
             },
+            VK_RETURN if has_text && text_mode => {
+                // Enter starts a new search at once. When it is the one that shows, it opens the first match.
+                let current = self.explorer.text_current(&self.files_query());
+                self.flush_filter();
+                if let Some(h) = self.explorer.first_hit().filter(|_| current) {
+                    self.open_hit(&h);
+                }
+            }
             VK_RETURN if has_text => {
                 self.flush_filter();
                 if let Some(p) = self.explorer.first_match() {
@@ -1814,6 +1938,7 @@ impl App {
             }
             _ => {}
         }
+        true
     }
 
     fn paint_pane_header(&mut self, hdc: HDC) {
@@ -1890,6 +2015,7 @@ impl App {
     }
 
     fn apply_split_visibility(&mut self) {
+        self.schedule_autosave();
         // A pane went: its header hover, press and preview go too.
         self.split_hdr.clamp(if self.view_split.is_open() { self.view_split.pane_count() } else { 0 });
         let md_live = self.view_split.is_markdown_live();
@@ -2332,10 +2458,11 @@ impl App {
     }
 
     fn ensure_split_clone_edit(&mut self) {
-        self.destroy_split_clone_edit();
         let text = get_edit_text(self.edit());
         let zoom = self.doc().zoom;
         let clone = self.make_edit(&text, (0, 0), false, zoom);
+        // The old one goes after the new one is ready: no empty pane in between.
+        self.destroy_split_clone_edit();
         self.split_clone_edit = clone;
         unsafe {
             SendMessageW(clone, EM_SETREADONLY, self.view_only() as usize, 0);
@@ -2363,7 +2490,7 @@ impl App {
                 SendMessageW(dst, EM_LINESCROLL, 0, (top_line - cur_top) as isize);
             }
             SendMessageW(dst, WM_SETREDRAW, 1, 0);
-            InvalidateRect(dst, std::ptr::null(), 1);
+            InvalidateRect(dst, std::ptr::null(), 0);
             if from_right {
                 SendMessageW(dst, EM_SETMODIFY, 1, 0);
             }
@@ -2386,6 +2513,7 @@ impl App {
         if !self.view_split.is_markdown_live() && (self.view_only() || !self.live_preview_fits(self.cur)) {
             return;
         }
+        self.schedule_autosave();
         self.destroy_split_clone_edit();
         let turning_on = self.view_split.toggle_markdown_live();
         if turning_on {
@@ -2549,7 +2677,7 @@ impl App {
             Some(if !self.table_view().is_null() { ModeButton::ViewRaw } else { ModeButton::ViewTable })
         } else if doc_kind == DocKind::Rtf {
             Some(if !self.preview().is_null() { ModeButton::ViewRaw } else { ModeButton::MarkdownPreview })
-        } else if md || org_doc {
+        } else if (md || org_doc) && self.settings.show_preview_btn {
             Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
         } else {
             None
@@ -2557,12 +2685,14 @@ impl App {
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
         self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
+        self.chrome.command_search = self.settings.show_command_search_btn;
+        self.chrome.word_wrap = (self.settings.show_word_wrap_btn && !self.overlay_active()).then_some(self.settings.wrap);
         self.chrome.split_active = self.view_split.is_open();
         self.chrome.split_btn = self.settings.show_split_btn;
         self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
-        self.chrome.pane = Some(self.pane_on());
+        self.chrome.pane = self.settings.show_pane_btn.then(|| self.pane_on());
         self.chrome.layout(w, self.docs.len(), self.cur)
     }
 
@@ -2621,6 +2751,25 @@ impl App {
         ti.uId = CHROME_TIP_ID;
         ti.lpszText = -1isize as *mut u16; // LPSTR_TEXTCALLBACKW
         ti
+    }
+
+    /// The fonts of the DPI and the language, and all that is measured with them.
+    fn set_ui_fonts(&mut self) {
+        self.chrome.set_dpi(self.dpi);
+        self.style_chrome_tip();
+        self.status.set_dpi(self.dpi);
+        self.explorer.set_dpi(self.dpi);
+        for d in &self.docs {
+            if !d.table_view.is_null() {
+                table_view::set_dpi(d.table_view, self.dpi);
+            }
+            if !d.pdf_view.is_null() {
+                pdf_view::set_dpi(d.pdf_view, self.dpi);
+            }
+            if !d.image_view.is_null() {
+                unsafe { InvalidateRect(d.image_view, std::ptr::null(), 0) };
+            }
+        }
     }
 
     /// The look of the chrome tooltip: line 2 wraps at CHROME_TIP_WIDTH (scaled
@@ -2763,18 +2912,20 @@ impl App {
         let m = self.modified();
         let t = format!("{}{} - {APP_NAME}", if m { "*" } else { "" }, self.tab_title(self.cur));
         if t != self.shown_title {
+            // Only the unsaved mark changed: the text needs no paint.
+            let renamed = t.trim_start_matches('*') != self.shown_title.trim_start_matches('*');
             dialogs::set_text(self.hwnd, &t);
             self.shown_title = t;
             self.invalidate_chrome();
             self.invalidate_split_panes();
             // Save as or a rename to HTML, XML or Markdown: `-->` is no arrow there.
-            if self.arrows_for(self.edit()) {
+            if renamed && self.arrows_for(self.edit()) {
                 unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
             }
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
-        if self.overpaint_on() != self.colored_painted {
+        if self.layers_on() != self.colored_painted {
             unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
         }
     }
@@ -3223,27 +3374,28 @@ impl App {
             return;
         }
         self.set_message("");
-        let files = |n: u32| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+        let tr = crate::i18n::tr();
+        let count = |n: u32, one: &str, many: &str| if n == 1 { one } else { many }.replace("{n}", &n.to_string()).replace("{app}", APP_NAME);
         let text = match result {
-            None => "Couldn't import Notepad's pinned files.".to_string(),
+            None => tr.pins_failed.to_string(),
             Some(t) => {
                 let mut lines = Vec::new();
                 if t.pinned > 0 {
-                    lines.push(format!("Pinned {} from Notepad. Right-click {APP_NAME} on the taskbar to see them.", files(t.pinned)));
+                    lines.push(count(t.pinned, tr.pins_done_one, tr.pins_done_many));
                 }
                 if t.already > 0 {
-                    lines.push(format!("{} already pinned.", files(t.already)));
+                    lines.push(count(t.already, tr.pins_already_one, tr.pins_already_many));
                 }
                 if t.missing > 0 {
-                    lines.push(format!("Skipped {} that no longer exist where Notepad last saw them (moved, deleted, or on a drive that isn't connected).", files(t.missing)));
+                    lines.push(count(t.missing, tr.pins_missing_one, tr.pins_missing_many));
                 }
                 if lines.is_empty() {
-                    lines.push("Notepad has no pinned files.".into());
+                    lines.push(tr.pins_none.into());
                 }
                 lines.join("\n\n")
             }
         };
-        let tr = crate::i18n::tr(); dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
+        dialogs::message_box(self.hwnd, tr.dlg_import_pins_title, &text, &[(tr.dlg_ok, IDOK)]);
     }
 
     fn sync_update_menu_dot(&mut self) {
@@ -3290,7 +3442,7 @@ impl App {
             (Available { version, tag, url }, true) => {
                 self.update_available = true;
                 self.sync_update_menu_dot();
-                let text = format!("{APP_NAME} {version} {} {current}.\n\n{}", tr.msg_update_avail_1, tr.msg_update_avail_2);
+                let text = format!("{}\n\n{}", tr.msg_update_avail_1.replace("{app}", APP_NAME).replace("{new}", &version).replace("{current}", current), tr.msg_update_avail_2);
                 if dialogs::message_box_with_link(
                     self.hwnd,
                     tr.dlg_update_avail_title,
@@ -3686,6 +3838,7 @@ impl App {
             return;
         }
         let total_docs = self.docs.len();
+        let live = self.view_split.is_markdown_live();
         let mut tabs = Vec::with_capacity(total_docs);
         let mut dirty_buffers = Vec::new();
         let mut pending: Vec<(usize, u64)> = Vec::new();
@@ -3719,6 +3872,7 @@ impl App {
                     first_visible_line,
                     buffer_file,
                     stamp: d.disk_stamp,
+                    view: d.view_state(live),
                 });
             }
             let _ = idx;
@@ -3734,6 +3888,8 @@ impl App {
         } else {
             let snap = session::SessionSnapshot {
                 active_tab: self.cur.min(tabs.len().saturating_sub(1)),
+                // With one tab at most the list skips none, so the numbers are the tabs.
+                split: self.view_split.snapshot(),
                 tabs,
             };
             session::save_snapshot_to(dir, &snap, &dirty_buffers)
@@ -3775,6 +3931,8 @@ impl App {
         let mut restored_scrolls: Vec<(usize, usize)> = Vec::new();
         // The tab to show. A tab that does not come back moves the numbers of the next ones.
         let mut active = 0usize;
+        // The tab of each saved one, by its editor: the numbers move while tabs open.
+        let mut came_back: Vec<Option<HWND>> = vec![None; snap.tabs.len()];
         for (k, t) in snap.tabs.iter().enumerate() {
             if let Some(ref bfile) = t.buffer_file {
                 if let Some(content) = session::read_buffer(&dir, bfile) {
@@ -3818,6 +3976,7 @@ impl App {
                         self.set_binary_readonly();
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3847,6 +4006,7 @@ impl App {
                         self.next_session_id = t.id.wrapping_add(1);
                     }
                     restored_scrolls.push((self.cur, t.first_visible_line));
+                    came_back[k] = Some(self.edit());
                     restored += 1;
                     if k <= snap.active_tab {
                         active = self.cur;
@@ -3855,7 +4015,26 @@ impl App {
             }
         }
         if restored > 0 {
+            // An empty tab is not kept, but a split pane that showed one needs it.
+            for &p in snap.split.iter().flat_map(|s| &s.panes) {
+                if snap.tabs.get(p).is_some_and(|t| t.path.is_none() && t.buffer_file.is_none()) && came_back[p].is_none() {
+                    self.new_tab();
+                    came_back[p] = Some(self.edit());
+                    if p == snap.active_tab {
+                        active = self.cur;
+                    }
+                }
+            }
+            let at = |a: &App, k: usize| came_back.get(k).copied().flatten().and_then(|e| a.docs.iter().position(|d| d.edit == e));
+            for (k, t) in snap.tabs.iter().enumerate() {
+                if let Some(i) = at(self, k) {
+                    self.restore_tab_state(i, &t.view);
+                }
+            }
             self.switch_to(active);
+            if let Some(s) = &snap.split {
+                self.restore_split(s, s.panes.iter().map(|&p| at(self, p)).collect());
+            }
             for (tab_idx, first_line) in restored_scrolls {
                 if first_line > 0 && tab_idx < self.docs.len() {
                     let e = self.docs[tab_idx].edit;
@@ -3874,13 +4053,71 @@ impl App {
         }
     }
 
+    /// The zoom, bookmarks, Follow tail and preview of tab `i` from the session.
+    fn restore_tab_state(&mut self, i: usize, v: &session::TabState) {
+        let e = self.docs[i].edit;
+        if let Some(z) = v.zoom.filter(|&z| z != self.docs[i].zoom) {
+            self.docs[i].zoom = z;
+            unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+            self.pad_edit(e);
+            let p = self.docs[i].preview;
+            if !p.is_null() {
+                unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(p);
+            }
+        }
+        // The file can be shorter now.
+        let lines = unsafe { SendMessageW(e, EM_GETFILELINECOUNT, 0, 0) }.max(1) as usize;
+        let kept: Vec<usize> = v.bookmarks.iter().copied().filter(|&l| l < lines).collect();
+        self.docs[i].bookmarks = bookmarks::Bookmarks::from_line_numbers(&kept);
+        if v.follow_tail && self.docs[i].path.is_some() {
+            self.docs[i].follow_tail = true;
+            unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
+        }
+        table_view::restore_view(self.docs[i].table_view, &v.table);
+        if v.preview && self.docs[i].preview.is_null() && self.live_preview_fits(i) {
+            self.switch_to(i);
+            self.set_preview(true);
+        }
+    }
+
+    /// The split view of the session; `panes` are its tabs as they came back.
+    fn restore_split(&mut self, s: &session::SplitSnap, panes: Vec<Option<usize>>) {
+        match s.mode.as_str() {
+            "markdown" => self.toggle_markdown_live_split(),
+            "same" => {
+                self.view_split.mode = split::SplitMode::SameDoc;
+                self.ensure_split_clone_edit();
+                self.apply_split_visibility();
+            }
+            name => {
+                let Some(layout) = split::SplitLayout::from_name(name) else { return };
+                let all = panes.iter().all(Option::is_some);
+                let active = panes.get(s.active_pane).copied().flatten().unwrap_or(self.cur);
+                let panes: Vec<usize> = panes.into_iter().flatten().collect();
+                let Some(at) = panes.iter().position(|&p| p == active) else { return };
+                self.cur = active;
+                self.view_split.set_multi_layout(layout, panes, at);
+                if all {
+                    self.view_split.restore_ratios(&s.ratios);
+                }
+                self.apply_split_visibility();
+                unsafe { SetFocus(self.view()) };
+                return;
+            }
+        }
+        self.view_split.restore_ratios(&s.ratios);
+        self.layout();
+    }
+
     fn new_tab(&mut self) {
-        let edit = self.make_edit(&[], (0, 0), false, 100);
+        let zoom = self.settings.zoom;
+        let edit = self.make_edit(&[], (0, 0), false, zoom);
         let mut hist = undo::History::default();
         hist.reset();
         let session_id = self.alloc_session_id();
         let indent = self.default_indent();
-        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom: 100, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
+        self.docs.push(Doc { edit, kind: DocKind::Text, preview: std::ptr::null_mut(), image_view: std::ptr::null_mut(), image_kind: None, table_view: std::ptr::null_mut(), pdf_view: std::ptr::null_mut(), docx_doc: None, image_hex_readonly: false, binary_readonly: false, gate: std::ptr::null_mut(), pending_gate: None, large_mode: false, encoding: Encoding::Utf8, path: None, zoom, details: Vec::new(), shadow: Vec::new(), hist, bookmarks: bookmarks::Bookmarks::default(), brackets: None, disk_stamp: None, follow_tail: false, rev: 0, session_id, saved_session_rev: 0, saved_top_line: None, indent, indent_source: IndentSource::Default, indent_rev: 0, ec: Default::default(), pmap: Default::default() });
         self.switch_to(self.docs.len() - 1);
         self.schedule_autosave();
     }
@@ -4099,6 +4336,33 @@ impl App {
         // old scroll-to-caret behaviour there; restore only on a real change.
         let saved_top = if prev_cur == i { None } else { self.docs[i].saved_top_line };
         unsafe {
+            self.layout();
+            if !md_live {
+                // The scrollbars settle while the view is still hidden.
+                self.fit_scrollbars();
+            }
+            // Hidden too: a scroll of a shown editor moves the pixels of the tab before,
+            // which are still on the screen.
+            self.restore_top_line(saved_top);
+            if md_live {
+                ShowWindow(self.edit(), SW_SHOW);
+                if !self.preview().is_null() {
+                    ShowWindow(self.preview(), SW_SHOW);
+                }
+                self.render_preview(self.cur);
+                SetFocus(self.edit());
+            } else {
+                ShowWindow(self.view(), SW_SHOW);
+                for &tab_idx in self.view_split.panes() {
+                    let v = self.doc_view(tab_idx);
+                    if !v.is_null() {
+                        ShowWindow(v, SW_SHOW);
+                    }
+                }
+                SetFocus(self.view());
+            }
+            // The old view goes after the new one is in place: the window
+            // never shows the bare area between two tabs.
             for (k, d) in self.docs.iter().enumerate() {
                 let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
                 let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
@@ -4109,41 +4373,21 @@ impl App {
                 if (k != i && !in_multi) || has_overlay {
                     ShowWindow(d.edit, SW_HIDE);
                 }
-                if k != i && !d.preview.is_null() {
+                if k != i && !in_multi && !d.preview.is_null() {
                     ShowWindow(d.preview, SW_HIDE);
                 }
-                if k != i && !d.image_view.is_null() {
+                if k != i && !in_multi && !d.image_view.is_null() {
                     ShowWindow(d.image_view, SW_HIDE);
                 }
-                if k != i && !d.table_view.is_null() {
+                if k != i && !in_multi && !d.table_view.is_null() {
                     ShowWindow(d.table_view, SW_HIDE);
                 }
-                if k != i && !d.pdf_view.is_null() {
+                if k != i && !in_multi && !d.pdf_view.is_null() {
                     ShowWindow(d.pdf_view, SW_HIDE);
                 }
-                if k != i && !d.gate.is_null() {
+                if k != i && !in_multi && !d.gate.is_null() {
                     ShowWindow(d.gate, SW_HIDE);
                 }
-            }
-            self.layout();
-            if self.view_split.is_markdown_live() {
-                ShowWindow(self.edit(), SW_SHOW);
-                if !self.preview().is_null() {
-                    ShowWindow(self.preview(), SW_SHOW);
-                }
-                self.render_preview(self.cur);
-                self.restore_top_line(saved_top);
-                SetFocus(self.edit());
-            } else {
-                ShowWindow(self.view(), SW_SHOW);
-                for &tab_idx in self.view_split.panes() {
-                    let v = self.doc_view(tab_idx);
-                    if !v.is_null() {
-                        ShowWindow(v, SW_SHOW);
-                    }
-                }
-                self.restore_top_line(saved_top);
-                SetFocus(self.view());
             }
         }
         self.fit_scrollbars();
@@ -4188,7 +4432,8 @@ impl App {
         }
         let d = self.docs.remove(i);
         session::cleanup_buffer(&self.session_dir, &session::buffer_filename(d.session_id));
-        unsafe {
+        // Its windows go after the next tab shows (below).
+        let destroy = |d: Doc| unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
                 DestroyWindow(d.preview);
@@ -4205,13 +4450,14 @@ impl App {
             if !d.gate.is_null() {
                 DestroyWindow(d.gate);
             }
-        }
+        };
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.view_split.on_tab_closed(i, self.docs.len(), next);
         if let Some(t) = snap {
             self.closed_tabs.push(t);
         }
         self.switch_to(next);
+        destroy(d);
         self.schedule_autosave();
         true
     }
@@ -4255,7 +4501,7 @@ impl App {
     fn quit(&mut self) {
         self.flush_pending_shell_recent();
         self.save_placement();
-        self.settings.save();
+        self.store_settings();
         unsafe { DestroyWindow(self.hwnd) };
     }
 
@@ -4273,6 +4519,8 @@ impl App {
     pub(super) fn ensure_explorer(&mut self) {
         if self.explorer.hwnd.is_null() {
             self.explorer = Explorer::create(self.hwnd, TREE_ID, self.dpi, self.settings.show_hidden);
+            self.explorer.set_text_mode(self.settings.files_text);
+            dialogs::set_text(self.explorer.pattern_edit, &self.settings.files_pattern);
         }
     }
 
@@ -4295,6 +4543,7 @@ impl App {
         if let Some(root) = self.pending_startup_root.take() {
             self.ensure_explorer();
             self.explorer.set_root(Some(root));
+            self.explorer.reopen_folders(&self.settings.open_folders);
             self.relayout();
         }
         if self.pending_startup_follow {
@@ -4306,7 +4555,8 @@ impl App {
         }
         // Once: Notepad's recent files seed File > Recent files. The flag is set
         // before the run, so a child that fails or crashes is not run again.
-        if !settings::recent_imported() {
+        // Not in portable mode: the lists of this PC stay on this PC.
+        if !crate::portable::on() && !settings::recent_imported() {
             settings::set_recent_imported();
             jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
         }
@@ -4315,6 +4565,11 @@ impl App {
         let existing_recent = settings::recent();
         if !existing_recent.is_empty() {
             seed_shell_recent(existing_recent);
+        }
+        // Once in a run, not again for each File > New window.
+        if crate::portable::memory_only() && !std::env::args().any(|a| a == "--new-window") {
+            let dir = crate::portable::dir().map(|d| d.display().to_string()).unwrap_or_default();
+            self.error(&i18n::tr().msg_portable_readonly.replace("{app}", APP_NAME).replace("{path}", &dir));
         }
     }
 
@@ -4328,6 +4583,7 @@ impl App {
         if on == !self.preview().is_null() {
             return;
         }
+        self.schedule_autosave();
         unsafe {
             if on {
                 // Find and Replace act on the hidden text: close them.
@@ -4567,7 +4823,7 @@ impl App {
             use std::io::Read;
             let _ = f.take(65536).read_to_end(&mut buf);
         } else {
-            self.error(&format!("Could not read {path}"));
+            self.error(&i18n::tr().msg_cannot_read.replace("{path}", path));
             return false;
         }
         self.clear_image_and_gate();
@@ -4704,7 +4960,7 @@ impl App {
                 if std::path::Path::new(&p).is_file() {
                     self.open_path(&p, None);
                 } else {
-                    self.error(&format!("Cannot find the {p} file."));
+                    self.error(&i18n::tr().msg_file_not_found.replace("{path}", &p));
                 }
             }
             markdown::Target::Details(n) => {
@@ -4721,11 +4977,23 @@ impl App {
 
     // ------------------------------------------------------------ view
 
+    /// The user set the zoom of the active tab. New text tabs start with it;
+    /// the settings are written when the window closes, not at each wheel step.
     fn set_zoom(&mut self, pct: i32) {
-        let z = pct.clamp(10, 500);
+        // A table and a gate have no zoom, and the text behind them does not show.
+        if !self.table_view().is_null() || !self.gate().is_null() {
+            return;
+        }
+        let z = pct.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+        self.settings.zoom = z;
+        self.schedule_autosave();
         self.doc_mut().zoom = z;
-        unsafe { SendMessageW(self.edit(), EM_SETZOOM, z as usize, 100) };
-        self.pad_edit(self.edit());
+        for e in [self.edit(), self.split_clone_edit] {
+            if !e.is_null() {
+                unsafe { SendMessageW(e, EM_SETZOOM, z as usize, 100) };
+                self.pad_edit(e);
+            }
+        }
         let p = self.preview();
         if !p.is_null() {
             unsafe { SendMessageW(p, EM_SETZOOM, z as usize, 100) };
@@ -4740,15 +5008,27 @@ impl App {
     }
 
     /// The control zooms itself on Ctrl+wheel; read back what it chose, and
-    /// give the tab's other control (editor or preview) the same zoom.
-    fn sync_zoom(&mut self) {
+    /// give the tab's other controls (editor, preview, second pane) the same zoom.
+    /// `from` is the control under the pointer: it can be in another split pane.
+    fn sync_zoom(&mut self, from: HWND) {
         let (mut num, mut den) = (0i32, 0i32);
-        unsafe { SendMessageW(self.view(), EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
-        self.set_zoom(if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 });
+        unsafe { SendMessageW(from, EM_GETZOOM, &mut num as *mut i32 as usize, &mut den as *mut i32 as isize) };
+        let z = if num > 0 && den > 0 { (num * 100 + den / 2) / den } else { 100 };
+        match self.docs.iter().position(|d| d.edit == from || d.preview == from) {
+            Some(i) if i != self.cur => {
+                let z = z.clamp(settings::ZOOM_MIN, settings::ZOOM_MAX);
+                self.settings.zoom = z;
+                self.docs[i].zoom = z;
+                self.schedule_autosave();
+                self.pad_edit(from);
+            }
+            _ => self.set_zoom(z),
+        }
     }
 
     fn toggle_wrap(&mut self) {
         self.settings.wrap = !self.settings.wrap;
+        let mut olds = Vec::with_capacity(self.docs.len());
         for i in 0..self.docs.len() {
             let old = self.docs[i].edit;
             let content = get_edit_text(old);
@@ -4757,9 +5037,19 @@ impl App {
             let edit = self.make_edit(&content, (s as usize, e as usize), self.doc_modified(i), self.docs[i].zoom);
             self.docs[i].edit = edit;
             self.docs[i].saved_top_line = None;
-            unsafe { DestroyWindow(old) };
+            unsafe {
+                // A hex or binary view stays read-only.
+                if GetWindowLongW(old, GWL_STYLE) as u32 & ES_READONLY as u32 != 0 {
+                    SendMessageW(edit, EM_SETREADONLY, 1, 0);
+                }
+            }
+            olds.push(old);
         }
         self.switch_to(self.cur);
+        // The old editors stay on the screen until the new ones are in place.
+        for old in olds {
+            unsafe { DestroyWindow(old) };
+        }
     }
 
     fn choose_font(&mut self) {
@@ -4807,39 +5097,50 @@ impl App {
         }
         self.explorer.apply_theme();
         self.style_chrome_tip();
-        for i in 0..self.docs.len() {
-            let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
-            theme::apply_control(edit, "DarkMode_Explorer");
-            if !preview.is_null() {
-                theme::apply_control(preview, "DarkMode_Explorer");
-                self.pad_edit(preview);
-                self.render_preview(i);
-            }
-            let d = &self.docs[i];
-            if !d.table_view.is_null() {
-                table_view::retheme(d.table_view);
-            }
-            if !d.pdf_view.is_null() {
-                pdf_view::retheme(d.pdf_view);
-            }
-            if !d.image_view.is_null() {
-                image_view::retheme(d.image_view);
-            }
+        // The shown tabs first, then one repaint of everything, then the hidden
+        // tabs (a Markdown render each): the window never shows half a theme.
+        let shown = |a: &App, i: usize| i == a.cur || a.view_split.panes().contains(&i);
+        for i in (0..self.docs.len()).filter(|&i| shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
         }
-        // A new theme resets the control's text rect: put the inset back.
-        for k in 0..self.docs.len() {
-            self.pad_edit(self.docs[k].edit);
-            if !self.docs[k].preview.is_null() {
-                self.pad_edit(self.docs[k].preview);
-            }
+        if !self.split_clone_edit.is_null() {
+            theme::apply_control(self.split_clone_edit, "DarkMode_Explorer");
+            self.pad_edit(self.split_clone_edit);
         }
         unsafe {
             if !self.find_dlg.is_null() {
                 theme::apply_dialog(self.find_dlg);
                 RedrawWindow(self.find_dlg, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
             }
-            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
+            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE | RDW_UPDATENOW);
         }
+        for i in (0..self.docs.len()).filter(|&i| !shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
+        }
+    }
+
+    /// The controls of tab `i` in the theme of now.
+    fn retheme_tab(&mut self, i: usize) {
+        let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
+        theme::apply_control(edit, "DarkMode_Explorer");
+        if !preview.is_null() {
+            theme::apply_control(preview, "DarkMode_Explorer");
+            self.pad_edit(preview);
+            self.render_preview(i);
+        }
+        let d = &self.docs[i];
+        if !d.table_view.is_null() {
+            table_view::retheme(d.table_view);
+        }
+        if !d.pdf_view.is_null() {
+            pdf_view::retheme(d.pdf_view);
+        }
+        if !d.image_view.is_null() {
+            image_view::retheme(d.image_view);
+        }
+        // A new theme resets the control's text rect: put the inset back.
+        self.pad_edit(edit);
+        self.pad_edit(preview);
     }
 
     fn save_placement(&mut self) {
@@ -5113,9 +5414,9 @@ impl App {
             // missing from a folder that is there is removed.
             if p.parent().is_some_and(|d| d.is_dir()) {
                 settings::remove_recent(&path);
-                self.error(&format!("Cannot find the {path} file.\n\nIt was removed from the recent files."));
+                self.error(&format!("{}\n\n{}", i18n::tr().msg_file_not_found.replace("{path}", &path), i18n::tr().msg_recent_removed));
             } else {
-                self.error(&format!("Cannot find the {path} file."));
+                self.error(&i18n::tr().msg_file_not_found.replace("{path}", &path));
             }
             return;
         }
@@ -5243,8 +5544,9 @@ impl App {
             ck(IDM_OPACITY_80, self.settings.opacity == 80);
             ck(IDM_OPACITY_70, self.settings.opacity == 70);
             ck(IDM_LANG_AUTO, self.settings.language == i18n::LangPref::Auto);
-            ck(IDM_LANG_EN, self.settings.language == i18n::LangPref::En);
-            ck(IDM_LANG_ZH_CN, self.settings.language == i18n::LangPref::ZhCn);
+            for (id, (pref, _)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
+                ck(id, self.settings.language == pref);
+            }
             ck(IDM_AUTO_UPDATES, self.settings.check_updates);
             ck(IDM_AUTO_FORMAT_JSON, self.settings.format_json);
             ck(IDM_OPEN_IN_EXISTING, self.settings.open_in_existing_window);
@@ -5255,8 +5557,12 @@ impl App {
             ck(IDM_TAB_WIDTH_8, self.settings.tab_width == 8);
             ck(IDM_TOOLBAR_PIN, self.settings.show_pin_btn);
             ck(IDM_TOOLBAR_AUTO_COMPLETE, self.settings.show_auto_complete_btn);
+            ck(IDM_TOOLBAR_COMMAND_SEARCH, self.settings.show_command_search_btn);
+            ck(IDM_TOOLBAR_WORD_WRAP, self.settings.show_word_wrap_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
+            ck(IDM_TOOLBAR_FOLDER_PANE, self.settings.show_pane_btn);
+            ck(IDM_TOOLBAR_PREVIEW, self.settings.show_preview_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
             ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
             ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
@@ -5270,7 +5576,7 @@ impl App {
             // Accelerators typed in the folder pane: F5 refreshes it, Ctrl+A selects
             // the name being renamed. Neither reaches the hidden editor.
             match id {
-                IDM_TIME_DATE => return self.explorer.refresh_all(),
+                IDM_TIME_DATE => return self.refresh_pane(),
                 // In the rename box, Ctrl+Z is its own undo; the hidden editor gets nothing.
                 IDM_UNDO => {
                     let f = unsafe { GetFocus() };
@@ -5338,6 +5644,7 @@ impl App {
             match id {
                 IDM_NEW => self.new_tab(),
                 IDM_NEW_WINDOW => {
+                    self.store_settings(); // the new window starts with them
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).arg("--new-window").spawn();
                     }
@@ -5351,8 +5658,10 @@ impl App {
                 }
                 IDM_SAVE_ALL => self.save_all(),
                 IDM_PAGE_SETUP => {
+                    print::set_page(&self.settings.page);
                     if let Some(m) = print::page_setup(self.hwnd, self.settings.margins) {
                         self.settings.margins = m;
+                        self.settings.page = print::page().unwrap_or_default();
                     }
                 }
                 IDM_PRINT => self.print(true),
@@ -5499,6 +5808,7 @@ impl App {
                         self.open_find(false);
                     }
                 }
+                IDM_FIND_IN_FILES => self.find_in_files(),
                 IDM_REPLACE => self.open_find(true),
                 IDM_FIND_NEXT => {
                     self.find_next(true);
@@ -5612,12 +5922,8 @@ impl App {
                         theme::apply_opacity(hwnd, prev);
                     }
                 }
-                IDM_LANG_AUTO | IDM_LANG_EN | IDM_LANG_ZH_CN => {
-                    let pref = match id {
-                        IDM_LANG_EN => i18n::LangPref::En,
-                        IDM_LANG_ZH_CN => i18n::LangPref::ZhCn,
-                        _ => i18n::LangPref::Auto,
-                    };
+                id if id == IDM_LANG_AUTO || IDM_LANG.contains(&id) => {
+                    let pref = IDM_LANG.iter().position(|&l| l == id).map_or(i18n::LangPref::Auto, |i| i18n::CHOICES[i].0);
                     self.settings.language = pref;
                     i18n::set_language(pref);
                     for m in self.menus {
@@ -5629,8 +5935,10 @@ impl App {
                     self.menus = menus;
                     self.recent_menu = recent_menu;
                     self.sync_update_menu_dot();
-                    self.chrome.set_dpi(self.dpi);
+                    // The font follows the language, so the text is measured again.
+                    self.set_ui_fonts();
                     self.explorer.apply_strings();
+                    self.layout();
                     self.update_title();
                     self.update_status();
                     self.invalidate_chrome();
@@ -5653,11 +5961,15 @@ impl App {
                         self.clear_own_session();
                     }
                 }
-                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_COMMAND_SEARCH | IDM_TOOLBAR_WORD_WRAP | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT | IDM_TOOLBAR_FOLDER_PANE | IDM_TOOLBAR_PREVIEW => {
                     let s = &mut self.settings;
                     let flag = match id {
                         IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
                         IDM_TOOLBAR_AUTO_COMPLETE => &mut s.show_auto_complete_btn,
+                        IDM_TOOLBAR_COMMAND_SEARCH => &mut s.show_command_search_btn,
+                        IDM_TOOLBAR_WORD_WRAP => &mut s.show_word_wrap_btn,
+                        IDM_TOOLBAR_FOLDER_PANE => &mut s.show_pane_btn,
+                        IDM_TOOLBAR_PREVIEW => &mut s.show_preview_btn,
                         IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
                         _ => &mut s.show_split_btn,
                     };
@@ -5759,6 +6071,7 @@ impl App {
         let (sel_start, _) = self.sel();
         let file_line = unsafe { SendMessageW(e, EM_FILELINEFROMCHAR, sel_start, 0) }.max(0) as usize;
         self.doc_mut().bookmarks.toggle(file_line);
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 
@@ -5791,6 +6104,7 @@ impl App {
 
     fn clear_bookmarks(&mut self) {
         self.doc_mut().bookmarks.clear();
+        self.schedule_autosave();
         self.gutter.invalidate();
     }
 
@@ -5887,6 +6201,10 @@ static SHELL_RECENT_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic:
 /// worker thread makes the calls, in the order of the opens. main waits for
 /// them before the process ends (wait_shell_recent).
 fn add_to_shell_recent(path: &str) {
+    // The shell keeps its lists in the registry and in the user's profile.
+    if crate::portable::on() {
+        return;
+    }
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{channel, Sender};
     static WORKER: std::sync::OnceLock<Sender<String>> = std::sync::OnceLock::new();
@@ -5911,7 +6229,7 @@ fn add_to_shell_recent(path: &str) {
 }
 
 fn seed_shell_recent(paths: Vec<String>) {
-    if paths.is_empty() {
+    if paths.is_empty() || crate::portable::on() {
         return;
     }
     std::thread::spawn(move || {
@@ -6276,7 +6594,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 hwnd,
                                 &dirty,
                                 std::ptr::null_mut(),
-                                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
                             );
                         }
                     }
@@ -6299,9 +6617,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.pane_hdr_hover = ph;
                 InvalidateRect(hwnd, &hdr, 0);
             }
+            let switch = a.pane_filter_rows()[0];
+            let sw = a.chrome.pane_switch_hit(&switch, a.explorer.text_mode(), x, y);
+            if sw != a.pane_switch_hover {
+                a.pane_switch_hover = sw;
+                InvalidateRect(hwnd, &switch, 0);
+            }
             a.split_header_move(x, y);
             let h = a.hit(x, y);
-            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
+            a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
             if !a.tracking_mouse {
                 a.tracking_mouse = true;
                 a.track_leave(false);
@@ -6317,6 +6641,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             if a.view_split_hover.take().is_some() {
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+            }
+            if a.pane_switch_hover.take().is_some() {
+                InvalidateRect(hwnd, &a.pane_filter_rows()[0], 0);
             }
             if a.pane_hdr_hover.is_some() {
                 a.pane_hdr_hover = None;
@@ -6359,16 +6686,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCapture(hwnd);
                 return 0;
             }
-            let fr = a.pane_filter_rect();
-            if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
-                let (_, _, clear) = a.chrome.pane_filter_parts(&fr);
-                let on_clear = x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom;
-                if on_clear && GetWindowTextLengthW(a.explorer.filter_edit) > 0 {
-                    KillTimer(hwnd, FILTER_TIMER);
-                    a.explorer.clear_filter();
-                }
-                SetFocus(a.explorer.filter_edit);
-                InvalidateRect(hwnd, &fr, 0);
+            if a.pane_filter_down(x, y) {
                 return 0;
             }
             let hdr = a.pane_header_rect();
@@ -6386,7 +6704,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.switch_to(i);
                     a.maybe_drag_tab(i, x, y);
                 }
-                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
+                h @ (Hit::TabClose(_) | Hit::NewTab | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) => {
                     a.chrome.pressed = h;
                     a.invalidate_chrome();
                     SetCapture(hwnd);
@@ -6471,6 +6789,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Hit::NewTab => a.new_tab(),
                     Hit::Preview => a.command(IDM_PREVIEW),
                     Hit::AutoComplete => a.command(IDM_AUTO_COMPLETE),
+                    Hit::CommandSearch => a.command(IDM_COMMAND_SEARCH),
+                    Hit::WordWrap => a.command(IDM_WRAP),
                     Hit::LineNumbers => a.command(IDM_LINE_NUMBERS),
                     Hit::SplitView => a.show_split_menu(),
                     Hit::Pin => a.command(IDM_PIN),
@@ -6504,22 +6824,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_SYSCOMMAND if (wparam & 0xFFF0) as u32 == SC_KEYMENU => {
             // Alt+letter / F10 with no real menu bar: open ours. Alt+Space stays the system menu.
-            match char::from_u32(lparam as u32).map(|c| c.to_ascii_lowercase()) {
-                Some(' ') => DefWindowProcW(hwnd, msg, wparam, lparam),
-                Some('f') | Some('\0') => {
-                    a.track_menu(0, true);
-                    0
-                }
-                Some('e') => {
-                    a.track_menu(1, true);
-                    0
-                }
-                Some('v') => {
-                    a.track_menu(2, true);
-                    0
-                }
-                _ => 0,
+            let key = char::from_u32(lparam as u32).map(|c| c.to_ascii_uppercase());
+            if key == Some(' ') {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
+            let menu = if key == Some('\0') { Some(0) } else { (0..chrome::SETTINGS_MENU).find(|&i| chrome::menu_key(i18n::tr(), i) == key) };
+            if let Some(i) = menu {
+                a.track_menu(i, true);
+            }
+            0
         }
         WM_MENUSELECT => {
             let flags = (wparam >> 16) as u32 & 0xFFFF;
@@ -6632,9 +6945,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_PREVIEW_TEST => a.test_preview(wparam, lparam),
+        WM_TIMER if wparam == keep::SETTINGS_TIMER => {
+            a.store_settings();
+            0
+        }
         WM_TIMER if wparam == FILTER_TIMER => {
-            KillTimer(hwnd, FILTER_TIMER);
-            a.explorer.start_filter();
+            a.flush_filter();
+            0
+        }
+        WM_TIMER if wparam == explorer::FILL_TIMER => {
+            KillTimer(hwnd, explorer::FILL_TIMER);
+            a.explorer.fill_rows();
             0
         }
         WM_TIMER if wparam == PREVIEW_TIMER => {
@@ -6649,13 +6970,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.hint_read();
             0
         }
+        WM_TIMER if wparam == HINT_RETRY_TIMER => {
+            a.hint_retry();
+            0
+        }
         WM_WORDS_READ => {
             a.hint_words(Box::from_raw(lparam as *mut hint::Read));
             0
         }
         WM_HINT_TEST => a.test_hint(wparam),
         WM_ERASEBKGND => 1,
-        WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
+        // -1: DefWindowProc keeps the state and draws no frame of its own.
+        WM_NCACTIVATE => DefWindowProcW(hwnd, msg, wparam, -1),
+        WM_CTLCOLOREDIT if lparam != 0 && [a.explorer.filter_edit, a.explorer.pattern_edit].contains(&(lparam as HWND)) => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
             a.chrome.hover = Hit::Nothing;
@@ -6733,11 +7060,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
-            if !from.is_null() && from == a.explorer.filter_edit {
+            if !from.is_null() && (from == a.explorer.filter_edit || from == a.explorer.pattern_edit) {
                 match code {
                     EN_CHANGE => {
+                        if from == a.explorer.pattern_edit {
+                            a.settings.files_pattern = a.explorer.pattern_text();
+                        }
                         if a.explorer.filter_edited() {
-                            SetTimer(hwnd, FILTER_TIMER, FILTER_DEBOUNCE_MS, None);
+                            SetTimer(hwnd, FILTER_TIMER, if a.explorer.text_mode() { FILES_DEBOUNCE_MS } else { FILTER_DEBOUNCE_MS }, None);
                         } else {
                             KillTimer(hwnd, FILTER_TIMER);
                         }
@@ -6801,7 +7131,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         explorer::WM_FOLDER_FILTER_KEY => {
-            a.filter_key(wparam as u16);
+            a.filter_key(wparam as u16, lparam as HWND) as LRESULT
+        }
+        explorer::WM_FILES_FOUND => {
+            a.explorer.text_found(*Box::from_raw(lparam as *mut explorer::Found));
             0
         }
         WM_CHROME_TIP => a.test_chrome_tip(wparam, lparam == 1),
@@ -6865,6 +7198,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         table_view::WM_TABLE_STATUS => {
+            a.schedule_autosave(); // the sort, the sheet and the column widths
             a.update_status();
             a.invalidate_chrome();
             0
@@ -6889,7 +7223,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let cds = &*(lparam as *const COPYDATASTRUCT);
                 // During a dialog the answer belongs to the tab that asked, so no other tab may
                 // come to the front: the sender opens a window of its own.
-                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::copydata_id() && !cds.lpData.is_null() && cds.cbData > 0 {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(payload) = ipc::decode_payload(bytes) {
                         let forced = if payload.force_ansi {
@@ -6947,18 +7281,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             a.dpi = ((wparam >> 16) & 0xFFFF) as u32;
             let r = &*(lparam as *const RECT);
             SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            a.chrome.set_dpi(a.dpi);
-            a.style_chrome_tip();
-            a.status.set_dpi(a.dpi);
-            a.explorer.set_dpi(a.dpi);
-            for d in &a.docs {
-                if !d.table_view.is_null() {
-                    table_view::set_dpi(d.table_view, a.dpi);
-                }
-                if !d.pdf_view.is_null() {
-                    pdf_view::set_dpi(d.pdf_view, a.dpi);
-                }
-            }
+            a.set_ui_fonts();
             a.make_font();
             if a.update_available {
                 a.sync_update_menu_dot();
@@ -6997,7 +7320,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.flush_session();
                 }
                 a.save_placement();
-                a.settings.save();
+                a.store_settings();
             }
             0
         }
@@ -7158,6 +7481,10 @@ unsafe fn view_state(e: HWND) -> ViewState {
 /// With redraw off the control does not scroll to the caret, so a key, a
 /// typed character or a drag that moved the caret scrolls to it after.
 unsafe fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Each time: the pane that was active before can have another zoom.
+    if let Some(a) = try_app() {
+        a.note_lines(hwnd);
+    }
     let before = view_state(hwnd);
     QUIET.with(|q| q.set(q.get() + 1));
     // With redraw off the window counts as hidden: a caret that moves leaves
@@ -7378,19 +7705,19 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             // The colored paint fills its own background in the memory bitmap.
             // An erase on the screen would show the bare background until the
             // BitBlt, 1 to 7 ms later: a flash at a high refresh rate.
-            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.overpaint_on() {
+            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
                 return 1;
+            }
+            if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
+                return a.paint_colored(hwnd);
             }
             // A key while the gray hint is the only layer: without a paint of the view.
             if msg == WM_CHAR && wparam >= 32 && QUIET.with(|q| q.get()) == 0 && hint::shown(hwnd) && IsWindowVisible(hwnd) != 0 && a.hint_alone(hwnd) {
                 return a.hint_key(hwnd, wparam, lparam);
             }
-            // Only these messages ask whether the tab gets colors: the paint and
+            // Only these messages ask whether the tab gets colors: the print and
             // the typing path send many queries to the control.
-            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.overpaint_on() {
-                if msg == WM_PAINT {
-                    return a.paint_colored(hwnd);
-                }
+            if (msg == WM_PRINTCLIENT || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.overpaint_on() {
                 // A paint into another DC (PrintWindow, WM_PRINT) gets the colors too.
                 if msg == WM_PRINTCLIENT && wparam != 0 {
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -7422,16 +7749,13 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }
-        } else if (matches!(msg, WM_ERASEBKGND | WM_PAINT | WM_PRINTCLIENT) || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
+        } else if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
+            return 1;
+        } else if msg == WM_PAINT && a.buffered(hwnd) && !a.scrolled_in(hwnd) {
+            return a.paint_colored(hwnd);
+        } else if (msg == WM_PRINTCLIENT || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
-            // whitespace marks and arrows, double-buffered. A message that makes the
-            // control draw at once (typing in the clone) repaints it after.
-            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd {
-                return 1;
-            }
-            if msg == WM_PAINT {
-                return a.paint_colored(hwnd);
-            }
+            // whitespace marks, the arrows and the hint.
             if msg == WM_PRINTCLIENT && wparam != 0 {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let mut rc: RECT = std::mem::zeroed();
@@ -7445,7 +7769,12 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 a.paint_hint(hwnd, wparam as HDC);
                 return r;
             }
-            if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
+            if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 && IsWindowVisible(hwnd) != 0 {
+                if hwnd == a.split_clone_edit {
+                    return quiet(hwnd, msg, wparam, lparam);
+                }
+                // A click makes this pane the active one and lays the panes out: not
+                // with its redraw off.
                 let r = edit_messages(hwnd, msg, wparam, lparam);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 UpdateWindow(hwnd);
@@ -7490,8 +7819,15 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         {
             a.vim.clear_pending();
         }
-        // Tab takes the gray hint. Esc hides it, and also leaves Vim's insert mode.
-        if msg == WM_CHAR && wparam == 9 && GetKeyState(VK_SHIFT as i32) >= 0 && a.hint_take(hwnd) {
+        // Tab takes the gray hint, and in a text file also Right. Esc hides it, and also
+        // leaves Vim's insert mode.
+        if msg == WM_CHAR && !SUPPRESS.with(|f| f.get()) && a.hint_settle(hwnd, wparam) {
+            return 0;
+        }
+        if msg == WM_CHAR && wparam == 9 && GetKeyState(VK_SHIFT as i32) >= 0 && a.hint_take(hwnd, true) {
+            return 0;
+        }
+        if msg == WM_KEYDOWN && hint::takes_right(hwnd, wparam) && a.hint_take(hwnd, false) {
             return 0;
         }
         if msg == WM_KEYDOWN && wparam == VK_ESCAPE as usize && a.hint_mute(hwnd) && !a.settings.modal_mode.is_enabled() {
@@ -7630,7 +7966,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         if let Some(a) = try_app() {
             if (wparam & 0x0008) != 0 {
                 // MK_CONTROL: the control just zoomed itself.
-                a.sync_zoom();
+                a.sync_zoom(hwnd);
             } else {
                 a.sync_gutter();
             }
@@ -8095,21 +8431,20 @@ mod tooltip_tests {
     }
 
     /// Each shortcut that a chrome tooltip shows is a real key: an entry of the
-    /// accelerator table for the command that the button runs, or for Alt+F/E/V
-    /// the mnemonic of that menu in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
+    /// accelerator table for the command that the button runs, or for a menu
+    /// its access key in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
     #[test]
     fn tooltip_shortcuts_match_the_accelerator_table() {
         let table = accel_list(false);
         let mut checked = 0;
         for hit in TIP_BUTTONS {
-            let Some(key) = chrome::tip_shortcut(hit) else { continue };
+            let Some(key) = chrome::tip_shortcut(&i18n::EN, hit) else { continue };
             checked += 1;
             if let Hit::Menu(i) = hit {
-                let letter = key.strip_prefix("Alt+").unwrap_or_else(|| panic!("{hit:?}: a menu shows Alt+letter, not {key:?}"));
-                for lang in [i18n::Lang::En, i18n::Lang::ZhCn] {
+                for lang in i18n::ALL {
                     let s = i18n::strings_for(lang);
-                    let label = [s.menu_file, s.menu_edit, s.menu_view][i];
-                    assert!(label.contains(&format!("&{letter}")), "{lang:?}: menu {i} ({label:?}) has the mnemonic {letter}");
+                    let key = chrome::menu_key(s, i).unwrap_or_else(|| panic!("{lang:?}: menu {i} has no access key"));
+                    assert_eq!(chrome::tip_shortcut(s, hit), Some(format!("Alt+{key}")), "{lang:?}");
                 }
                 continue;
             }
@@ -8118,14 +8453,16 @@ mod tooltip_tests {
                 Hit::NewTab => IDM_NEW,
                 Hit::TabClose(_) => IDM_CLOSE_TAB,
                 Hit::Preview => IDM_PREVIEW,
+                // Quick open, then the > of the commands.
+                Hit::CommandSearch => IDM_QUICK_OPEN,
                 h => panic!("{h:?} shows {key:?}: add its command to this test"),
             };
-            let (flags, vk) = parse_key(key);
+            let (flags, vk) = parse_key(key.trim_end_matches(", >"));
             assert!(table.contains(&(flags, vk, cmd)), "{hit:?}: {key:?} is not the accelerator of command {cmd}");
         }
-        assert_eq!(checked, 7, "Pane, New tab, Close tab, File, Edit, View and the mode button show a shortcut");
-        for hit in [Hit::TabList, Hit::AutoComplete, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
-            assert_eq!(chrome::tip_shortcut(hit), None, "{hit:?} has no shortcut of its own");
+        assert_eq!(checked, 8, "Pane, New tab, Close tab, File, Edit, View, Command search and the mode button show a shortcut");
+        for hit in [Hit::TabList, Hit::AutoComplete, Hit::WordWrap, Hit::LineNumbers, Hit::SplitView, Hit::Pin, Hit::DefaultApp, Hit::Menu(SETTINGS_MENU)] {
+            assert_eq!(chrome::tip_shortcut(&i18n::EN, hit), None, "{hit:?} has no shortcut of its own");
         }
     }
 }

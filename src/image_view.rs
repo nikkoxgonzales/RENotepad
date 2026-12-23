@@ -80,7 +80,7 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
     if bytes.is_empty() {
-        return Err("Empty image file.".into());
+        return Err(crate::i18n::tr().img_file_empty.into());
     }
     unsafe {
         let com_hr = windows::Win32::System::Com::CoInitializeEx(
@@ -103,7 +103,7 @@ pub fn decode_raster(bytes: &[u8]) -> Result<DecodedImage, String> {
         stream.InitializeFromMemory(bytes).map_err(|e| format!("WIC memory init failed: {e}"))?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
+            .map_err(|e| format!("{}{e}", crate::i18n::tr().img_bad_file_prefix))?;
         let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
         let mut w = 0u32;
         let mut h = 0u32;
@@ -701,10 +701,8 @@ pub fn format_hex_with_total(bytes: &[u8], total_len: u64, max_bytes: usize) -> 
         use std::fmt::Write;
         let _ = write!(
             out,
-            "\r\n-- Showing first {} of {} ({} bytes total) --\r\n",
-            gate::format_size(show as u64),
-            gate::format_size(total_len),
-            total_len
+            "\r\n-- {} --\r\n",
+            crate::i18n::tr().hex_showing.replace("{shown}", &gate::format_size(show as u64)).replace("{total}", &gate::format_size(total_len)).replace("{bytes}", &total_len.to_string())
         );
     }
     out
@@ -1349,7 +1347,7 @@ pub fn command(hwnd: HWND, cmd: EditCmd) -> bool {
 /// through a temp file in the same folder.
 pub fn save(hwnd: HWND, path: &str) -> Result<(), String> {
     unsafe {
-        let st = state(hwnd).filter(|s| s.ed.is_some()).ok_or_else(|| "There is no image to save.".to_string())?;
+        let st = state(hwnd).filter(|s| s.ed.is_some()).ok_or_else(|| crate::i18n::tr().img_nothing_to_save.to_string())?;
         let fmt = image_edit::format_for_path(path).ok_or_else(|| format!("{path}: PNG, JPEG or BMP"))?;
         editor::settle(hwnd, st);
         let es = st.ed.as_deref_mut().expect("editor");
@@ -1630,7 +1628,7 @@ pub fn print_image(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result<()
             return crate::print::print_bgra_image(owner, title, flat.w, flat.h, &flat.px, ask);
         }
         if st.bitmap.is_null() || st.img_w <= 0 || st.img_h <= 0 {
-            return Err(st.error.clone().unwrap_or_else(|| "There is no image to print.".into()));
+            return Err(st.error.clone().unwrap_or_else(|| crate::i18n::tr().print_no_image.into()));
         }
         let w = st.img_w;
         let h = st.img_h;

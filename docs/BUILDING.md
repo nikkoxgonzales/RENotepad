@@ -67,14 +67,14 @@ The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description o
 | `src/content_dialog.rs`, `src/dialogs.rs` | Windows 11 style dialogs, Find and Replace |
 | `src/split.rs`, `src/pane_overlay.rs` | Split view layout, pane headers, "Open here" and "Closes this pane" |
 | `src/dragdrop.rs`, `src/drag_picture.rs` | Drag and drop with the drag picture of Windows |
-| `src/i18n.rs` | English and Simplified Chinese |
+| `src/i18n/` | The texts of the app, one file per language ([how to translate](TRANSLATING.md)) |
 | `src/markdown.rs`, `src/preview.rs`, `src/frontmatter.rs`, `src/mdhtml.rs`, `src/highlight.rs` | Markdown to RTF, and the read-only RichEdit that shows it |
 | `src/org.rs`, `src/outline.rs` | Org-mode, and the outline of headings |
 | `src/explorer.rs` | Folder tree, listing in the background, and the `ReadDirectoryChangesW` watcher |
 | `src/quick_open.rs`, `src/commands.rs` | Quick open and Command search |
 | `src/syntax.rs` | Syntax colors for config and code files |
 | `src/encoding.rs`, `src/text.rs`, `src/lines.rs`, `src/json.rs`, `src/undo.rs` | Encodings, text rules, line commands, JSON, undo |
-| `src/editorconfig.rs`, `src/whitespace.rs`, `src/arrows.rs`, `src/complete.rs`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, Show arrows, auto-complete, bookmarks, Vim and Helix keys |
+| `src/editorconfig.rs`, `src/whitespace.rs`, `src/arrows.rs`, `src/complete.rs`, `src/ngram/`, `src/bookmarks.rs`, `src/vim.rs` | `.editorconfig`, Show whitespace, Show arrows, auto-complete, bookmarks, Vim and Helix keys |
 | `src/session.rs`, `src/closed_tabs.rs` | Session restore, Reopen closed tab |
 | `src/pdf_view.rs`, `src/pdf_edit.rs` | PDF viewer and annotations |
 | `src/image_view.rs`, `src/image_view/`, `src/image_edit.rs`, `src/ribbon.rs` | Image and SVG viewer, image editor, ribbon |

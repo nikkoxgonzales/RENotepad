@@ -113,6 +113,12 @@ pub fn unescape_extended(s: &str) -> String {
     out
 }
 
+/// The last line of a regex error, which says what is wrong, in one line.
+pub fn regex_error(err: &str) -> String {
+    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(err).trim();
+    format!("{} {}", crate::i18n::tr().find_invalid_regex_prefix, line)
+}
+
 /// Copy of text with NULs removed, for the EDIT control boundary:
 /// EM_REPLACESEL reads a NUL-terminated string, so an embedded NUL would
 /// truncate the text. Extended-mode decoding already drops \0; this guards
@@ -146,11 +152,13 @@ fn unescape_regex_replacement(s: &str) -> String {
     out
 }
 
-fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
+pub(crate) fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
     regex_lite::RegexBuilder::new(pat)
         .case_insensitive(!opts.match_case)
         .dot_matches_new_line(opts.dot_matches_newline)
         .multi_line(true)
+        // ^ $ and . know CR LF, LF and CR as line ends, as the editor does.
+        .crlf(true)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -168,6 +176,82 @@ fn utf16_to_utf8_offset(s: &str, u16_off: usize) -> usize {
 
 fn utf8_to_utf16_offset(s: &str, byte_off: usize) -> usize {
     s[..byte_off.min(s.len())].encode_utf16().count()
+}
+
+/// `find_at`, without an empty match between a CR and its LF: a replacement there
+/// would cut the line break in two.
+fn find_from<'h>(re: &regex_lite::Regex, hay: &'h str, mut pos: usize) -> Option<regex_lite::Match<'h>> {
+    loop {
+        let m = re.find_at(hay, pos)?;
+        let at = m.start();
+        if m.end() > at || at == 0 || hay.as_bytes().get(at - 1..=at) != Some(b"\r\n") {
+            return Some(m);
+        }
+        pos = at + 1;
+    }
+}
+
+/// Where the search goes on after a match: behind it, or one character on when it is empty.
+fn after_match(hay: &str, start: usize, end: usize) -> usize {
+    if end > start { end } else { end + hay[end..].chars().next().map_or(1, char::len_utf8) }
+}
+
+/// How much text after the selection a regex sees, in bytes. One character is enough
+/// for ^ $ and \b at the end of the selection, but not to know which way of an "a|b"
+/// wins: with "abcd|a" and the selection "ab" it depends on the text behind.
+const LOOK: usize = 4096;
+/// How many bytes the matches that leave the selection can cost, in all. The engine reads
+/// about 4 MB in a second with "(a+)+$" and 5.5 MB with ".*", so this is about 0.13 s.
+const CROSS_BUDGET: usize = 512 << 10;
+
+/// The text up to `LOOK` bytes behind `hi`, with whole characters and whole CR LF.
+fn cut_after(hay: &str, hi: usize) -> &str {
+    let mut end = hay.ceil_char_boundary((hi + LOOK).min(hay.len()));
+    if hay[..end].ends_with('\r') && hay[end..].starts_with('\n') {
+        end += 1;
+    }
+    &hay[..end]
+}
+
+/// The matches that lie inside a range that ends at `hi`, for Count and Replace all: both
+/// use this, so they always give the same number. `hay` comes from `cut_after`. A match
+/// that goes past `hi` does not count: the search goes on one character after its start.
+/// Ceiling: each such match reads to the end of `hay`, so a pattern can do that from each
+/// character of the range. When the budget is used up, the search ends, and what it
+/// found so far counts.
+struct Inside<'a> {
+    re: &'a regex_lite::Regex,
+    hay: &'a str,
+    pos: usize,
+    hi: usize,
+    budget: usize,
+}
+
+impl<'a> Inside<'a> {
+    fn new(re: &'a regex_lite::Regex, hay: &'a str, lo: usize, hi: usize) -> Self {
+        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET }
+    }
+}
+
+impl Iterator for Inside<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        while self.pos <= self.hi && self.budget > 0 {
+            let m = find_from(self.re, self.hay, self.pos)?;
+            let (start, end) = (m.start(), m.end());
+            if start > self.hi || (start == self.hi && self.hi < self.hay.len()) {
+                return None;
+            }
+            if end <= self.hi {
+                self.pos = after_match(self.hay, start, end);
+                return Some((start, end));
+            }
+            self.budget = self.budget.saturating_sub(self.hay.len() - self.pos);
+            self.pos = after_match(self.hay, start, start);
+        }
+        None
+    }
 }
 
 /// Mode-aware search supporting Normal, Extended, and Regular Expression modes.
@@ -197,11 +281,11 @@ pub fn find_with_mode(
             if down {
                 let from_u16 = sel.1.min(text.len());
                 let mut from_b = utf16_to_utf8_offset(&hay, from_u16);
-                if let Some(m) = re.find_at(&hay, from_b) {
+                if let Some(m) = find_from(&re, &hay, from_b) {
                     if m.start() == m.end() && m.start() == from_b && sel.0 == sel.1 && from_b < hay.len() {
                         if let Some(ch) = hay[from_b..].chars().next() {
                             from_b += ch.len_utf8();
-                            if let Some(m2) = re.find_at(&hay, from_b) {
+                            if let Some(m2) = find_from(&re, &hay, from_b) {
                                 let s = utf8_to_utf16_offset(&hay, m2.start());
                                 let e = utf8_to_utf16_offset(&hay, m2.end());
                                 return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
@@ -214,7 +298,7 @@ pub fn find_with_mode(
                     }
                 }
                 if opts.wrap {
-                    if let Some(m) = re.find(&hay) {
+                    if let Some(m) = find_from(&re, &hay, 0) {
                         let s = utf8_to_utf16_offset(&hay, m.start());
                         let e = utf8_to_utf16_offset(&hay, m.end());
                         return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
@@ -232,7 +316,7 @@ pub fn find_with_mode(
                 let mut prev: Option<(usize, usize)> = None;
                 let mut pos = 0usize;
                 while pos < to_b {
-                    match re.find_at(&hay, pos) {
+                    match find_from(&re, &hay, pos) {
                         Some(m) if m.start() < to_b => {
                             let next = if m.end() > m.start() {
                                 m.end()
@@ -320,23 +404,7 @@ pub fn count_matches(
                 Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
                 None => (0, hay.len()),
             };
-            let mut count = 0usize;
-            let mut pos = lo_b;
-            while pos <= hi_b {
-                let Some(m) = re.find_at(&hay, pos) else { break };
-                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
-                    break;
-                }
-                count += 1;
-                pos = if m.end() > m.start() {
-                    m.end()
-                } else if m.end() < hay.len() {
-                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
-                } else {
-                    break;
-                };
-            }
-            Ok(count)
+            Ok(Inside::new(&re, cut_after(&hay, hi_b), lo_b, hi_b).count())
         }
     }
 }
@@ -437,24 +505,14 @@ pub fn replace_all_with_mode(
             let mut out = String::new();
             let mut last = lo_b;
             let mut count = 0usize;
-            let mut pos = lo_b;
-            while pos <= hi_b {
-                let Some(caps) = re.captures_at(&hay, pos) else { break };
-                let Some(m) = caps.get(0) else { break };
-                if m.start() > hi_b || (m.start() == hi_b && hi_b < hay.len()) {
-                    break;
-                }
-                out.push_str(&hay[last..m.start()]);
+            let hay = cut_after(&hay, hi_b);
+            for (start, end) in Inside::new(&re, hay, lo_b, hi_b) {
+                // The same match again, now with its groups.
+                let Some(caps) = re.captures_at(hay, start) else { break };
+                out.push_str(&hay[last..start]);
                 caps.expand(&rep, &mut out);
-                last = m.end();
+                last = end;
                 count += 1;
-                pos = if m.end() > m.start() {
-                    m.end()
-                } else if m.end() < hay.len() {
-                    m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
-                } else {
-                    break;
-                };
             }
             out.push_str(&hay[last..hi_b]);
             Ok((out.encode_utf16().collect(), count))
@@ -498,7 +556,7 @@ pub fn find(text: &[u16], pat: &[u16], sel: (usize, usize), down: bool, match_ca
     None
 }
 
-fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: bool) -> Option<(usize, usize)> {
+pub(crate) fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: bool) -> Option<(usize, usize)> {
     if hay.is_empty() {
         return None;
     }

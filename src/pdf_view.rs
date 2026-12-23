@@ -221,7 +221,9 @@ fn ribbon_layout(width: i32, dpi: u32, scroll: i32) -> RibbonLayout {
     let mut groups = Vec::new();
     let mut x = s(6);
     let mut group = |items: &mut Items, x: &mut i32, label: &'static str, f: &dyn Fn(&mut Items, i32) -> i32| {
-        let w = f(items, *x);
+        let first = items.len();
+        let content = f(items, *x);
+        let w = ribbon::fit_group(&mut items[first..], label, content, dpi);
         groups.push((label, *x, *x + w));
         *x += w + gap * 2;
     };
@@ -494,7 +496,7 @@ fn load_pdf_create_renderer_from(
         );
         if lib.is_null() {
             return Err(format!(
-                "PDF viewing is not available on this Windows installation ({dll_name} not found)."
+                "{} ({dll_name}).", i18n::tr().pdf_unavailable
             ));
         }
         let Some(proc) = GetProcAddress(lib, proc_name.as_ptr()) else {
@@ -502,7 +504,7 @@ fn load_pdf_create_renderer_from(
             let sym = std::str::from_utf8(&proc_name[..proc_name.len() - 1])
                 .unwrap_or("PdfCreateRenderer");
             return Err(format!(
-                "PDF viewing is not available on this Windows installation ({sym} not found in {dll_name})."
+                "{} ({dll_name}: {sym}).", i18n::tr().pdf_unavailable
             ));
         };
         Ok(std::mem::transmute::<
@@ -1172,6 +1174,43 @@ impl PdfState {
             Hit::ScrollLeft => self.scroll_ribbon(hwnd, -step),
             Hit::ScrollRight => self.scroll_ribbon(hwnd, step),
         }
+        if let Some(a) = crate::app::try_app() {
+            a.settings.pdf_ribbon = self.ribbon_state();
+        }
+    }
+
+    /// The tool, color and sizes, for the next PDF and the next start.
+    fn ribbon_state(&self) -> String {
+        // 0 is an empty custom color, so black has a bit of its own.
+        let rgb = |c: [u8; 3]| 1 << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+        let mut v = vec![
+            PdfTool::ALL.iter().position(|&t| t == self.tool).unwrap_or(0) as u32,
+            ShapeKind::ALL.iter().position(|&k| k == self.shape).unwrap_or(0) as u32,
+            self.stroke_idx as u32,
+            self.font_idx as u32,
+            rgb(self.color),
+        ];
+        v.extend(self.custom.iter().map(|c| c.map_or(0, rgb)));
+        v.extend(self.cust16);
+        ribbon::pack(&v)
+    }
+
+    /// Takes a `ribbon_state`. Another text changes nothing.
+    fn apply_ribbon(&mut self, s: &str) {
+        let v = ribbon::unpack(s);
+        if v.len() != 5 + CUSTOM_SLOTS + self.cust16.len() {
+            return;
+        }
+        let rgb = |n: u32| [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        self.tool = PdfTool::ALL.get(v[0] as usize).copied().unwrap_or(self.tool);
+        self.shape = ShapeKind::ALL.get(v[1] as usize).copied().unwrap_or(self.shape);
+        self.stroke_idx = (v[2] as usize).min(STROKES.len() - 1);
+        self.font_idx = (v[3] as usize).min(FONT_PTS.len() - 1);
+        self.color = rgb(v[4]);
+        for (c, &n) in self.custom.iter_mut().zip(&v[5..]) {
+            *c = (n != 0).then(|| rgb(n));
+        }
+        self.cust16.copy_from_slice(&v[5 + CUSTOM_SLOTS..]);
     }
 
     fn compute_scale(&self, vp_w: i32, canvas_h: i32) -> f64 {
@@ -1343,7 +1382,7 @@ impl PdfState {
         let (img_w, img_h, rgba) = decode_image_rgba(path)?;
         let total = self.page_count();
         if total == 0 {
-            return Err("There is no PDF page to place the image on.".into());
+            return Err(i18n::tr().pdf_no_page.into());
         }
         let page = self.current_page.min(total - 1);
         let (pw, ph) = self.page_sizes[page];
@@ -2150,9 +2189,9 @@ fn resize_image_rect(
 }
 
 fn pick_image_file(owner: HWND) -> Option<String> {
-    let mut filter: Vec<u16> = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp) *.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp All Files (*.*) *.*  "
-        .encode_utf16()
-        .collect();
+    let t = i18n::tr();
+    let types = "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp";
+    let mut filter: Vec<u16> = format!("{} ({types})\0{types}\0{} (*.*)\0*.*\0\0", t.filter_img, t.filter_all).encode_utf16().collect();
     let title = wide(i18n::tr().pdf_insert_image);
     let mut buf = vec![0u16; 4096];
     unsafe {
@@ -2179,7 +2218,7 @@ fn pick_image_file(owner: HWND) -> Option<String> {
 /// Decodes an image file via Windows Imaging Component (WIC) into straight 32bpp RGBA,
 /// preserving full 8-bit alpha transparency and downscaling oversized images cleanly.
 fn decode_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Could not read image: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}\n{e}"))?;
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
@@ -2190,7 +2229,7 @@ fn decode_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
             .map_err(|e| format!("WIC memory init failed: {e}"))?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .map_err(|e| format!("Unsupported or corrupt image: {e}"))?;
+            .map_err(|e| format!("{}{e}", i18n::tr().img_bad_file_prefix))?;
         let frame = decoder.GetFrame(0).map_err(|e| format!("WIC frame failed: {e}"))?;
         let mut w = 0u32;
         let mut h = 0u32;
@@ -2500,9 +2539,9 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
         .into_owned();
     let hpath = HSTRING::from(&abs);
     let file = StorageFile::GetFileFromPathAsync(&hpath)
-        .map_err(|e| format!("Could not open PDF file: {e}"))?
+        .map_err(|e| format!("{}{e}", i18n::tr().pdf_open_failed_prefix))?
         .join()
-        .map_err(|e| format!("Could not access PDF file: {e}"))?;
+        .map_err(|e| format!("{}{e}", i18n::tr().pdf_open_failed_prefix))?;
 
     match PdfDocument::LoadFromFileAsync(&file).and_then(|op| op.join()) {
         Ok(doc) => Ok(doc),
@@ -2510,7 +2549,7 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
             let code = err.code().0 as u32;
             let needs_pw = matches!(code, 0x8007_052B | 0x8007_0056 | 0x8007_0005);
             if !needs_pw {
-                return Err(format!("Could not open PDF: {err}"));
+                return Err(format!("{}{err}", i18n::tr().pdf_open_failed_prefix));
             }
             let name = std::path::Path::new(path)
                 .file_name()
@@ -2519,14 +2558,14 @@ fn load_pdf_document(parent: HWND, path: &str) -> Result<PdfDocument, String> {
             let mut prompt_err: Option<String> = None;
             loop {
                 let Some(pw) = dialogs::prompt_password(parent, name, prompt_err.as_deref()) else {
-                    return Err("PDF is password-protected (cancelled).".into());
+                    return Err(i18n::tr().pdf_cancelled.into());
                 };
                 match PdfDocument::LoadFromFileWithPasswordAsync(&file, &HSTRING::from(&pw))
                     .and_then(|op| op.join())
                 {
                     Ok(doc) => return Ok(doc),
                     Err(_) => {
-                        prompt_err = Some("Incorrect password. Please try again.".into());
+                        prompt_err = Some(i18n::tr().pdf_wrong_password.into());
                     }
                 }
             }
@@ -2585,7 +2624,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96);
         let font = view_font(dpi);
-        let state = Box::new(PdfState {
+        let mut state = Box::new(PdfState {
             path: path.to_string(),
             file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
             doc,
@@ -2625,6 +2664,9 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             image_drag: None,
             drag_before: None,
         });
+        if let Some(a) = crate::app::try_app() {
+            state.apply_ribbon(&a.settings.pdf_ribbon);
+        }
         let mut pending = Some(state);
         let class = wide(CLASS);
         let hwnd = CreateWindowExW(
@@ -2815,7 +2857,7 @@ pub fn print_document(hwnd: HWND, owner: HWND, title: &str, ask: bool) -> Result
         st.commit_pending_text(hwnd);
         let page_count = st.page_count() as u32;
         if page_count == 0 || st.doc.is_none() || st.engine.is_none() {
-            return Err(st.error.clone().unwrap_or_else(|| "There are no PDF pages to print.".into()));
+            return Err(st.error.clone().unwrap_or_else(|| i18n::tr().print_no_pages.into()));
         }
 
         let anns = st.annotations.clone();
@@ -3687,6 +3729,17 @@ mod tests {
     }
 
     #[test]
+    fn no_group_label_is_cut_in_any_language() {
+        i18n::in_each_language(|lang| {
+            for dpi in [96, 120, 144, 192] {
+                let l = ribbon_layout(muldiv(952, dpi as i32, 96), dpi, 0);
+                assert_eq!(l.scroll_max, 0, "{lang:?} at {dpi}: every group shows in a normal window");
+                ribbon::assert_labels_fit(&l.groups, dpi);
+            }
+        });
+    }
+
+    #[test]
     fn every_pdf_icon_draws_something() {
         let mut ids: Vec<u32> = (IC_HAND..=IC_CHEVRON).collect();
         ids.extend((0..ShapeKind::ALL.len() as u32).map(|i| IC_SHAPE0 + i));
@@ -3749,7 +3802,7 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(
-            err.contains("nonexistent_renotepad_pdf_dll_17.dll not found"),
+            err.contains("(nonexistent_renotepad_pdf_dll_17.dll)"),
             "unexpected error: {err}"
         );
     }
@@ -3766,7 +3819,7 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(
-            err.contains("RENotepadNonExistentPdfCreateRenderer not found in kernel32.dll"),
+            err.contains("(kernel32.dll: RENotepadNonExistentPdfCreateRenderer)"),
             "unexpected error: {err}"
         );
     }

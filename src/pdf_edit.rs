@@ -791,7 +791,7 @@ impl History {
 /// Reads `src_path` for a Save, or says why `annotations` cannot go into it.
 /// The viewer still holds the file here: nothing is written.
 pub fn load_for_save(src_path: &str, annotations: &[PdfAnnotation]) -> Result<Document, String> {
-    let doc = Document::load(src_path).map_err(|e| format!("Could not load PDF for editing: {e}"))?;
+    let doc = Document::load(src_path).map_err(|e| format!("{}{e}", crate::i18n::tr().pdf_open_failed_prefix))?;
     let tr = crate::i18n::tr();
     // Without its password the document loads with no pages: writing it would
     // leave an empty file.
@@ -1044,13 +1044,13 @@ pub fn write_annotations(mut doc: Document, dst_path: &str, page_sizes_dips: &[(
     let tmp = parent.join(format!(".renotepad_pdf_tmp_{}.pdf", std::process::id()));
     if let Err(e) = doc.save(&tmp) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not write PDF: {e}"));
+        return Err(format!("{}{e}", crate::i18n::tr().pdf_write_failed_prefix));
     }
     if let Err(e) = std::fs::rename(&tmp, dst) {
         // Fallback if rename across volumes or existing file lock.
         if let Err(copy_err) = std::fs::copy(&tmp, dst) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!("Could not replace PDF ({e}; {copy_err})"));
+            return Err(format!("{}{e}; {copy_err}", crate::i18n::tr().pdf_write_failed_prefix));
         }
         let _ = std::fs::remove_file(&tmp);
     }

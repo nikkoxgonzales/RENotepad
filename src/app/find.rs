@@ -1,7 +1,8 @@
 use super::*;
 use crate::dialogs::{COMBOBOX, STATIC};
 
-const FIND_HISTORY_MAX: usize = 20;
+use crate::settings::FIND_HISTORY_MAX;
+
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_GETLBTEXTLEN: u32 = 0x0149;
@@ -37,14 +38,8 @@ fn format_replaced_count(n: usize) -> String {
     if n == 1 {
         tr.find_replaced_one.to_string()
     } else {
-        format!("{} {n} {}", tr.find_replaced_prefix, tr.find_replaced_suffix)
+        tr.find_replaced_many.replace("{n}", &n.to_string())
     }
-}
-
-fn short_regex_error(err: &str) -> String {
-    let tr = crate::i18n::tr();
-    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(err).trim();
-    format!("{} {}", tr.find_invalid_regex_prefix, line)
 }
 
 unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
@@ -66,8 +61,8 @@ impl App {
         text::SearchOpts {
             match_case: self.settings.match_case,
             wrap: self.settings.wrap_around,
-            mode: self.search_mode,
-            dot_matches_newline: self.dot_matches_newline,
+            mode: self.settings.search_mode,
+            dot_matches_newline: self.settings.dot_newline,
         }
     }
 
@@ -85,18 +80,18 @@ impl App {
 
     pub(super) fn record_search_history(&mut self, include_replace: bool) {
         let search = self.settings.search.clone();
-        push_history(&mut self.find_history, &search);
+        push_history(&mut self.settings.find_history, &search);
         if include_replace {
             let replace = self.settings.replace.clone();
-            push_history(&mut self.replace_history, &replace);
+            push_history(&mut self.settings.replace_history, &replace);
         }
         if !self.find_dlg.is_null() {
             unsafe {
                 let f = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
-                populate_combo(f, &self.find_history, &self.settings.search);
+                populate_combo(f, &self.settings.find_history, &self.settings.search);
                 if include_replace {
                     let r = GetDlgItem(self.find_dlg, IDC_REPLACE_TEXT as i32);
-                    populate_combo(r, &self.replace_history, &self.settings.replace);
+                    populate_combo(r, &self.settings.replace_history, &self.settings.replace);
                 }
             }
         }
@@ -105,7 +100,7 @@ impl App {
     pub(super) fn not_found(&self) {
         let owner = if self.find_dlg.is_null() { self.hwnd } else { self.find_dlg };
         let tr = crate::i18n::tr();
-        dialogs::message_box(owner, APP_NAME, &format!("{} \"{}\"", tr.find_cannot_find_prefix, self.settings.search), &[(tr.dlg_ok, IDOK)]);
+        dialogs::message_box(owner, APP_NAME, &tr.find_cannot_find.replace("{text}", &self.settings.search), &[(tr.dlg_ok, IDOK)]);
     }
 
     /// F3 / Shift+F3 / Find Next button.
@@ -141,7 +136,7 @@ impl App {
                 false
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 false
             }
@@ -163,7 +158,7 @@ impl App {
                 Some(n)
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 None
             }
@@ -185,7 +180,7 @@ impl App {
                 self.find_next(true);
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
             }
         }
@@ -200,7 +195,7 @@ impl App {
         let (out, n) = match text::replace_all_with_mode(&content, &self.settings.search, &self.settings.replace, opts, range) {
             Ok(res) => res,
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 return;
             }
@@ -277,56 +272,58 @@ impl App {
 pub(super) fn find_template(replace: bool) -> Template {
     let tr = crate::i18n::tr();
     let combo_style = CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP | WS_GROUP;
-    let mut t = Template::new(
-        if replace { tr.replace_title } else { tr.find_title },
-        0,
-        294,
-        if replace { 140 } else { 126 },
-    );
-    t.label(tr.find_what, 6, 9, 54, 9);
-    t.item(COMBOBOX, "", IDC_FIND_TEXT, combo_style, 62, 7, 152, 90);
+    // The English layout is the smallest one. Each column grows with its texts.
+    let r = dialogs::Ruler::new();
+    let label = 54.max(r.text(tr.find_what)).max(if replace { r.text(tr.replace_with) } else { 0 });
+    let wide_combo = 62 + (label - 54);
+    let left = r.check(tr.find_match_case, 100).max(r.check(tr.find_wrap_around, 100)).max(if replace { 0 } else { r.check(tr.find_in_selection, 100) });
+    let col2 = 6 + left + 6;
+    let (up, down) = (r.check(tr.find_up, 46), r.check(tr.find_down, 52));
+    let in_selection = r.check(tr.find_in_selection, 102);
+    let normal = r.check(tr.find_mode_normal, 66);
+    let extended = r.check(tr.find_mode_extended, 142);
+    let regex = r.check(tr.find_mode_regex, 110);
+    let dot = r.check(tr.find_dot_newline, 98);
+    let row2 = if replace { col2 + in_selection } else { col2 + (up + 2 + down).max(r.text(tr.find_direction)) };
+    // The right edge of everything left of the buttons.
+    let edge = 216.max(wide_combo + 152).max(row2).max(6 + normal + 2 + extended).max(6 + regex + 2 + dot);
+    let mut captions = vec![(tr.find_next_btn, IDOK as u16), (tr.find_count_btn, IDC_COUNT), (tr.dlg_cancel, IDCANCEL as u16)];
     if replace {
-        t.label(tr.replace_with, 6, 27, 54, 9);
-        t.item(COMBOBOX, "", IDC_REPLACE_TEXT, combo_style, 62, 25, 152, 90);
-
-        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 46, 100);
-        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 112, 46, 102);
-        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 60, 100);
-
-        t.label(tr.find_search_mode, 6, 76, 100, 9);
-        t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, 88, 66);
-        t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 74, 88, 142);
-        t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, 102, 110);
-        t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 118, 102, 98);
-
-        t.button_sized(tr.find_next_btn, IDOK as u16, true, 222, 6, 66);
-        t.button_sized(tr.find_replace_btn, IDC_REPLACE_ONE, false, 222, 24, 66);
-        t.button_sized(tr.find_replace_all_btn, IDC_REPLACE_ALL, false, 222, 42, 66);
-        t.button_sized(tr.find_count_btn, IDC_COUNT, false, 222, 60, 66);
-        t.button_sized(tr.dlg_cancel, IDCANCEL as u16, false, 222, 78, 66);
-
-        t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, 122, 282, 10);
-    } else {
-        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 28, 100);
-        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 41, 100);
-        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, 54, 100);
-
-        t.label(tr.find_direction, 112, 28, 90, 9);
-        t.check(tr.find_up, IDC_UP, true, true, 112, 41, 46);
-        t.check(tr.find_down, IDC_DOWN, true, false, 160, 41, 52);
-
-        t.label(tr.find_search_mode, 6, 70, 100, 9);
-        t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, 82, 66);
-        t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 74, 82, 142);
-        t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, 96, 110);
-        t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 118, 96, 98);
-
-        t.button_sized(tr.find_next_btn, IDOK as u16, true, 222, 6, 66);
-        t.button_sized(tr.find_count_btn, IDC_COUNT, false, 222, 24, 66);
-        t.button_sized(tr.dlg_cancel, IDCANCEL as u16, false, 222, 42, 66);
-
-        t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, 111, 282, 10);
+        captions.splice(1..1, [(tr.find_replace_btn, IDC_REPLACE_ONE), (tr.find_replace_all_btn, IDC_REPLACE_ALL)]);
     }
+    let button = captions.iter().map(|(text, _)| r.button(text, 66)).max().unwrap_or(66);
+    let (width, height) = (edge + 6 + button + 6, if replace { 140 } else { 126 });
+
+    let mut t = Template::new(if replace { tr.replace_title } else { tr.find_title }, 0, width, height);
+    t.label(tr.find_what, 6, 9, label, 9);
+    t.item(COMBOBOX, "", IDC_FIND_TEXT, combo_style, wide_combo, 7, edge - 2 - wide_combo, 90);
+    if replace {
+        t.label(tr.replace_with, 6, 27, label, 9);
+        t.item(COMBOBOX, "", IDC_REPLACE_TEXT, combo_style, wide_combo, 25, edge - 2 - wide_combo, 90);
+
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 46, left);
+        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, col2, 46, in_selection);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 60, left);
+    } else {
+        t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, 28, left);
+        t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, 41, left);
+        t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, 54, left);
+
+        t.label(tr.find_direction, col2, 28, 90.max(r.text(tr.find_direction)), 9);
+        t.check(tr.find_up, IDC_UP, true, true, col2, 41, up);
+        t.check(tr.find_down, IDC_DOWN, true, false, col2 + up + 2, 41, down);
+    }
+    let y = if replace { 76 } else { 70 };
+    t.label(tr.find_search_mode, 6, y, 100.max(r.text(tr.find_search_mode)), 9);
+    t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, y + 12, normal);
+    t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 6 + normal + 2, y + 12, extended);
+    t.check(tr.find_mode_regex, IDC_MODE_REGEX, true, false, 6, y + 26, regex);
+    t.check(tr.find_dot_newline, IDC_DOT_NEWLINE, false, true, 6 + regex + 2, y + 26, dot);
+
+    for (i, (text, id)) in captions.into_iter().enumerate() {
+        t.button_sized(text, id, i == 0, edge + 6, 6 + i as i16 * 18, button);
+    }
+    t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, height - if replace { 18 } else { 15 }, width - 12, 10);
     t
 }
 
@@ -344,8 +341,8 @@ unsafe fn read_find_dialog(dlg: HWND) {
     a.settings.match_case = checked(IDC_MATCH_CASE);
     a.settings.wrap_around = checked(IDC_WRAP_AROUND);
     a.in_selection = checked(IDC_IN_SELECTION);
-    a.dot_matches_newline = checked(IDC_DOT_NEWLINE);
-    a.search_mode = if checked(IDC_MODE_EXTENDED) {
+    a.settings.dot_newline = checked(IDC_DOT_NEWLINE);
+    a.settings.search_mode = if checked(IDC_MODE_EXTENDED) {
         text::SearchMode::Extended
     } else if checked(IDC_MODE_REGEX) {
         text::SearchMode::Regex
@@ -387,18 +384,18 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             let a = app();
             let s = &a.settings;
             let find_ctrl = GetDlgItem(dlg, IDC_FIND_TEXT as i32);
-            populate_combo(find_ctrl, &a.find_history, &s.search);
+            populate_combo(find_ctrl, &s.find_history, &s.search);
             let rep = GetDlgItem(dlg, IDC_REPLACE_TEXT as i32);
             if !rep.is_null() {
-                populate_combo(rep, &a.replace_history, &s.replace);
+                populate_combo(rep, &s.replace_history, &s.replace);
             } else {
                 CheckRadioButton(dlg, IDC_UP as i32, IDC_DOWN as i32, if s.search_up { IDC_UP } else { IDC_DOWN } as i32);
             }
             CheckDlgButton(dlg, IDC_MATCH_CASE as i32, if s.match_case { BST_CHECKED } else { BST_UNCHECKED });
             CheckDlgButton(dlg, IDC_WRAP_AROUND as i32, if s.wrap_around { BST_CHECKED } else { BST_UNCHECKED });
             CheckDlgButton(dlg, IDC_IN_SELECTION as i32, if a.in_selection { BST_CHECKED } else { BST_UNCHECKED });
-            CheckDlgButton(dlg, IDC_DOT_NEWLINE as i32, if a.dot_matches_newline { BST_CHECKED } else { BST_UNCHECKED });
-            let mode_id = match a.search_mode {
+            CheckDlgButton(dlg, IDC_DOT_NEWLINE as i32, if a.settings.dot_newline { BST_CHECKED } else { BST_UNCHECKED });
+            let mode_id = match a.settings.search_mode {
                 text::SearchMode::Normal => IDC_MODE_NORMAL,
                 text::SearchMode::Extended => IDC_MODE_EXTENDED,
                 text::SearchMode::Regex => IDC_MODE_REGEX,
@@ -470,6 +467,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             1
         }
         WM_CLOSE => {
+            read_find_dialog(dlg);
             DestroyWindow(dlg);
             1
         }
@@ -495,5 +493,17 @@ pub(super) fn open_url(hwnd: HWND, url: &str) {
     let (verb, target) = (wide("open"), wide(url));
     unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(hwnd, verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_text_of_find_or_replace_is_cut_in_any_language() {
+        crate::i18n::in_each_language(|lang| {
+            for replace in [false, true] {
+                crate::dialogs::assert_layout_fits(&super::find_template(replace), "", &format!("{lang:?} replace {replace}"));
+            }
+        });
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::{theme, wide};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, DT_CALCRECT, DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, IsWindowEnabled, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT};
@@ -20,16 +21,28 @@ pub const STN_CLICKED: u32 = 0;
 /// Labels for caption-less checkboxes/radios use id + LABEL_OFFSET.
 pub const LABEL_OFFSET: u16 = 100;
 
-/// DLGTEMPLATE + DLGITEMTEMPLATEs, Segoe UI 9.
+/// DLGTEMPLATE + DLGITEMTEMPLATEs, in the dialog font at 9 pt.
 pub struct Template {
     words: Vec<u16>,
     count: u16,
+    /// Each item for the layout tests: text, x, y, cx, cy.
+    #[cfg(test)]
+    items: Vec<(String, [i16; 4])>,
+    #[cfg(test)]
+    size: (i16, i16),
 }
 
 impl Template {
     pub fn new(title: &str, extra_style: u32, cx: i16, cy: i16) -> Template {
         let style = DS_SETFONT as u32 | DS_MODALFRAME as u32 | WS_POPUP | WS_CAPTION | WS_SYSMENU | extra_style;
-        let mut t = Template { words: Vec::new(), count: 0 };
+        let mut t = Template {
+            words: Vec::new(),
+            count: 0,
+            #[cfg(test)]
+            items: Vec::new(),
+            #[cfg(test)]
+            size: (cx, cy),
+        };
         t.dword(style);
         t.dword(0);
         t.words.push(0); // item count, patched in build()
@@ -40,7 +53,7 @@ impl Template {
         t.words.push(0); // default class
         t.string(title);
         t.words.push(9);
-        t.string("Segoe UI");
+        t.string(theme::dialog_face());
         t
     }
 
@@ -56,17 +69,25 @@ impl Template {
 
     #[allow(clippy::too_many_arguments)]
     pub fn item(&mut self, class: u16, text: &str, id: u16, style: u32, x: i16, y: i16, cx: i16, cy: i16) -> &mut Self {
+        self.any_item(&[0xFFFF, class], text, id, style, [x, y, cx, cy])
+    }
+
+    /// An item of a window class with a name, for example SysListView32.
+    pub fn class_item(&mut self, class: &str, id: u16, style: u32, at: [i16; 4]) -> &mut Self {
+        self.any_item(&wide(class), "", id, style, at)
+    }
+
+    fn any_item(&mut self, class: &[u16], text: &str, id: u16, style: u32, at: [i16; 4]) -> &mut Self {
+        #[cfg(test)]
+        self.items.push((text.to_string(), at));
         if self.words.len() % 2 == 1 {
             self.words.push(0);
         }
         self.dword(WS_CHILD | WS_VISIBLE | style);
         self.dword(0);
-        for v in [x, y, cx, cy] {
-            self.words.push(v as u16);
-        }
+        self.words.extend(at.map(|v| v as u16));
         self.words.push(id);
-        self.words.push(0xFFFF);
-        self.words.push(class);
+        self.words.extend_from_slice(class);
         self.string(text);
         self.words.push(0);
         self.count += 1;
@@ -100,6 +121,113 @@ impl Template {
             w.push(0);
         }
         w.as_chunks::<2>().0.iter().map(|c| c[0] as u32 | (c[1] as u32) << 16).collect()
+    }
+}
+
+/// Measures texts for a `Template` in its dialog units, so that a layout grows with
+/// the text of a language.
+pub struct Ruler {
+    hdc: HDC,
+    /// At each usual scale: the dialog font, the title font of Setup, the width of 4 units in px.
+    scales: Vec<(HFONT, HFONT, i32)>,
+}
+
+impl Ruler {
+    pub fn new() -> Ruler {
+        unsafe {
+            let hdc = GetDC(std::ptr::null_mut());
+            // A unit is a whole number of px, so it is not equally wide at each scale.
+            let scales = [96, 120, 144, 168, 192]
+                .map(|dpi| {
+                    let font = theme::font(theme::dialog_face(), 12, dpi);
+                    let base = (Ruler::px(hdc, font, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") / 26 + 1) / 2;
+                    (font, theme::font_weight(theme::ui_face(), 20, dpi, 600), base.max(1))
+                })
+                .to_vec();
+            Ruler { hdc, scales }
+        }
+    }
+
+    fn px(hdc: HDC, font: HFONT, text: &str) -> i32 {
+        let w = wide(text);
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        unsafe {
+            let old = SelectObject(hdc, font);
+            DrawTextW(hdc, w.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE);
+            SelectObject(hdc, old);
+        }
+        r.right
+    }
+
+    fn units(&self, text: &str, title: bool) -> i16 {
+        let need = |&(font, big, base): &(HFONT, HFONT, i32)| (Ruler::px(self.hdc, if title { big } else { font }, text) * 4 + base - 1) / base;
+        self.scales.iter().map(need).max().unwrap_or(0) as i16
+    }
+
+    /// The width of a label.
+    pub fn text(&self, text: &str) -> i16 {
+        self.units(text, false) + 1
+    }
+
+    /// The width of a label in the title font of Setup.
+    pub fn title(&self, text: &str) -> i16 {
+        self.units(text, true) + 1
+    }
+
+    /// The width of a button: `min`, or more for a long text.
+    pub fn button(&self, text: &str, min: i16) -> i16 {
+        min.max(self.text(text) + 10)
+    }
+
+    /// The width of a `Template::check` with its box: `min`, or more for a long text.
+    pub fn check(&self, text: &str, min: i16) -> i16 {
+        min.max(self.text(text) + 12)
+    }
+
+    /// The lines of a label that wraps at `width` units. A line is 8 units high.
+    pub fn lines(&self, text: &str, width: i16) -> i16 {
+        let w = wide(text);
+        let count = |&(font, _, base): &(HFONT, HFONT, i32)| unsafe {
+            let old = SelectObject(self.hdc, font);
+            let mut one: RECT = std::mem::zeroed();
+            DrawTextW(self.hdc, w.as_ptr(), -1, &mut one, DT_CALCRECT | DT_SINGLELINE);
+            let mut all = RECT { right: width as i32 * base / 4, ..std::mem::zeroed() };
+            DrawTextW(self.hdc, w.as_ptr(), -1, &mut all, DT_CALCRECT | DT_WORDBREAK);
+            SelectObject(self.hdc, old);
+            all.bottom / one.bottom.max(1)
+        };
+        self.scales.iter().map(count).max().unwrap_or(1) as i16
+    }
+}
+
+impl Drop for Ruler {
+    fn drop(&mut self) {
+        unsafe {
+            for (font, big, _) in &self.scales {
+                DeleteObject(*font);
+                DeleteObject(*big);
+            }
+            ReleaseDC(std::ptr::null_mut(), self.hdc);
+        }
+    }
+}
+
+/// Panics when a text of `t` is cut, or when two items overlap. `big` is the text
+/// in the title font of Setup.
+#[cfg(test)]
+pub fn assert_layout_fits(t: &Template, big: &str, what: &str) {
+    let ruler = Ruler::new();
+    let (cx, cy) = t.size;
+    for (i, (text, [x, y, w, h])) in t.items.iter().enumerate() {
+        assert!(*x >= 0 && *y >= 0 && x + w <= cx && y + h <= cy, "{what}: {text:?} leaves the dialog");
+        let need = if text == big { ruler.title(text) } else { ruler.text(text) };
+        let lines = if text != big && need > *w { ruler.lines(text, *w) } else { 1 };
+        assert!(need <= *w || lines > 1 && lines * 8 <= *h, "{what}: {text:?} needs {need} units or {lines} lines, it has {w} x {h}");
+        for (other, [ox, oy, ow, oh]) in &t.items[i + 1..] {
+            // A combo box has the height of its open list.
+            let (h, oh) = ((*h).min(if *h == 90 { 14 } else { *h }), (*oh).min(if *oh == 90 { 14 } else { *oh }));
+            assert!(x + w <= *ox || ox + ow <= *x || y + h <= *oy || oy + oh <= *y, "{what}: {text:?} and {other:?} overlap");
+        }
     }
 }
 
@@ -401,7 +529,8 @@ pub const REPO_URL: &str = "https://github.com/nikkoxgonzales/RENotepad";
 
 pub fn about(owner: HWND) {
     let tr = crate::i18n::tr();
-    let text = format!("{} {} \u{b7} {}\n\n{}", tr.about_version_prefix, env!("CARGO_PKG_VERSION"), tr.about_by, tr.about_story);
+    let portable = if crate::portable::on() { format!(" \u{b7} {}", tr.about_portable) } else { String::new() };
+    let text = format!("{} {}{portable} \u{b7} {}\n\n{}", tr.about_version_prefix, env!("CARGO_PKG_VERSION"), tr.about_by, tr.about_story);
     let spec = Spec {
         title: crate::app::APP_NAME,
         text: &text,

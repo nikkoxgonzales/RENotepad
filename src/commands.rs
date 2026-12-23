@@ -236,7 +236,10 @@ mod tests {
         assert_eq!((zh[1].name.as_str(), zh[1].shortcut.as_str()), ("关闭标签页", "Ctrl+W"));
         assert_eq!(zh[2].name, "自动换行");
         assert_eq!(zh[3].path, format!("查看{PATH_SEP}{}", ZH_CN.btn_split_view));
-        assert!(zh.iter().all(|c| !c.name.contains('&') && !c.name.contains("(&")));
+        for lang in crate::i18n::ALL {
+            let list = build(&menu(crate::i18n::strings_for(lang)), &Tweaks::default());
+            assert!(list.iter().all(|c| !c.name.contains('&') && !c.name.ends_with(')') && !c.path.contains('&')), "{lang:?}");
+        }
         let hits = filter(&zh, "换行", 5);
         assert_eq!(zh[hits[0]].name, "自动换行", "CJK text matches as a substring");
     }

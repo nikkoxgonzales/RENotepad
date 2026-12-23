@@ -4,7 +4,7 @@
 
 **适用于 Windows 10 与 11 的小巧快速的记事本，为您每天打开的文件而生。**
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
 [![最新版本](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![总下载量](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/nikkoxgonzales/RENotepad/releases)
@@ -77,7 +77,7 @@ irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.ps1 
 | PDF、电子表格、Word 与 ZIP 查看器 | ✓ | | |
 | 图片查看器与编辑器 | ✓ | | |
 | Vim 与 Helix 按键 | ✓（按需开启） | | |
-| 界面语言 | English、简体中文 | 多种 | 多种 |
+| 界面语言 | English、简体中文、日本語、Deutsch、Español、Português (Brasil) | 多种 | 多种 |
 | AI 写作工具 | 无 | | ✓（[需要账户](https://support.microsoft.com/en-us/windows/enhance-your-writing-with-ai-in-notepad-4088b954-c97b-46dc-813f-959be01746d5)） |
 | 更新 | 在应用内，或手动 | Windows | Microsoft Store |
 | 体积 | 单个可执行文件，约 3 MB | Windows 的一部分 | 商店应用 |
@@ -284,8 +284,12 @@ cargo test --locked
 - 每一位提出想法或报告问题的人。[更新日志](CHANGELOG.md)中列有他们的名字。
 - Microsoft，感谢经典的 Windows 记事本。RE:Notepad 是独立项目，与 Microsoft 无关联，也未获其认可。Windows 与 Notepad 是 Microsoft Corporation 的商标。
 
+## 卸载
+
+在 Windows 的 *设置 › 应用* 中卸载 RE:Notepad，便携版则删除其文件夹：[卸载方法以及会保留在电脑上的内容](docs/UNINSTALL.zh-CN.md)。
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 Nikko Gonzales
 
-自动补全所用的常用英语单词表（`assets/words-en.txt`）来自 [Google Books Ngram Corpus](https://storage.googleapis.com/books/ngrams/books/datasetsv3.html)，经由 [google-books-ngram-frequency](https://github.com/orgtre/google-books-ngram-frequency) 整理，采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可。改动：合并列表、去除冒犯性词语、对频率取整。
+文本文件中的自动补全移植自 [oh-my-pi](https://github.com/can1357/oh-my-pi) 的 n-gram 引擎，© 2025 Mario Zechner，© 2025-2026 Can Bölük，© 2026 Stencil Labs, Inc.，采用 [MIT 许可证](src/ngram/LICENSE.txt)。其单词表（`assets/words-web.bin`）来自 [Peter Norvig 的单词与词对计数](https://norvig.com/ngrams/)，同样采用 MIT 许可证，数据源自 Google Web Trillion Word Corpus。改动：重新打包，并标记冒犯性词语。

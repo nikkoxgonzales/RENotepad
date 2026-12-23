@@ -43,10 +43,11 @@ pub fn threshold() -> u64 {
 }
 
 fn body_text(kind: GateKind) -> &'static str {
+    let tr = crate::i18n::tr();
     match kind {
-        GateKind::Large => "This file is very large and may take a moment to load. Syntax highlighting and JSON auto-formatting will be turned off to keep editing responsive.",
-        GateKind::Binary { also_large: false } => "This file is binary or uses an unsupported text encoding, so it will not display cleanly as text. Opening it as text is read-only to prevent corrupting the file.",
-        GateKind::Binary { also_large: true } => "This file is binary and very large. You can inspect it safely in hex, or open it as read-only text with syntax highlighting turned off.",
+        GateKind::Large => tr.gate_large,
+        GateKind::Binary { also_large: false } => tr.gate_binary,
+        GateKind::Binary { also_large: true } => tr.gate_binary_large,
     }
 }
 
@@ -276,7 +277,15 @@ pub fn create(parent: HWND, path: &str, size: u64, kind: GateKind) -> HWND {
     }
 }
 
-/// Pure gate geometry, so narrow-pane layout is unit-testable without a window.
+/// The size of a text of the card in px, wrapped at `width`.
+fn text_size(text: &str, dpi: i32, weight: i32, width: Option<i32>) -> (i32, i32) {
+    let font = theme::font_weight(theme::ui_face(), 13, dpi as u32, weight);
+    let size = crate::content_dialog::measure(font, &text.encode_utf16().collect::<Vec<_>>(), width);
+    unsafe { DeleteObject(font) };
+    size
+}
+
+/// Gate geometry without a window, so that tests can check narrow panes.
 struct GateLayout {
     card: RECT,
     body_rect: RECT,
@@ -288,36 +297,33 @@ struct GateLayout {
 fn gate_layout(w: i32, h: i32, dpi: i32, kind: GateKind) -> GateLayout {
     let is_binary = matches!(kind, GateKind::Binary { .. });
     let s = |v: i32| muldiv(v, dpi, 96);
-    let base_w = if is_binary { 480 } else { 440 };
+    let tr = crate::i18n::tr();
     let pad = s(24);
     let gap = s(10);
     let btn_h = s(34);
-    let open_w = s(if is_binary { 116 } else { 108 });
-    let hex_w = if is_binary { s(96) } else { 0 };
-    let close_w = s(100);
+    let button = |label: &str, min: i32| s(min).max(text_size(label, dpi, 600, None).0 + s(24));
+    let open_w = if is_binary { button(tr.gate_open_text, 116) } else { button(tr.gate_open_file, 108) };
+    let hex_w = if is_binary { button(tr.btn_view_hex, 96) } else { 0 };
+    let close_w = button(tr.gate_close_tab, 100);
     // The minimum width must never defeat the window clamp: cap by the
     // pane last, so card_w <= w and cx >= 0 at every width and DPI.
     let avail_w = (w - s(32)).max(0);
-    let card_w = s(base_w).min(avail_w).max(s(280)).min(w.max(0));
-    let pad = pad.min((card_w / 2).max(0));
     let n_buttons = if is_binary { 3 } else { 2 };
     let one_row_w = open_w + close_w + gap * (n_buttons - 1) + hex_w;
+    // Long captions make the card wider, so that the buttons keep one row.
+    let want_w = s(if is_binary { 480 } else { 440 }).max(one_row_w + pad * 2);
+    let card_w = want_w.min(avail_w).max(s(280)).min(w.max(0));
+    let pad = pad.min((card_w / 2).max(0));
     let inner_w = (card_w - pad * 2).max(0);
     let stacked = inner_w < one_row_w;
     let buttons_h = if stacked { btn_h * n_buttons + gap * (n_buttons - 1) } else { btn_h };
-    // At narrow widths the body wraps to more lines than the fixed card
-    // holds. Grow only the stacked card so every line fits above the
-    // buttons; wide geometry stays byte-identical to the original.
-    let est_lines = if stacked {
-        let chars_per_line = (inner_w / s(6)).max(1);
-        let len = body_text(kind).chars().count() as i32;
-        (len + chars_per_line - 1) / chars_per_line
-    } else { 0 };
-    let body_need_h = if stacked { (est_lines * s(17)).min(s(160)) + s(8) } else { 0 };
-    let fixed_body_h = s(76);
-    let stacked_extra = if stacked { buttons_h - btn_h } else { 0 };
-    let body_extra = (body_need_h - fixed_body_h).max(0);
-    let card_h = s(if is_binary { 206 } else { 196 }) + stacked_extra + body_extra;
+    // The body wraps to more lines in a narrow pane or in a long language. The
+    // card grows so that every line fits above the buttons, as far as the pane is high.
+    let base_h = s(if is_binary { 206 } else { 196 }) + buttons_h - btn_h;
+    let fixed_body_h = base_h - s(58) - s(22) - buttons_h - s(8);
+    let body_need_h = text_size(body_text(kind), dpi, 400, Some(inner_w)).1;
+    let body_extra = (body_need_h - fixed_body_h).min((h - s(32) - base_h).max(s(92))).max(0);
+    let card_h = base_h + body_extra;
     let cx = ((w - card_w) / 2).max(0);
     let cy = ((h - card_h) / 2).max(s(16));
     let card = RECT { left: cx, top: cy, right: cx + card_w, bottom: cy + card_h };
@@ -464,7 +470,8 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     let bw = wide(body);
     DrawTextW(mem, bw.as_ptr(), -1, &mut r_body, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-    let open_label = if is_binary { "Open as text" } else { "Open file" };
+    let tr = crate::i18n::tr();
+    let open_label = if is_binary { tr.gate_open_text } else { tr.gate_open_file };
 
     let open_bg = match (st.hover == Btn::Open, st.pressed == Btn::Open, dark) {
         (_, true, true) => theme::rgb(78, 178, 224),
@@ -483,9 +490,9 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
     DrawTextW(mem, ow.as_ptr(), -1, &mut r_open, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     if is_binary {
-        paint_secondary_btn(mem, st.hex_rect, "View hex", s(4), st.hover == Btn::Hex, st.pressed == Btn::Hex, dark, card_bg, border, p.text);
+        paint_secondary_btn(mem, st.hex_rect, tr.btn_view_hex, s(4), st.hover == Btn::Hex, st.pressed == Btn::Hex, dark, card_bg, border, p.text);
     }
-    paint_secondary_btn(mem, st.close_rect, "Close tab", s(4), st.hover == Btn::Close, st.pressed == Btn::Close, dark, card_bg, border, p.text);
+    paint_secondary_btn(mem, st.close_rect, tr.gate_close_tab, s(4), st.hover == Btn::Close, st.pressed == Btn::Close, dark, card_bg, border, p.text);
 
     SelectObject(mem, old_font);
     DeleteObject(title_font);
@@ -639,9 +646,31 @@ mod tests {
         assert_eq!((large.hex_rect.left, large.hex_rect.right), (0, 0));
         // Narrow binary panes stack instead of overflowing.
         let narrow = gate_layout(260, 600, 96, GateKind::Binary { also_large: false });
-        assert!(narrow.body_rect.bottom - narrow.body_rect.top >= 90, "narrow body rect must fit wrapped lines: ({},{})-({},{})", narrow.body_rect.left, narrow.body_rect.top, narrow.body_rect.right, narrow.body_rect.bottom);
+        let body = text_size(body_text(GateKind::Binary { also_large: false }), 96, 400, Some(narrow.body_rect.right - narrow.body_rect.left)).1;
+        assert!(narrow.body_rect.bottom - narrow.body_rect.top >= body, "narrow body rect must fit wrapped lines: ({},{})-({},{})", narrow.body_rect.left, narrow.body_rect.top, narrow.body_rect.right, narrow.body_rect.bottom);
         assert!(narrow.open_rect.bottom <= narrow.hex_rect.top);
         assert!(narrow.hex_rect.bottom <= narrow.close_rect.top);
+    }
+
+    #[test]
+    fn no_text_of_the_card_is_cut_in_any_language() {
+        crate::i18n::in_each_language(|lang| {
+            let tr = crate::i18n::tr();
+            for dpi in [96, 144] {
+                for pts_w in [260, 420, 900] {
+                    for kind in [GateKind::Binary { also_large: false }, GateKind::Binary { also_large: true }, GateKind::Large] {
+                        let l = gate_layout(muldiv(pts_w, dpi, 96), muldiv(600, dpi, 96), dpi, kind);
+                        let body = text_size(body_text(kind), dpi, 400, Some(l.body_rect.right - l.body_rect.left)).1;
+                        assert!(body <= l.body_rect.bottom - l.body_rect.top, "{lang:?} {pts_w} at {dpi}: the body needs {body} px");
+                        let open = if matches!(kind, GateKind::Large) { tr.gate_open_file } else { tr.gate_open_text };
+                        for (text, r) in [(open, l.open_rect), (tr.btn_view_hex, l.hex_rect), (tr.gate_close_tab, l.close_rect)] {
+                            let need = text_size(text, dpi, 600, None).0;
+                            assert!(r.right == r.left || need <= r.right - r.left, "{lang:?} {pts_w} at {dpi}: {text:?}");
+                        }
+                    }
+                }
+            }
+        });
     }
 
     #[test]

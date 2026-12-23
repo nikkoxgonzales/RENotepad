@@ -32,9 +32,9 @@ pub fn open(owner: *mut core::ffi::c_void, current: Option<&str>) -> Option<Pick
         let base: IFileDialog = dlg.cast().ok()?;
         prepare(&base, current, false)?;
         let cust: IFileDialogCustomize = dlg.cast().ok()?;
-        cust.StartVisualGroup(GROUP, &HSTRING::from("&Encoding:")).ok()?;
+        cust.StartVisualGroup(GROUP, &HSTRING::from(crate::i18n::tr().dlg_encoding)).ok()?;
         cust.AddComboBox(COMBO).ok()?;
-        cust.AddControlItem(COMBO, AUTO, &HSTRING::from("Auto-Detect")).ok()?;
+        cust.AddControlItem(COMBO, AUTO, &HSTRING::from(crate::i18n::tr().enc_auto_detect)).ok()?;
         for e in Encoding::ALL {
             cust.AddControlItem(COMBO, e.to_index() + 1, &HSTRING::from(e.label())).ok()?;
         }
@@ -56,7 +56,7 @@ pub fn save_as(owner: *mut core::ffi::c_void, current: Option<&str>, enc: Encodi
         let base: IFileDialog = dlg.cast().ok()?;
         prepare(&base, current, true)?;
         let cust: IFileDialogCustomize = dlg.cast().ok()?;
-        cust.StartVisualGroup(GROUP, &HSTRING::from("&Encoding:")).ok()?;
+        cust.StartVisualGroup(GROUP, &HSTRING::from(crate::i18n::tr().dlg_encoding)).ok()?;
         cust.AddComboBox(COMBO).ok()?;
         for e in Encoding::ALL {
             cust.AddControlItem(COMBO, e.to_index(), &HSTRING::from(e.label())).ok()?;
@@ -78,9 +78,9 @@ pub fn save_pdf_as(owner: *mut core::ffi::c_void, current: Option<&str>) -> Opti
         let opts = dlg.GetOptions().ok()?;
         dlg.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
         let base: IFileDialog = dlg.cast().ok()?;
-        let pdf_name = HSTRING::from("PDF Documents (*.pdf)");
+        let pdf_name = HSTRING::from(format!("{} (*.pdf)", crate::i18n::tr().filter_pdf));
         let pdf_spec = HSTRING::from("*.pdf");
-        let all_name = HSTRING::from("All Files (*.*)");
+        let all_name = HSTRING::from(format!("{} (*.*)", crate::i18n::tr().filter_all));
         let all_spec = HSTRING::from("*.*");
         let specs = [
             COMDLG_FILTERSPEC { pszName: PCWSTR(pdf_name.as_ptr()), pszSpec: PCWSTR(pdf_spec.as_ptr()) },
@@ -116,7 +116,7 @@ pub fn save_image_as(owner: *mut core::ffi::c_void, current: Option<&str>) -> Op
         let names = [
             (HSTRING::from("PNG (*.png)"), HSTRING::from("*.png"), "png"),
             (HSTRING::from("JPEG (*.jpg;*.jpeg)"), HSTRING::from("*.jpg;*.jpeg;*.jfif"), "jpg"),
-            (HSTRING::from("Bitmap (*.bmp)"), HSTRING::from("*.bmp;*.dib"), "bmp"),
+            (HSTRING::from(format!("{} (*.bmp)", crate::i18n::tr().filter_bmp)), HSTRING::from("*.bmp;*.dib"), "bmp"),
         ];
         let specs: Vec<COMDLG_FILTERSPEC> = names.iter().map(|(n, s, _)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) }).collect();
         base.SetFileTypes(&specs).ok()?;
@@ -169,9 +169,9 @@ pub fn pick_folder(owner: *mut core::ffi::c_void, start: Option<&std::path::Path
 /// Filters "Text Documents (*.txt)" / "All Files (*.*)", default extension .txt,
 /// starting in the current file's folder.
 unsafe fn prepare(dlg: &IFileDialog, current: Option<&str>, saving: bool) -> Option<()> {
-    let txt_name = HSTRING::from("Text Documents (*.txt)");
+    let txt_name = HSTRING::from(format!("{} (*.txt)", crate::i18n::tr().filter_txt));
     let txt_spec = HSTRING::from("*.txt");
-    let all_name = HSTRING::from("All Files (*.*)");
+    let all_name = HSTRING::from(format!("{} (*.*)", crate::i18n::tr().filter_all));
     let all_spec = HSTRING::from("*.*");
     let specs = [
         COMDLG_FILTERSPEC { pszName: PCWSTR(txt_name.as_ptr()), pszSpec: PCWSTR(txt_spec.as_ptr()) },

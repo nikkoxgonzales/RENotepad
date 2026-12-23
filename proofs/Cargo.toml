@@ -1,0 +1,11 @@
+# Kani proofs of the pure parts of the app. Not part of the app or of its build: see README.md.
+[package]
+name = "renotepad-proofs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

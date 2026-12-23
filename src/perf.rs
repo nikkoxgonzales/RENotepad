@@ -195,6 +195,24 @@ mod tests {
         let (_, a) = allocs(|| crate::quick_open::filter_files(&qo_files, "file_399", 60));
         row("quick_open_filter_4000", min_ms(20, || crate::quick_open::filter_files(&qo_files, "file_399", 60)), a);
 
+        // Find in files: 5,000 small files in 50 folders, warm. The allocations are of
+        // this thread only: the walk, with the names and paths of the files.
+        let dir = std::env::temp_dir().join(format!("renotepad_perf_files_{}", std::process::id()));
+        for i in 0..5000 {
+            let d = dir.join(format!("d{}", i % 50));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("f{i}.txt")), "The quick brown fox jumps over the lazy dog.\r\n".repeat(40) + if i % 10 == 0 { "needle\r\n" } else { "" }).unwrap();
+        }
+        let find = |text: &str, regex| {
+            let q = crate::file_search::Query { text: text.into(), regex, ..Default::default() };
+            crate::file_search::tests::search(&dir, &q).1.searched
+        };
+        assert_eq!(find("needle", false), 5000);
+        let (_, a) = allocs(|| find("needle", false));
+        row("files_5000_text", min_ms(5, || find("needle", false)), a);
+        row("files_5000_regex", min_ms(3, || find("need\\w+", true)), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
         unsafe {
             let null = std::ptr::null_mut();
             let st = wide("STATIC");

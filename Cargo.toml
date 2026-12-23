@@ -1,6 +1,6 @@
 [package]
 name = "renotepad"
-version = "0.28.0"
+version = "0.29.0"
 edition = "2021"
 authors = ["Nikko Gonzales"]
 description = "RE:Notepad: Windows 10 Notepad, reverse-engineered and rebuilt in Rust, with the Windows 11 look and a Markdown preview. Dark by default, nothing else added."
@@ -18,6 +18,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -76,10 +77,14 @@ windows-core = "0.62"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Lightweight regex engine for Find/Replace Regular Expression mode.
 regex-lite = "0.1"
+# Fast byte search for Find in files (file_search.rs). regex and zip crates bring it already.
+memchr = "2"
 # Phase 2 native document & archive viewers (pure Rust, minimal features).
 calamine = "0.40"
 quick-xml = { version = "0.42", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The inflate that zip and lopdf use, for the word list of auto-complete (ngram/web.rs).
+flate2 = "1"
 lopdf = { version = "0.48", default-features = false }
 
 [build-dependencies]

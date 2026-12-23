@@ -395,9 +395,26 @@ fn font_exists(face: &str) -> bool {
     hit
 }
 
-/// Windows 11's UI font when present, else Windows 10's.
+/// The font of Japanese texts. With Segoe UI, GDI takes the kanji from the font of
+/// another language, with other shapes.
+fn japanese_face() -> Option<&'static str> {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let japanese = crate::i18n::current_lang() == crate::i18n::Lang::Ja;
+    (japanese && *F.get_or_init(|| font_exists("Yu Gothic UI"))).then_some("Yu Gothic UI")
+}
+
+/// The font of dialog templates, lists and tables, in the UI language.
+pub fn dialog_face() -> &'static str {
+    japanese_face().unwrap_or("Segoe UI")
+}
+
+/// The font of the UI language: for Japanese its own, else Windows 11's UI font
+/// when present, else Windows 10's.
 pub fn ui_face() -> &'static str {
     static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    if let Some(f) = japanese_face() {
+        return f;
+    }
     F.get_or_init(|| if font_exists("Segoe UI Variable Text") { "Segoe UI Variable Text" } else { "Segoe UI" })
 }
 

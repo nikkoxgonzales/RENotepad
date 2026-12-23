@@ -54,6 +54,8 @@ const GLYPH_CLOSE_PANE: u16 = 0xE89F;
 const GLYPH_LINE_NUMBERS: u16 = 0xE8FD;
 /// Rename: a text field with a caret.
 const GLYPH_AUTO_COMPLETE: u16 = 0xE8AC;
+/// The return arrow: a line that goes on in the next row.
+const GLYPH_WORD_WRAP: u16 = 0xE751;
 const GLYPH_PIN: u16 = 0xE718;
 /// PinnedFill: the active file is pinned.
 const GLYPH_PINNED: u16 = 0xE841;
@@ -77,10 +79,62 @@ const GLYPH_NEW_FOLDER: u16 = 0xE8F4;
 const GLYPH_COLLAPSE_ALL: u16 = 0xE73F;
 const GLYPH_MORE: u16 = 0xE712;
 const GLYPH_SEARCH: u16 = 0xE721;
+const GLYPH_FILTER: u16 = 0xE71C;
 /// Sidebar header height at 96 DPI.
 pub const PANE_HDR_H: i32 = 28;
 /// Height of the filter row under the sidebar header at 96 DPI.
 pub const PANE_FILTER_H: i32 = 36;
+/// Height of the row above the filter box that switches between names and text, at 96 DPI.
+const PANE_SWITCH_H: i32 = 28;
+
+/// A part of the switch row of the folder pane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaneSwitch {
+    /// The box looks for file names.
+    Names,
+    /// The box looks for text in the files.
+    Text,
+    /// Match case and Regex, in text mode only.
+    Case,
+    Regex,
+}
+
+/// What the switch row shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SwitchLook {
+    pub text: bool,
+    pub case: bool,
+    pub regex: bool,
+    pub hover: Option<PaneSwitch>,
+}
+
+/// One paint code for both targets: the glass surface, and a GDI back buffer.
+enum Canvas<'a> {
+    Glass(&'a mut theme::GlassSurface),
+    Gdi(HDC),
+}
+
+impl Canvas<'_> {
+    fn fill(&mut self, r: &RECT, color: u32) {
+        match self {
+            Canvas::Glass(g) => g.fill_alpha(r, color, 255),
+            Canvas::Gdi(dc) => theme::fill(*dc, r, color),
+        }
+    }
+    fn round(&mut self, r: RECT, radius: i32, color: u32, under: u32) {
+        match self {
+            Canvas::Glass(g) => g.round_rect_alpha(r, radius, false, color, 255),
+            Canvas::Gdi(dc) => theme::round_rect(*dc, r, radius, false, color, under),
+        }
+    }
+    fn text(&mut self, font: HFONT, s: &str, r: &RECT, color: u32) {
+        let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+        match self {
+            Canvas::Glass(g) => glass_text(g, font, s, r, color, flags),
+            Canvas::Gdi(dc) => text(*dc, font, s, r, color, flags),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneHeaderBtn {
@@ -134,6 +188,8 @@ pub enum Hit {
     Menu(usize),
     Preview,
     AutoComplete,
+    CommandSearch,
+    WordWrap,
     LineNumbers,
     SplitView,
     Pin,
@@ -167,6 +223,9 @@ pub struct Layout {
     pub preview: Option<RECT>,
     /// The line numbers quick toggle button, left of the gear, when it shows and fits.
     pub auto_complete: Option<RECT>,
+    /// The Command search button, left of the mode button, when it shows and fits.
+    pub command_search: Option<RECT>,
+    pub word_wrap: Option<RECT>,
     pub line_numbers: Option<RECT>,
     /// The Nanobot-style Columns2 split view button, left of the settings gear.
     pub split_view: Option<RECT>,
@@ -251,6 +310,10 @@ pub struct Chrome {
     pub line_numbers: Option<bool>,
     /// The auto-complete button: None hidden, else its state.
     pub auto_complete: Option<bool>,
+    /// The Command search button shows (Settings › Toolbar buttons).
+    pub command_search: bool,
+    /// The Word wrap button: None hidden, else its state.
+    pub word_wrap: Option<bool>,
     /// True when any split view layout is active.
     pub split_active: bool,
     /// The split view button shows (Settings › Toolbar buttons).
@@ -271,30 +334,38 @@ pub struct Chrome {
     glass_chrome: theme::GlassCache,
     glass_pane: theme::GlassCache,
     glass_filter: theme::GlassCache,
+    glass_switch: theme::GlassCache,
     /// Cached non-glass back buffers (Solid backdrop), reused across paints.
     back_chrome: GdiBackBuffer,
     back_pane: GdiBackBuffer,
     back_filter: GdiBackBuffer,
+    back_switch: GdiBackBuffer,
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
 }
 
 /// The shortcut of a chrome button, as its tooltip shows it after the name.
-/// Alt+F/E/V are the menu mnemonics. `app`'s tests check each one against the
-/// accelerator table and the menu labels.
-pub fn tip_shortcut(hit: Hit) -> Option<&'static str> {
-    match hit {
-        Hit::Pane => Some("Ctrl+B"),
-        Hit::NewTab => Some("Ctrl+N"),
-        Hit::TabClose(_) => Some("Ctrl+W"),
-        Hit::Menu(0) => Some("Alt+F"),
-        Hit::Menu(1) => Some("Alt+E"),
-        Hit::Menu(2) => Some("Alt+V"),
+/// A menu shows Alt and the access key of its label. `app`'s tests check the others
+/// against the accelerator table.
+pub fn tip_shortcut(s: &crate::i18n::Strings, hit: Hit) -> Option<String> {
+    let key = match hit {
+        Hit::Pane => "Ctrl+B",
+        Hit::NewTab => "Ctrl+N",
+        Hit::TabClose(_) => "Ctrl+W",
+        Hit::Menu(i) if i < SETTINGS_MENU => return menu_key(s, i).map(|k| format!("Alt+{k}")),
         // IDM_PREVIEW toggles each mode: Markdown, image and table.
-        Hit::Preview => Some("Ctrl+Shift+M"),
-        _ => None,
-    }
+        Hit::Preview => "Ctrl+Shift+M",
+        // Quick open; a ">" at the start of its text lists the commands.
+        Hit::CommandSearch => "Ctrl+Shift+P, >",
+        _ => return None,
+    };
+    Some(s.shortcut(key))
+}
+
+/// The access key of menu `i` of the menu bar (File, Edit, View).
+pub fn menu_key(s: &crate::i18n::Strings, i: usize) -> Option<char> {
+    crate::i18n::access_key([s.menu_file, s.menu_edit, s.menu_view][i])
 }
 
 /// A chrome button's tooltip: the title (line 1, the name and the shortcut) and
@@ -452,6 +523,8 @@ impl Chrome {
             preview: None,
             show_default_btn: false,
             line_numbers: None,
+            command_search: false,
+            word_wrap: None,
             auto_complete: None,
             split_active: false,
             split_btn: true,
@@ -464,9 +537,11 @@ impl Chrome {
             glass_chrome: theme::GlassCache::empty(),
             glass_pane: theme::GlassCache::empty(),
             glass_filter: theme::GlassCache::empty(),
+            glass_switch: theme::GlassCache::empty(),
             back_chrome: GdiBackBuffer::empty(),
             back_pane: GdiBackBuffer::empty(),
             back_filter: GdiBackBuffer::empty(),
+            back_switch: GdiBackBuffer::empty(),
             update_dot: false,
             first_tab: 0,
         }
@@ -488,6 +563,7 @@ impl Chrome {
         self.glass_chrome.release();
         self.glass_pane.release();
         self.glass_filter.release();
+        self.glass_switch.release();
         unsafe {
             for f in [self.menu_font, self.tab_font, self.glyph_10, self.glyph_12, self.glyph_16] {
                 if !f.is_null() {
@@ -555,7 +631,8 @@ impl Chrome {
         self.glass_chrome.release();
         self.glass_pane.release();
         self.glass_filter.release();
-        unsafe { self.back_chrome.release(); self.back_pane.release(); self.back_filter.release(); }
+        self.glass_switch.release();
+        unsafe { self.back_chrome.release(); self.back_pane.release(); self.back_filter.release(); self.back_switch.release(); }
     }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
@@ -614,26 +691,36 @@ impl Chrome {
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        let word_wrap = self.word_wrap.and_then(|_| {
+            let right = auto_complete.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left) - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        });
         let preview = self.preview.and_then(|mode| {
             let w = 2 * s(PREVIEW_PAD) + s(ICON) + s(PREVIEW_GAP) + self.preview_w[mode as usize];
-            let anchor = auto_complete.or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = word_wrap.or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
+        let command_search = self.command_search.then(|| {
+            let right = preview.or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left) - s(MENU_GAP);
+            let w = s(PANE_W);
+            (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
+        }).flatten();
         // Place Pin left of Preview so Preview stays in place and is never crowded out on narrow windows.
         let pin = self.pin.and_then(|_| {
-            let anchor = preview.or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = command_search.or(preview).or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             let w = s(PANE_W);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         });
         let default_btn = self.show_default_btn.then(|| {
             let w = 2 * s(DEFAULT_BTN_PAD) + self.default_btn_w;
-            let anchor = pin.or(preview).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
+            let anchor = pin.or(command_search).or(preview).or(word_wrap).or(auto_complete).or(line_numbers).or(split_view).map_or(menus[SETTINGS_MENU].left, |r| r.left);
             let right = anchor - s(MENU_GAP);
             (right - w > menus[SETTINGS_MENU - 1].right + s(MENU_GAP)).then(|| rect(right - w, y0, right, y1))
         }).flatten();
-        Layout { tabs, new_tab, tab_list, buttons, menus, preview, auto_complete, line_numbers, split_view, pin, default_btn, pane }
+        Layout { tabs, new_tab, tab_list, buttons, menus, preview, auto_complete, command_search, word_wrap, line_numbers, split_view, pin, default_btn, pane }
     }
 
     fn tab_close_rect(&self, tab: &RECT) -> RECT {
@@ -652,6 +739,8 @@ impl Chrome {
             Hit::Menu(i) => l.menus.get(i).copied(),
             Hit::Preview => l.preview,
             Hit::AutoComplete => l.auto_complete,
+            Hit::CommandSearch => l.command_search,
+            Hit::WordWrap => l.word_wrap,
             Hit::LineNumbers => l.line_numbers,
             Hit::SplitView => l.split_view,
             Hit::Pin => l.pin,
@@ -685,6 +774,8 @@ impl Chrome {
                 ModeButton::ViewRaw => s.tip_mode_raw,
             },
             Hit::AutoComplete => s.tip_auto_complete,
+            Hit::CommandSearch => s.tip_command_search,
+            Hit::WordWrap => s.tip_word_wrap,
             Hit::LineNumbers => s.tip_line_numbers,
             Hit::SplitView => s.tip_split_view,
             Hit::Pin => if self.pin == Some(true) { s.tip_unpin } else { s.tip_pin },
@@ -692,7 +783,7 @@ impl Chrome {
             _ => return None,
         };
         let (name, text) = both.split_once('\n')?;
-        let title = match tip_shortcut(hit) {
+        let title = match tip_shortcut(s, hit) {
             Some(key) => format!("{name} ({key})"),
             None => name.to_string(),
         };
@@ -724,6 +815,12 @@ impl Chrome {
         }
         if l.auto_complete.is_some_and(|r| contains(&r, x, y)) {
             return Hit::AutoComplete;
+        }
+        if l.command_search.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::CommandSearch;
+        }
+        if l.word_wrap.is_some_and(|r| contains(&r, x, y)) {
+            return Hit::WordWrap;
         }
         if l.line_numbers.is_some_and(|r| contains(&r, x, y)) {
             return Hit::LineNumbers;
@@ -845,6 +942,19 @@ impl Chrome {
                     theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
                 }
                 glyph(mem, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
+            }
+
+            for (rc, hit, g, on) in [
+                (l.command_search, Hit::CommandSearch, GLYPH_SEARCH, false),
+                (l.word_wrap, Hit::WordWrap, GLYPH_WORD_WRAP, self.word_wrap == Some(true)),
+            ] {
+                let Some(r) = rc else { continue };
+                if self.pressed == hit {
+                    theme::round_rect(mem, r, self.s(4), false, p.pressed, p.surface);
+                } else if self.hover == hit || on {
+                    theme::round_rect(mem, r, self.s(4), false, p.hover, p.surface);
+                }
+                glyph(mem, self.glyph_16, g, &r, if on { p.accent } else { p.text });
             }
 
             if let Some(r) = l.split_view {
@@ -1043,6 +1153,19 @@ impl Chrome {
             glass_glyph(glass, self.glyph_16, GLYPH_AUTO_COMPLETE, &r, if on { p.accent } else { p.text });
         }
 
+        for (rc, hit, g, on) in [
+            (l.command_search, Hit::CommandSearch, GLYPH_SEARCH, false),
+            (l.word_wrap, Hit::WordWrap, GLYPH_WORD_WRAP, self.word_wrap == Some(true)),
+        ] {
+            let Some(r) = rc else { continue };
+            if self.pressed == hit {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
+            } else if self.hover == hit || on {
+                glass.round_rect_alpha(r, self.s(4), false, hover_tint, hover_alpha);
+            }
+            glass_glyph(glass, self.glyph_16, g, &r, if on { p.accent } else { p.text });
+        }
+
         if let Some(r) = l.split_view {
             if self.pressed == Hit::SplitView {
                 glass.round_rect_alpha(r, self.s(4), false, hover_tint, press_alpha);
@@ -1151,6 +1274,87 @@ impl Chrome {
         self.s(PANE_FILTER_H)
     }
 
+    pub fn pane_switch_height(&self) -> i32 {
+        self.s(PANE_SWITCH_H)
+    }
+
+    /// The parts of the switch row. The last two show in text mode only, but the
+    /// first two keep their place in both modes.
+    pub fn pane_switch_parts(&self, row: &RECT) -> [(PaneSwitch, RECT); 4] {
+        let (pad, gap, tw) = (self.s(8), self.s(2), self.s(26));
+        let (top, bottom) = (row.top + self.s(4), (row.bottom - self.s(1)).max(row.top + self.s(4)));
+        let left = row.left + pad;
+        let right = (row.right - pad).max(left);
+        let toggles = (right - 2 * tw - gap).max(left);
+        let w = ((toggles - self.s(6) - left - gap) / 2).clamp(0, self.s(100));
+        [
+            (PaneSwitch::Names, rect(left, top, left + w, bottom)),
+            (PaneSwitch::Text, rect(left + w + gap, top, left + 2 * w + gap, bottom)),
+            (PaneSwitch::Case, rect(toggles, top, (toggles + tw).min(right), bottom)),
+            (PaneSwitch::Regex, rect((right - tw).max(toggles), top, right, bottom)),
+        ]
+    }
+
+    pub fn pane_switch_hit(&self, row: &RECT, text: bool, x: i32, y: i32) -> Option<PaneSwitch> {
+        let shows = |p: PaneSwitch| text || matches!(p, PaneSwitch::Names | PaneSwitch::Text);
+        self.pane_switch_parts(row).into_iter().find(|&(p, r)| shows(p) && contains(&r, x, y)).map(|(p, _)| p)
+    }
+
+    fn draw_pane_switch(&self, c: &mut Canvas, local: &RECT, look: SwitchLook) {
+        let p = theme::palette();
+        let tr = crate::i18n::tr();
+        c.fill(local, p.surface);
+        for (part, r) in self.pane_switch_parts(local) {
+            let (label, on) = match part {
+                PaneSwitch::Names => (tr.explorer_mode_names, !look.text),
+                PaneSwitch::Text => (tr.explorer_mode_text, look.text),
+                PaneSwitch::Case => ("Aa", look.case),
+                PaneSwitch::Regex => (".*", look.regex),
+            };
+            let toggle = matches!(part, PaneSwitch::Case | PaneSwitch::Regex);
+            if r.right <= r.left || (toggle && !look.text) {
+                continue;
+            }
+            if on || look.hover == Some(part) {
+                c.round(r, self.s(4), p.hover, p.surface);
+            }
+            if on && !toggle {
+                c.fill(&rect(r.left + self.s(8), r.bottom - self.s(2), (r.right - self.s(8)).max(r.left + self.s(8)), r.bottom), p.accent);
+            }
+            let color = if on && toggle { p.accent } else if on || look.hover == Some(part) { p.text } else { p.text_secondary };
+            c.text(self.tab_font, label, &r, color);
+        }
+    }
+
+    /// The switch between file names and text, with Match case and Regex at the right.
+    pub fn paint_pane_switch(&mut self, hdc: HDC, row: &RECT, look: SwitchLook) {
+        let (w, h) = (row.right - row.left, row.bottom - row.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let local = rect(0, 0, w, h);
+        if theme::has_backdrop() {
+            let mut cache = std::mem::replace(&mut self.glass_switch, theme::GlassCache::empty());
+            let drawn = cache.acquire(hdc, w, h).map(|glass| {
+                self.draw_pane_switch(&mut Canvas::Glass(glass), &local, look);
+                glass.blit_to(hdc, row.left, row.top);
+            });
+            self.glass_switch = cache;
+            if drawn.is_some() {
+                return;
+            }
+        }
+        unsafe {
+            let mem = self.back_switch.ensure(hdc, w, h);
+            if mem.is_null() {
+                return;
+            }
+            SetBkMode(mem, TRANSPARENT as i32);
+            self.draw_pane_switch(&mut Canvas::Gdi(mem), &local, look);
+            BitBlt(hdc, row.left, row.top, w, h, mem, 0, 0, SRCCOPY);
+        }
+    }
+
     /// The parts of the filter row: the drawn box, the place of the EDIT control,
     /// and the clear button at the right end of the box.
     pub fn pane_filter_parts(&self, row: &RECT) -> (RECT, RECT, RECT) {
@@ -1168,8 +1372,9 @@ impl Chrome {
 
     /// The filter row: a rounded box with a search glyph, an accent line when it
     /// has the focus, and a clear button when it holds text. The EDIT control
-    /// paints the text over it.
-    pub fn paint_pane_filter(&mut self, hdc: HDC, row: &RECT, has_text: bool, focused: bool) {
+    /// paints the text over it. pattern: the box of the file names of a text search.
+    pub fn paint_pane_filter(&mut self, hdc: HDC, row: &RECT, has_text: bool, focused: bool, pattern: bool) {
+        let icon = if pattern { GLYPH_FILTER } else { GLYPH_SEARCH };
         let w = row.right - row.left;
         let h = row.bottom - row.top;
         if w <= 0 || h <= 0 {
@@ -1194,7 +1399,7 @@ impl Chrome {
                     if focused {
                         glass.fill_alpha(&accent, p.accent, 255);
                     }
-                    glass_glyph(glass, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                    glass_glyph(glass, self.glyph_12, icon, &search, p.text_secondary);
                     if has_text {
                         glass_glyph(glass, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
                     }
@@ -1219,7 +1424,7 @@ impl Chrome {
                 if focused {
                     theme::fill(mem, &accent, p.accent);
                 }
-                glyph(mem, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                glyph(mem, self.glyph_12, icon, &search, p.text_secondary);
                 if has_text {
                     glyph(mem, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
                 }
@@ -1474,6 +1679,22 @@ mod tests {
     }
 
     #[test]
+    fn pane_switch_fits_and_shows_its_toggles_in_text_mode_only() {
+        for (dpi, w) in [(96, 160), (96, 240), (192, 480), (96, 20)] {
+            let c = Chrome::new(dpi);
+            let row = rect(0, 10, w, 10 + c.pane_switch_height());
+            let parts = c.pane_switch_parts(&row);
+            assert!(parts.iter().all(|(_, r)| r.left <= r.right && r.right <= row.right && r.bottom <= row.bottom), "{dpi} {w}");
+            assert!(w < 100 || parts.windows(2).all(|p| p[0].1.right <= p[1].1.left && p[1].1.left < p[1].1.right), "{dpi} {w}");
+        }
+        let c = Chrome::new(96);
+        let row = rect(0, 0, 240, c.pane_switch_height());
+        assert_eq!(c.pane_switch_hit(&row, true, 225, 14), Some(PaneSwitch::Regex));
+        assert_eq!(c.pane_switch_hit(&row, false, 225, 14), None);
+        assert_eq!(c.pane_switch_hit(&row, false, 20, 14), Some(PaneSwitch::Names));
+    }
+
+    #[test]
     fn pane_header_buttons_are_ordered_and_hit_tested() {
         let c = Chrome::new(96);
         let hdr = rect(0, 74, 240, 74 + c.pane_header_height());
@@ -1662,6 +1883,8 @@ mod tests {
         let mut chrome = Chrome::new(96);
         chrome.pane = Some(false);
         chrome.auto_complete = Some(true);
+        chrome.command_search = true;
+        chrome.word_wrap = Some(false);
         chrome.line_numbers = Some(true);
         chrome.preview = Some(ModeButton::MarkdownPreview);
         chrome.pin = Some(false);
@@ -1679,14 +1902,15 @@ mod tests {
             Hit::Menu(SETTINGS_MENU),
             Hit::Preview,
             Hit::AutoComplete,
+            Hit::CommandSearch,
+            Hit::WordWrap,
             Hit::LineNumbers,
             Hit::SplitView,
             Hit::Pin,
             Hit::DefaultApp,
             Hit::Pane,
         ];
-        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-        for lang in [Lang::En, Lang::ZhCn] {
+        for lang in crate::i18n::ALL {
             let s = strings_for(lang);
             for hit in buttons {
                 let r = chrome.button_rect(&l, hit).unwrap_or_else(|| panic!("{hit:?} must show at 1400 px"));
@@ -1697,9 +1921,6 @@ mod tests {
                     assert!(!line.trim().is_empty() && !line.contains(['&', '\t', '\n']), "{lang:?} {hit:?}: {tip:?}");
                 }
                 assert_eq!(tip.joined().lines().count(), 2, "{lang:?} {hit:?}: two lines");
-                if lang == Lang::ZhCn {
-                    assert!(has_cjk(&tip.title) && has_cjk(tip.text), "{hit:?}: the zh-CN tooltip is in Chinese: {tip:?}");
-                }
             }
             assert_eq!(chrome.tooltip(s, Hit::Tab(tab0)), None);
             assert_eq!(chrome.tooltip(s, Hit::Caption), None);

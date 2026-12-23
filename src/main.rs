@@ -21,6 +21,7 @@ mod dragdrop;
 mod editorconfig;
 mod encoding;
 mod explorer;
+mod file_search;
 mod filedlg;
 mod frontmatter;
 mod gate;
@@ -35,11 +36,13 @@ mod jumplist;
 mod lines;
 mod markdown;
 mod mdhtml;
+mod ngram;
 mod org;
 mod outline;
 mod pdf_edit;
 mod pane_overlay;
 mod pdf_view;
+mod portable;
 #[cfg(test)]
 mod perf;
 #[cfg(test)]
@@ -51,6 +54,7 @@ mod ribbon;
 mod session;
 mod settings;
 mod setup;
+mod smooth_list;
 mod smooth_scroll;
 mod split;
 mod status;
@@ -145,18 +149,16 @@ fn main() {
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 let a = app::app();
                 let find = a.find_dlg;
-                if !find.is_null() && (msg.hwnd == find || IsChild(find, msg.hwnd) != 0)
+                let taken = !find.is_null() && (msg.hwnd == find || IsChild(find, msg.hwnd) != 0)
                     && (TranslateAcceleratorW(a.hwnd, a.global_accel, &msg) != 0
                         || dialogs::check_mnemonic(find, &msg)
                         || IsDialogMessageW(find, &msg) != 0)
-                    {
-                        continue;
-                    }
-                if TranslateAcceleratorW(a.hwnd, a.accel, &msg) != 0 {
-                    continue;
+                    || TranslateAcceleratorW(a.hwnd, a.accel, &msg) != 0;
+                if !taken {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                app::app().watch_settings();
             }
         }
         app::wait_shell_recent();

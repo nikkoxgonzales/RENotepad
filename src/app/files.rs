@@ -26,7 +26,7 @@ impl App {
             return true;
         }
         let tr = crate::i18n::tr();
-        let msg = format!("{} {p} {}", tr.prompt_create_missing_1, tr.prompt_create_missing_2);
+        let msg = format!("{}\n\n{}", tr.msg_file_not_found.replace("{path}", &p), tr.prompt_create_file);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_yes, IDYES), (tr.dlg_no, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => match std::fs::File::create(&path) {
                 Ok(_) => self.open_path(&p, forced),
@@ -411,7 +411,7 @@ impl App {
             SendMessageW(e, EM_SETSEL, 0, 0);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, WM_SETREDRAW, 1, 0);
-            InvalidateRect(e, std::ptr::null(), 1);
+            InvalidateRect(e, std::ptr::null(), 0);
         }
         let def = self.default_indent();
         let d = self.doc_mut();
@@ -462,6 +462,7 @@ impl App {
         }
         let on = !self.doc().follow_tail;
         self.doc_mut().follow_tail = on;
+        self.schedule_autosave();
         if on {
             unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
             let e = self.edit();
@@ -505,7 +506,7 @@ impl App {
             SendMessageW(e, EM_SETSEL, end, end as isize);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, WM_SETREDRAW, 1, 0);
-            InvalidateRect(e, std::ptr::null(), 1);
+            InvalidateRect(e, std::ptr::null(), 0);
         }
         let def = self.default_indent();
         let d = self.doc_mut();
@@ -818,7 +819,7 @@ impl App {
         }
         let tr = crate::i18n::tr();
         let name = self.doc().path.clone().unwrap_or_else(|| tr.untitled.into());
-        let msg = format!("{} {name}?", tr.prompt_save_prefix);
+        let msg = tr.prompt_save.replace("{name}", &name);
         match dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_save, IDYES), (tr.dlg_dont_save, IDNO), (tr.dlg_cancel, IDCANCEL)]) {
             IDYES => self.save(),
             IDNO => true,
@@ -837,6 +838,14 @@ impl App {
     }
 
     pub(super) fn print(&mut self, ask: bool) {
+        print::set_page(&self.settings.page);
+        self.print_tab(ask);
+        if let Some(p) = print::page() {
+            self.settings.page = p;
+        }
+    }
+
+    fn print_tab(&mut self, ask: bool) {
         let title = self.tab_title(self.cur);
         if !self.pdf_view().is_null() {
             if let Err(e) = pdf_view::print_document(self.pdf_view(), self.hwnd, &title, ask) {

@@ -416,7 +416,7 @@ try {
   }
   Shoot 'dark' ($Big + $hero + @{ Setup = $tree })
   Shoot 'light' ($Big + $hero + @{ Setup = $tree; Light = $true })
-  Shoot 'dark-zh-CN' ($Big + $hero + @{ Setup = $tree; ZhCn = $true })
+  Shoot 'dark-zh-CN' ($Big + $hero + @{ Setup = $tree; Lang = 'zh-cn' })
 
   Shoot 'split-view' ($Big + @{ NoPane = $true; File = (F 'src/planner.py'); More = (F 'garden.toml'), (F 'src/harvest.sql'); Setup = {
         Cmd $main 32 # word wrap on: no horizontal scroll bars

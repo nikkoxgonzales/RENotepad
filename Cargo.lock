@@ -557,11 +557,13 @@ checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "renotepad"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "calamine",
  "embed-resource",
+ "flate2",
  "lopdf",
+ "memchr",
  "pulldown-cmark",
  "quick-xml",
  "regex-lite",

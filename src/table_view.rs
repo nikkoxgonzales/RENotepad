@@ -567,7 +567,7 @@ pub fn parse_csv_tsv(text: &str, path: &str) -> TableModel {
     if max_cols == 0 || (max_cols == 1 && raw_headers[0].trim().is_empty() && sheet.row_count() == 0) {
         return TableModel {
             kind_label,
-            sheets: vec![SheetData::empty("Data".into(), vec!["Column 1".into()])],
+            sheets: vec![SheetData::empty("Data".into(), vec![crate::i18n::tr().table_column.replace("{n}", "1")])],
             active_sheet: 0,
             show_sheet_bar: false,
             footer_summary: None,
@@ -1132,6 +1132,8 @@ struct TableState {
     // Column sorting & header hover
     sort_col: Option<usize>,
     sort_dir: SortDir,
+    /// The width that each column got from its text, to know the ones the user changed.
+    auto_w: Vec<i32>,
     row_order: Vec<u32>,
     hover_col: Option<i32>,
     hdr_tracking: bool,
@@ -1226,7 +1228,7 @@ impl TableState {
             lf.lfHeight = -muldiv(95, self.dpi as i32, 720);
             lf.lfWeight = 400;
             lf.lfQuality = CLEARTYPE_QUALITY;
-            for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+            for (d, s) in lf.lfFaceName.iter_mut().zip(theme::dialog_face().encode_utf16()) {
                 *d = s;
             }
             self.font = CreateFontIndirectW(&lf);
@@ -1307,6 +1309,7 @@ impl TableState {
             let max_w = self.s(if sheet.headers.len() == 1 { 1200 } else { 380 });
             let pad = self.s(CELL_PAD_X * 2 + 12);
             let sample_rows = sheet.row_count().min(60);
+            self.auto_w.clear();
 
             for (c, hdr) in sheet.headers.iter().enumerate() {
                 let old_hdr_font = SelectObject(hdc, self.header_font);
@@ -1327,6 +1330,7 @@ impl TableState {
                 }
                 SelectObject(hdc, old_hdr_font);
                 let width = w_px.clamp(min_w, max_w);
+                self.auto_w.push(width);
                 let mut wide_hdr = wide(hdr);
                 let fmt = if sheet.right_align.get(c).copied().unwrap_or(false) {
                     LVCFMT_RIGHT
@@ -1484,13 +1488,13 @@ impl TableState {
 
             let total = self.model.sheets.get(self.model.active_sheet).map_or(0, |s| s.row_count());
             let label = if self.filter_text.trim().is_empty() {
-                format!("{total} rows")
+                crate::i18n::tr().table_rows.replace("{n}", &total.to_string())
             } else {
                 let matched = self.row_order.len();
                 if matched == 0 {
-                    "No matching rows".to_string()
+                    crate::i18n::tr().table_no_match.to_string()
                 } else {
-                    format!("{matched} / {total} rows")
+                    crate::i18n::tr().table_rows_matched.replace("{m}", &matched.to_string()).replace("{n}", &total.to_string())
                 }
             };
             let mut lrc = RECT {
@@ -1805,6 +1809,7 @@ pub fn create(parent: HWND, model: TableModel) -> HWND {
             scratch: Vec::with_capacity(256),
             sort_col: None,
             sort_dir: SortDir::Asc,
+            auto_w: Vec::new(),
             row_order: Vec::new(),
             hover_col: None,
             hdr_tracking: false,
@@ -1838,6 +1843,75 @@ pub fn create(parent: HWND, model: TableModel) -> HWND {
             dialogs::hinstance(),
             Box::into_raw(state) as _,
         )
+    }
+}
+
+/// The sheet, the sort and the changed column widths (at 96 DPI) of a table, for
+/// the session: "sheet;sort;column=width,...". Sort is 3 for the third column up,
+/// -3 down, 0 none. Empty: nothing changed, or no table.
+pub fn saved_view(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TableState;
+        let Some(st) = ptr.as_ref() else { return String::new() };
+        let widths: Vec<(usize, i32)> = st.auto_w.iter().enumerate()
+            .map(|(c, &auto)| (c, SendMessageW(st.lv, LVM_GETCOLUMNWIDTH, c, 0) as i32, auto))
+            .filter(|&(_, w, auto)| w != auto)
+            .map(|(c, w, _)| (c, muldiv(w, 96, st.dpi as i32)))
+            .collect();
+        let sort = st.sort_col.map_or(0, |c| if st.sort_dir == SortDir::Asc { c as i32 + 1 } else { -(c as i32 + 1) });
+        view_to_str(st.model.active_sheet, sort, &widths)
+    }
+}
+
+fn view_to_str(sheet: usize, sort: i32, widths: &[(usize, i32)]) -> String {
+    if sheet == 0 && sort == 0 && widths.is_empty() {
+        return String::new();
+    }
+    let w: Vec<String> = widths.iter().map(|(c, w)| format!("{c}={w}")).collect();
+    format!("{sheet};{sort};{}", w.join(","))
+}
+
+/// The sheet, the sort and the (column, width) pairs that `view_to_str` wrote.
+type SavedView = (usize, i32, Vec<(usize, i32)>);
+
+fn view_from_str(s: &str) -> Option<SavedView> {
+    let mut p = s.split(';');
+    let (sheet, sort) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    let widths = p.next()?.split(',').filter_map(|x| x.split_once('=')).filter_map(|(c, w)| Some((c.parse().ok()?, w.parse().ok()?))).collect();
+    Some((sheet, sort, widths))
+}
+
+/// Puts back what `saved_view` gave. The file can have fewer columns now.
+pub fn restore_view(hwnd: HWND, view: &str) {
+    if hwnd.is_null() {
+        return;
+    }
+    let Some((sheet, sort, widths)) = view_from_str(view) else { return };
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TableState;
+        let Some(st) = ptr.as_mut() else { return };
+        if sheet >= st.model.sheets.len() {
+            return;
+        }
+        if sheet != st.model.active_sheet {
+            st.model.active_sheet = sheet;
+            st.populate_sheet();
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        for (c, w) in widths {
+            if c < st.auto_w.len() {
+                SendMessageW(st.lv, LVM_SETCOLUMNWIDTH, c, muldiv(w, st.dpi as i32, 96).max(8) as isize);
+            }
+        }
+        if sort != 0 {
+            let col = sort.unsigned_abs() as usize - 1;
+            for _ in 0..if sort > 0 { 1 } else { 2 } {
+                st.toggle_sort(col);
+            }
+        }
     }
 }
 
@@ -2069,6 +2143,10 @@ unsafe extern "system" fn header_subclass(
                 }
             }
         }
+        // The end of a column drag: the app keeps the widths with the tab.
+        WM_LBUTTONUP if !parent.is_null() => {
+            PostMessageW(GetParent(parent), WM_TABLE_STATUS, parent as usize, 0);
+        }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -2121,7 +2199,7 @@ pub fn open_filter(hwnd: HWND) {
             if !edit.is_null() {
                 SendMessageW(edit, WM_SETFONT, st.font as usize, 0);
                 theme::apply_control(edit, "DarkMode_CFD");
-                let cue = wide("Filter rows… (Esc to close)");
+                let cue = wide(crate::i18n::tr().table_filter_cue);
                 SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
                 SetWindowSubclass(edit, Some(filter_edit_proc), 1, hwnd as usize);
                 st.filter_edit = edit;
@@ -2590,7 +2668,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 SetBkMode(cd.nmcd.hdc, TRANSPARENT as i32);
                                 SetTextColor(cd.nmcd.hdc, tc.muted_text);
                                 let mut msg_rc = empty_rc;
-                                let msg = wide("No rows to display.");
+                                let msg = wide(crate::i18n::tr().table_no_rows);
                                 DrawTextW(
                                     cd.nmcd.hdc,
                                     msg.as_ptr(),
@@ -2792,6 +2870,15 @@ mod tests {
         assert_eq!(model.sheets[1].name, "Detail");
         assert_eq!(model.sheets[1].cell(0, 0), Some("North"));
         assert_eq!(model.sheets[1].cell(0, 1), Some("1250"));
+    }
+
+    #[test]
+    fn the_saved_view_of_a_table_roundtrips() {
+        assert_eq!(view_to_str(0, 0, &[]), "");
+        assert_eq!(view_from_str(""), None);
+        let widths = vec![(0, 90), (12, 300)];
+        assert_eq!(view_from_str(&view_to_str(1, -3, &widths)), Some((1, -3, widths)));
+        assert_eq!(view_from_str("0;2;"), Some((0, 2, Vec::new())));
     }
 
     #[test]

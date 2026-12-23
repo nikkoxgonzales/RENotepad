@@ -542,9 +542,58 @@ impl App {
         (e != self.edit() || !self.overlay_active()).then_some(d)
     }
 
-    /// The active editor paints through `paint_colored`: colors, whitespace marks or arrows.
+    /// Editor `e` paints through `paint_colored`, with layers or none: with the control's
+    /// own paint a frame can show the bare background between the erase and the text.
+    /// The control draws an IME composition itself, and a read-only text with no layer
+    /// (its background is another brush).
+    pub(super) fn buffered(&self, e: HWND) -> bool {
+        let read_only = unsafe { GetWindowLongW(e, GWL_STYLE) } as u32 & ES_READONLY as u32 != 0;
+        self.composing != e && (!read_only || if e == self.edit() { self.overpaint_on() } else { self.marks_for(e) })
+    }
+
+    /// WM_PAINT of editor `e` is for lines that a scroll brought in, and nothing goes over them.
+    /// The control draws these itself, only these and each line with its background, so no frame
+    /// is bare. `paint_colored` costs a draw of the whole view. Only lines with
+    /// no selection and only ASCII letters: other text (a tab, right to left, a character of
+    /// another font) gets other edge pixels on the screen than in the memory bitmap.
+    pub(super) unsafe fn scrolled_in(&self, e: HWND) -> bool {
+        let (mut new, mut view): (RECT, RECT) = std::mem::zeroed();
+        let (start, end) = dialogs::edit_sel(e);
+        SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+        start == end
+            && GetUpdateRect(e, &mut new, 0) != 0
+            && new.left >= view.left
+            && new.right <= view.right
+            && new.top >= view.top
+            && new.bottom <= view.bottom
+            && (new.bottom - new.top) * 2 < view.bottom - view.top
+            && !(e == self.edit() && (self.doc().brackets.is_some() || !self.word_hl_rects.is_empty() || self.colors_on()))
+            && !self.marks_for(e)
+            && {
+                let line_at = |y: i32| {
+                    let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+                    // The answer has the low 16 bits of the line.
+                    let r = SendMessageW(e, EM_CHARFROMPOS, 0, ((y as isize) << 16) | view.left as isize) as usize;
+                    first + ((r >> 16).wrapping_sub(first) & 0xFFFF)
+                };
+                let start = SendMessageW(e, EM_LINEINDEX, line_at(new.top), 0) as i32;
+                let end = SendMessageW(e, EM_LINEINDEX, line_at(new.bottom - 1) + 1, 0) as i32;
+                with_edit_text(e, |t| {
+                    let lines = t.get(start.max(0) as usize..if end < 0 { t.len() } else { end as usize });
+                    lines.is_some_and(|l| l.len() < 16_384 && l.iter().all(|&c| (32..127).contains(&c) || c == 13 || c == 10))
+                })
+            }
+    }
+
+    /// The active editor has a layer over its text that stays: colors, whitespace marks
+    /// or arrows. The gray hint is not one: it comes and goes with the keys.
+    pub(super) fn layers_on(&self) -> bool {
+        self.colors_on() || self.whitespace_for(self.edit()) || self.arrows_for(self.edit())
+    }
+
+    /// The control must not draw the active editor's text by itself (`quiet`).
     pub(super) fn overpaint_on(&self) -> bool {
-        self.colors_on() || self.marks_for(self.edit())
+        hint::shown(self.edit()) || self.layers_on()
     }
 
     /// Editor `e` has whitespace marks, arrows or a gray hint to paint. This can read the
@@ -674,7 +723,7 @@ impl App {
         self.syn_font
     }
 
-    /// WM_PAINT of a colored editor, double-buffered: the control paints into
+    /// WM_PAINT of an editor, double-buffered: the control paints into
     /// a memory bitmap, the colors and the bracket outlines go on top, and one
     /// BitBlt puts it on the screen. So no frame shows the text plain.
     pub(super) fn paint_colored(&mut self, e: HWND) -> LRESULT {
@@ -705,13 +754,14 @@ impl App {
             FillRect(mdc, &p, if brush.is_null() { GetSysColorBrush(COLOR_WINDOW) } else { brush });
             DefSubclassProc(e, WM_PRINTCLIENT, mdc as usize, (PRF_CLIENT_ | PRF_ERASEBKGND_) as isize);
             let active = e == self.edit();
-            if active && self.colors_on() {
+            let (colors, marks, arrows) = (active && self.colors_on(), self.whitespace_for(e), self.arrows_for(e));
+            if colors {
                 self.paint_colors(e, mdc, &p);
             }
-            if self.whitespace_for(e) {
+            if marks {
                 self.paint_whitespace(e, mdc, &p);
             }
-            if self.arrows_for(e) {
+            if arrows {
                 self.paint_arrows(e, mdc, &p);
             }
             self.paint_hint(e, mdc);
@@ -720,10 +770,36 @@ impl App {
             BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);
             EndPaint(e, &ps);
             if active {
-                self.colored_painted = true;
+                self.colored_painted = colors || marks || arrows;
             }
         }
         0
+    }
+
+    /// Keep where the lines of editor `e` are, for `quiet`: also in a tab with no layer.
+    pub(super) unsafe fn note_lines(&mut self, e: HWND) {
+        let y = |line: usize| {
+            let i = SendMessageW(e, EM_LINEINDEX, line, 0) as i32;
+            let r = if i < 0 { -1 } else { SendMessageW(e, EM_POSFROMCHAR, i as usize, 0) as i32 };
+            (r != -1).then_some((r >> 16) as i16 as i32)
+        };
+        let first = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) as usize;
+        let mut view: RECT = std::mem::zeroed();
+        SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+        let top = y(first).unwrap_or(view.top);
+        let height = match y(first + 1) {
+            Some(next) if next > top => next - top,
+            _ => {
+                let dc = GetDC(e);
+                let old = SelectObject(dc, self.syntax_font(e));
+                let mut tm: TEXTMETRICW = std::mem::zeroed();
+                GetTextMetricsW(dc, &mut tm);
+                SelectObject(dc, old);
+                ReleaseDC(e, dc);
+                tm.tmHeight.max(1)
+            }
+        };
+        self.paint_line = (height, top);
     }
 
     /// View › Show whitespace: a faint arrow over each tab and a faint middle

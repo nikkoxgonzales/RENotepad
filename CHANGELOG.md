@@ -2,6 +2,27 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-23 — 0.29.0:
+  - **New features since v0.28.0**:
+    - **Find in files** (#108 — idea by @dareps): `Ctrl+Shift+F` searches the text of all files in the folder of the folder pane. The results show in the pane, grouped by file with the line number, and a click opens the file with the match selected. It can match case, take a regular expression and limit the files, for example `*.md;*.txt`. Unsaved text in open tabs is searched too. It searches only. It does not replace.
+    - **Portable mode** (#111 — idea by @dareps): put a file `portable.ini` next to `RENotepad.exe`, and the settings, the recent files and the open tabs stay in that folder. Without the file, nothing changes.
+    - **The app remembers the text zoom** (#141 — idea by @sch401): new tabs start with the last zoom that you set, also after a restart. Other open tabs keep theirs, and `Ctrl+0` goes back to 100%.
+    - **Command search button** (#142 — idea by @apolokaklab) in the toolbar. *Settings › Toolbar buttons* shows or hides it, and now also the Folder pane and Markdown preview buttons and a new Word wrap button (off by default).
+    - **Four more languages**: Japanese, German, Spanish and Brazilian Portuguese, in *Settings › Language*. Is a text wrong in your language? `docs/TRANSLATING.md` tells how to correct it. Texts that were always in English, for example print errors and the filter of tables, now follow the language too.
+    - **Better auto-complete** in plain text, Markdown and Org files: it starts at the first letter, and it looks at the word before and at the text of your open tabs. `Tab` takes the word and a space, `→` only the word. The engine comes from oh-my-pi (MIT). Still no AI and nothing leaves your PC.
+  - **Your work is safer**:
+    - **Settings are kept at once**, not only when you close the window, and a second window no longer undoes them. The app now also remembers the printer and paper, the Find and Replace lists, and the zoom, bookmarks and split view of your tabs.
+    - **Replace All** with a regular expression and *In selection* no longer closes the app when a match goes past the end of the selection.
+    - **Regular expressions keep the line ends**: `.` and `$` no longer split the line end of a Windows text file.
+    - **Save as ANSI** asks before a letter that ANSI does not have becomes a similar one, for example ā to a.
+    - **Unsaved text** of a closed window is no longer lost when another program holds its file at the next start.
+    - **install.ps1** no longer closes an open RE:Notepad when it updates a copy that you put in your own folder, and variables such as `%USERPROFILE%` in your `PATH` stay as they are.
+  - **Improvements and fixes**:
+    - **Less flicker** when you switch tabs, scroll, or change the theme. The lists of Quick open, Command search and Outline scroll smoothly.
+    - **Install and update** show the logo and the real progress in the terminal. The install script stops when it cannot verify the download. `Ctrl+C` leaves a complete app.
+    - **Bookmarks** stay on their line when you delete the line above or change the line ends.
+    - **A broken `.editorconfig`** can no longer freeze or close the app.
+    - **Uninstall guide**: `docs/UNINSTALL.md` tells how to remove the app and what stays on the PC.
 - 2026-12-23 — 0.28.0:
   - **New features since v0.27.0**:
     - **Auto-complete**: while you type a word at the end of a line, the rest of it shows in gray after the caret. `Tab` takes it, as one undo step. `Esc` hides it until the next word. The words come from your open tabs and a list of common English words. No AI: it works offline, and the words stay in memory only. It never reads `.env`, key and certificate files. On by default. To turn it off, use the new toolbar button or *View › Auto-complete*. *Settings › Toolbar buttons* can hide the button.

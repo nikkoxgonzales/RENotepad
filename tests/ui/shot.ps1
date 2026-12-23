@@ -29,7 +29,7 @@ param(
   [scriptblock]$Setup, # runs before the capture
   [switch]$Preview, # show the Markdown preview of -File (a .md file)
   [switch]$Pane, # show the folder pane on the folder of -File
-  [switch]$ZhCn, # switch UI to Simplified Chinese before capture
+  [string]$Lang, # UI language before capture: en, zh-cn, ja, de, es or pt-br
   [switch]$Split, # open side-by-side split view (Columns) before capture
   [ValidateSet(0, 2, 4, 8)][int]$TabWidth = 0 # Settings > Tab width before capture
 )
@@ -40,7 +40,7 @@ $p = Start-Process $Exe -ArgumentList $args_ -WindowStyle Hidden -PassThru
 $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
 if ($NoPane) { Cmd $main 56 } # View > Folder pane (it shows at the first start)
 if ($Light) { Cmd $main 44 }
-if ($ZhCn) { Cmd $main 79; Start-Sleep -Milliseconds 200 }
+if ($Lang) { Cmd $main $Langs[$Lang]; Start-Sleep -Milliseconds 200 }
 if ($TabWidth) { Cmd $main @{ 2 = 158; 4 = 159; 8 = 160 }[$TabWidth] }
 if ($File) {
   for ($i = 1; $i -lt $Tabs; $i++) { Cmd $main 1; Type-Text ([Q]::VisibleEdit($main)) 'This is RE:Notepad' }
