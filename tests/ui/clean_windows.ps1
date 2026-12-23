@@ -63,8 +63,10 @@ function In-Shell($exe, $command) {
 }
 function Start-Installed {
   # The updater tries pwsh.exe and then powershell.exe: without the folder of 7 in PATH it runs in 5.1.
-  $path = $env:Path; if ($sh -eq '5.1') { $env:Path = (($path -split ';') | Where-Object { $_ -notlike '*\PowerShell\*' }) -join ';' }
-  $p = Start-Process $app -PassThru; $env:Path = $path
+  # The module path of this PowerShell 7 goes too: a PC without 7 does not have it, and 5.1 finds no Get-FileHash with it.
+  $path = $env:Path; $modules = $env:PSModulePath
+  if ($sh -eq '5.1') { $env:Path = (($path -split ';') | Where-Object { $_ -notlike '*\PowerShell\*' }) -join ';'; $env:PSModulePath = $null }
+  $p = Start-Process $app -PassThru; $env:Path = $path; $env:PSModulePath = $modules
   $w = Wait-Top $p.Id 'RENotepad' $null; Start-Sleep 2; $p, $w
 }
 # What the console of the updater shows. The last text of it is its log.
