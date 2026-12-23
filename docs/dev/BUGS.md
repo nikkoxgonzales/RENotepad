@@ -2,8 +2,8 @@
 
 A page for developers. It joins each fixed bug to the rule that it broke, and each rule
 to a test. A property test runs a rule on many generated inputs and prints the seed and the
-smallest input that fails. **A property test is not a proof.** Only the proofs in the last
-table are proofs, and only when Kani has run.
+smallest input that fails. **A property test is not a proof.** The proofs are in `proofs/`,
+and its README says how far each one goes.
 
 The tests are in `src/invariants.rs`, `src/invariants/` and `src/ngram/props.rs`.
 
@@ -11,36 +11,36 @@ The tests are in `src/invariants.rs`, `src/invariants/` and `src/ngram/props.rs`
 
 | Rule | What is always true | Test |
 |---|---|---|
-| T1 | An edit command leaves the selection in the text, not in a surrogate pair or a CR LF | `prop_an_edit_command_leaves_the_selection_on_whole_characters`, `prop_word_delete_takes_whole_characters_and_at_most_one_break`, `prop_org_commands_go_round_and_keep_the_caret_in_the_line` |
-| T2 | CR LF, LF and CR each end one line, in every part of the app | `prop_line_and_column_agree_with_the_rows`, `prop_line_break_conversion_changes_only_the_breaks`, `prop_a_heading_of_the_outline_is_on_its_line`, `prop_a_regex_knows_the_line_ends_of_each_file` |
+| T1 | An edit command leaves the selection in the text, not in a surrogate pair or a CR LF | `prop_an_edit_command_leaves_the_selection_on_whole_characters`, `prop_word_delete_takes_whole_characters_and_at_most_one_break`, `prop_org_commands_go_round_and_keep_the_caret_in_the_line`, `prop_lines_indent_outdent_duplicate_and_brackets` |
+| T2 | CR LF, LF and CR each end one line, in every part of the app | `prop_line_and_column_agree_with_the_rows`, `prop_line_break_conversion_changes_only_the_breaks`, `prop_a_heading_of_the_outline_is_on_its_line`, `prop_a_regex_knows_the_line_ends_of_each_file`, `prop_indent_detection_is_the_same_for_lf_and_crlf` |
 | T3 | Undo then redo gives the same text, and the saved mark is true only for the saved text | `prop_undo_redo_algebraic_roundtrip`, `prop_undo_coalescing_roundtrip`, `prop_a_diff_is_small_and_gives_the_new_text` |
 | T4 | A line command equals the same command on a list of rows | `prop_line_filters_equal_the_same_filter_on_a_list_of_rows`, `prop_moving_lines_down_then_up_gives_the_text_back`, `prop_convert_indentation_keeps_columns_and_content`, `prop_a_log_filter_keeps_exactly_the_chosen_rows` |
 | T5 | A bookmark follows its row, also in undo and redo | `prop_a_bookmark_follows_its_row`, `prop_bookmarks_survive_any_edit` |
 | T6 | A mark in the editor (arrow, tab, space, bracket, same word) belongs to the right characters | `prop_arrows_are_full_runs_only`, `prop_whitespace_marks_lie_side_by_side`, `prop_brackets_match_both_ways`, `prop_smart_word_hits_are_the_whole_words` |
-| T7 | Format JSON changes only white space | `prop_json_format_equals_a_second_printer` |
+| T7 | Format JSON changes only white space | `prop_json_format_equals_a_second_printer`, `prop_json_format_idempotent_and_safe` |
 | F1 | Find ranges are in order, in the text, and never overlap; Count, Replace all and Find next see the same matches | `prop_plain_find_count_and_replace_equal_the_standard_library`, `prop_regex_count_and_replace_equal_the_library` |
 | F2 | Find with wrap around finds a match from each place, when there is one | `prop_wrap_around_finds_a_match_from_each_place` |
 | F3 | In the selection: only whole matches in it, with the true line edges | `prop_a_search_in_the_selection_counts_what_lies_in_it`, `prop_a_match_that_leaves_the_selection_is_not_replaced` |
 | F4 | A regex never cuts a line break, and an escape decodes to one text | `prop_an_empty_match_never_cuts_a_line_break`, `prop_an_escaped_search_text_decodes_to_itself` |
 | F5 | Find in files goes to each match of a plain search | `prop_find_in_files_goes_to_each_match_of_a_plain_search` |
-| E1 | Read then save gives the same bytes | `prop_utf16_files_keep_each_byte`, `prop_a_file_keeps_its_bytes_when_it_is_read_and_saved`, `prop_any_bytes_open` |
+| E1 | Read then save gives the same bytes | `prop_encoding_roundtrip_and_bom_detection`, `prop_utf16_files_keep_each_byte`, `prop_a_file_keeps_its_bytes_when_it_is_read_and_saved`, `prop_any_bytes_open` |
 | E2 | No letter is lost without a question | `prop_an_ansi_save_without_a_question_loses_no_letter` |
 | S1 | Unsaved work asks or comes back | `prop_each_draft_of_a_dead_window_comes_back_one_time`, UI scripts |
-| S2 | The session, the settings lists and sent files come back equal; damaged data is safe | `prop_a_session_comes_back_equal`, `prop_a_damaged_session_is_safe_or_nothing`, `prop_a_kept_field_is_one_line_and_comes_back`, `prop_files_sent_to_the_open_window_arrive_whole_or_not_at_all` |
+| S2 | The session, the settings lists and sent files come back equal; damaged data is safe | `prop_a_session_comes_back_equal`, `prop_a_damaged_session_is_safe_or_nothing`, `prop_a_kept_field_is_one_line_and_comes_back`, `prop_files_sent_to_the_open_window_arrive_whole_or_not_at_all`, `prop_the_command_line_gives_back_its_files`, `prop_splitter_places_come_back_from_the_session`, `prop_the_utf8_length_equals_the_encoded_length` |
 | S3 | Save writes only what the user sees as the text of this file | UI scripts |
 | S4 | Two windows that save settings never undo each other | `settings.rs`: a_save_writes_only_what_this_window_changed, two_windows_keep_the_searches_of_both |
 | P1 | Split panes show 2 to 4 living tabs, each one time, and the active pane shows the active tab | `prop_panes_show_living_tabs_after_any_step`, `prop_a_reopened_tab_gets_one_pane_and_the_others_stay`, `prop_tab_places_follow_a_moved_tab` |
-| P2 | Rectangles never overlap and never leave the window | `prop_panes_and_splitters_tile_the_area`, `prop_pane_header_parts_stay_in_the_pane`, `prop_a_printed_picture_fits_and_keeps_its_shape` |
+| P2 | Rectangles never overlap and never leave the window | `prop_panes_and_splitters_tile_the_area`, `prop_pane_header_parts_stay_in_the_pane`, `prop_a_printed_picture_fits_and_keeps_its_shape`, `prop_a_printed_picture_has_no_clear_pixel` |
 | P3 | No part of a wheel step is lost, and a scroll ends at its goal | `prop_the_wheel_remainder_is_never_lost`, `prop_a_scroll_stays_in_the_document_and_ends_at_its_goal` |
 | H1 | A hint shows no word of a secret line of another tab, and nothing of a secret file | `prop_a_hint_never_shows_a_word_of_a_secret_line_of_another_tab`, `prop_a_secret_file_has_no_words`, `prop_a_secret_line_is_never_learned` |
-| H2 | A hint is the rest of a known word, with a chance from 0 to 1 | `prop_a_hint_completes_a_word_of_the_text`, `prop_a_chance_lies_between_zero_and_one`, and the table tests in `src/ngram/props.rs` |
+| H2 | A hint is the rest of a known word, with a chance from 0 to 1 | `prop_a_hint_completes_a_word_of_the_text`, `prop_a_chance_lies_between_zero_and_one`, `prop_prefix_sums_equal_the_sums_of_a_list`, `prop_the_best_words_of_a_range_equal_a_sorted_list`, `prop_the_count_table_equals_a_hash_map`, `prop_masked_text_keeps_each_place_and_any_caret_can_ask` |
 | V1 | A Word file shows its parts in the order of the file | unit tests |
 | V2 | A table reads back each cell, and sorts by value | `prop_a_table_reads_back_each_cell`, `prop_any_text_opens_as_a_table` |
 | V3 | A picture command that goes round gives the same picture | `prop_turns_and_mirrors_go_round`, `prop_the_clipboard_picture_comes_back`, `prop_picture_undo_and_redo_walk_the_same_pictures` |
 | V4 | Color spans are in order, never overlap, and never change the text | `prop_syntax_spans_strict_invariants_all_languages`, `prop_span_cache_matches_direct_lexing`, `prop_highlighted_code_keeps_each_character` |
 | V5 | The preview gives balanced RTF and loses no text | `prop_markdown_rtf_braces_always_balanced`, `prop_entities_decode_what_was_escaped` |
 | L1 | Any input ends: no panic, no endless loop, no huge memory | `prop_a_hostile_glob_ends_fast`, `prop_an_editorconfig_of_any_text_opens`, the "any" tests |
-| N1 | Globs, names and versions follow their simple definition | `prop_editorconfig_globs_equal_a_table_matcher`, `prop_an_accepted_file_name_is_one_that_windows_takes`, `prop_versions_compare_as_numbers` |
+| N1 | Globs, names and versions follow their simple definition | `prop_editorconfig_globs_equal_a_table_matcher`, `prop_an_accepted_file_name_is_one_that_windows_takes`, `prop_versions_compare_as_numbers`, `prop_quick_open_ranking_and_bounds` |
 | U1 | The update opens only the official repository, and a path cannot leave its quotes in the script | `prop_an_update_link_is_always_the_official_one`, `prop_a_path_in_the_update_script_stays_one_text` |
 | W1 | A command acts on the pane and the control with the focus | UI scripts |
 | W2 | Setup and the shell lists change only their own entries | UI scripts |

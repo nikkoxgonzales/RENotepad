@@ -25,18 +25,18 @@ mod views;
 mod words;
 
 /// What a rule says about one input: Err = the rule is broken, and why.
-type Rule = Result<(), String>;
+pub(crate) type Rule = Result<(), String>;
 
-fn same<T: PartialEq + std::fmt::Debug + ?Sized>(what: &str, got: &T, want: &T) -> Rule {
+pub(crate) fn same<T: PartialEq + std::fmt::Debug + ?Sized>(what: &str, got: &T, want: &T) -> Rule {
     ensure!(got == want, "{what}: got {got:?}, want {want:?}");
     Ok(())
 }
 
 /// One generated input: pieces of text, and numbers that the rule uses as it needs.
 #[derive(Clone)]
-struct Case {
-    atoms: Vec<&'static str>,
-    nums: Vec<usize>,
+pub(crate) struct Case {
+    pub atoms: Vec<&'static str>,
+    pub nums: Vec<usize>,
 }
 
 impl std::fmt::Debug for Case {
@@ -59,12 +59,12 @@ fn without<T: Clone>(v: &[T]) -> Vec<Vec<T>> {
 }
 
 impl Case {
-    fn text(&self) -> String { self.atoms.concat() }
-    fn units(&self) -> Vec<u16> { w(&self.text()) }
+    pub fn text(&self) -> String { self.atoms.concat() }
+    pub fn units(&self) -> Vec<u16> { w(&self.text()) }
     /// Number k. 0 when the smaller input lost it.
-    fn n(&self, k: usize) -> usize { self.nums.get(k).copied().unwrap_or(0) }
+    pub fn n(&self, k: usize) -> usize { self.nums.get(k).copied().unwrap_or(0) }
     /// Number k as a caret place in `t`: never inside a surrogate pair or a CR LF.
-    fn pos(&self, k: usize, t: &[u16]) -> usize {
+    pub fn pos(&self, k: usize, t: &[u16]) -> usize {
         let p = self.n(k) % (t.len() + 1);
         if whole(t, p) { p } else { p - 1 }
     }
@@ -91,7 +91,7 @@ impl Case {
 
 /// Run `rule` on `cases` inputs with up to `most` pieces of text and `nums` numbers.
 /// A panic in the code under test counts as a broken rule.
-fn check(seed: u64, cases: u64, atoms: &[&'static str], most: usize, nums: usize, rule: impl Fn(&Case) -> Rule) {
+pub(crate) fn check(seed: u64, cases: u64, atoms: &[&'static str], most: usize, nums: usize, rule: impl Fn(&Case) -> Rule) {
     let run = |c: &Case| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rule(c))).unwrap_or_else(|p| {
             let text = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
