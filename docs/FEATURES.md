@@ -28,10 +28,10 @@ The full list for version 0.28.0. *Settings* is the gear at the right of the men
 - **Dark and light:** dark is the default. *Settings › Dark mode* switches.
 - **Backdrop:** *Settings › Backdrop* is *None (Classic)*, *Mica* or *Acrylic*. The last two need Windows 11. The text stays on a solid color.
 - **Opacity:** *Settings › Opacity* makes the window see-through, from 100% (off) down to 40%.
-- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Command search, Pin, Auto-complete, Line numbers and Split view buttons one by one, and shows a Word wrap button, which is off by default. Their menu commands stay.
+- **Toolbar buttons:** each button, and File, Edit and View, has a tooltip with its name and one sentence. *Settings › Toolbar buttons* hides the Command search, Pin, Auto-complete, Line numbers, Split view, Folder pane and Markdown preview buttons one by one, and shows a Word wrap button, which is off by default. Their menu commands stay.
 - **Tabs:** a dot marks a tab with unsaved changes. If a file is open already, opening it again goes to its tab. The `⌄` button lists all open tabs.
 - **One window:** a file that you open from File Explorer or the command line opens as a tab in the RE:Notepad window that is open. *Settings › Open files in existing window* turns this off.
-- **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position and split pane. An Untitled tab comes back with its text, up to 1 MB.
+- **Reopen closed tab:** `Ctrl+Shift+T` brings back the last 10 tabs that you closed in this window, each at its old place, with its caret, scroll position, zoom, bookmarks, *Follow tail* and split pane. An Untitled tab comes back with its text, up to 1 MB.
 - **Tab menu:** right-click a tab to close it, the other tabs, the tabs to its right or left, or all tabs, or to reopen a closed tab.
 - **Session restore:** *Settings › Autosave and restore session* keeps your unsaved text while you work, and opens the same tabs at the next start. It is off by default.
   - Each tab also keeps its zoom, bookmarks, *Follow tail* and Markdown preview, and the split view comes back with its panes and their sizes.

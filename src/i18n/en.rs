@@ -115,6 +115,8 @@ pub const EN: Strings = Strings {
     toolbar_btn_command_search: "&Command search",
     toolbar_btn_word_wrap: "&Word wrap",
     toolbar_btn_split_view: "&Split view",
+    toolbar_btn_folder_pane: "&Folder pane",
+    toolbar_btn_preview: "&Markdown preview",
 
     tree_open: "&Open\tEnter",
     tree_open_new_window: "Open in new &window",
@@ -497,6 +499,8 @@ pub const EN: Strings = Strings {
     cmd_show_auto_complete_btn: "Show Auto-complete button",
     cmd_show_command_search_btn: "Show Command search button",
     cmd_show_word_wrap_btn: "Show Word wrap button",
+    cmd_show_folder_pane_btn: "Show Folder pane button",
+    cmd_show_preview_btn: "Show Markdown preview button",
     cmd_path_eol: "Line endings",
     cmd_path_encoding: "Encoding",
     cmd_path_indent: "Indentation",

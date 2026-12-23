@@ -192,6 +192,11 @@ pub struct Settings {
     pub show_command_search_btn: bool,
     /// The Word wrap button: off by default.
     pub show_word_wrap_btn: bool,
+    /// The Folder pane button at the left of File.
+    pub show_pane_btn: bool,
+    /// The Preview / Edit button of a Markdown or Org file. The mode buttons of
+    /// other files (image, table, RTF) stay.
+    pub show_preview_btn: bool,
     /// Settings › Trim trailing whitespace on save. A file's .editorconfig
     /// trim_trailing_whitespace wins over it.
     pub trim_on_save: bool,
@@ -249,6 +254,8 @@ impl Default for Settings {
             show_auto_complete_btn: true,
             show_command_search_btn: true,
             show_word_wrap_btn: false,
+            show_pane_btn: true,
+            show_preview_btn: true,
             trim_on_save: false,
             zoom: 100,
             layers_panel: false,
@@ -453,6 +460,8 @@ impl Settings {
         s.show_auto_complete_btn = flag("fAutoCompleteButton", s.show_auto_complete_btn);
         s.show_command_search_btn = flag("fCommandSearchButton", s.show_command_search_btn);
         s.show_word_wrap_btn = flag("fWordWrapButton", s.show_word_wrap_btn);
+        s.show_pane_btn = flag("fFolderPaneButton", s.show_pane_btn);
+        s.show_preview_btn = flag("fPreviewButton", s.show_preview_btn);
         s.trim_on_save = flag("fTrimOnSave", s.trim_on_save);
         s.layers_panel = flag("fLayersPanel", s.layers_panel);
         s.zoom = k.dword("iZoom").filter(|z| (ZOOM_MIN..=ZOOM_MAX).contains(z)).unwrap_or(s.zoom);
@@ -523,6 +532,8 @@ impl Settings {
         k.set_dword("fAutoCompleteButton", self.show_auto_complete_btn as i32);
         k.set_dword("fCommandSearchButton", self.show_command_search_btn as i32);
         k.set_dword("fWordWrapButton", self.show_word_wrap_btn as i32);
+        k.set_dword("fFolderPaneButton", self.show_pane_btn as i32);
+        k.set_dword("fPreviewButton", self.show_preview_btn as i32);
         k.set_dword("fTrimOnSave", self.trim_on_save as i32);
         k.set_dword("iZoom", self.zoom);
         k.set_dword("fLayersPanel", self.layers_panel as i32);
@@ -749,10 +760,10 @@ mod tests {
     #[test]
     fn command_search_and_wrap_buttons_default_and_roundtrip() {
         let subkey = format!(r"Software\RENotepad.Test.NewButtons.{}", std::process::id());
-        let get = |s: Settings| (s.show_command_search_btn, s.show_word_wrap_btn);
-        assert_eq!(get(Settings::load_from(&subkey)), (true, false));
-        Settings { show_command_search_btn: false, show_word_wrap_btn: true, ..Default::default() }.save_to(&subkey);
-        assert_eq!(get(Settings::load_from(&subkey)), (false, true));
+        let get = |s: Settings| (s.show_command_search_btn, s.show_word_wrap_btn, s.show_pane_btn, s.show_preview_btn);
+        assert_eq!(get(Settings::load_from(&subkey)), (true, false, true, true));
+        Settings { show_command_search_btn: false, show_word_wrap_btn: true, show_pane_btn: false, show_preview_btn: false, ..Default::default() }.save_to(&subkey);
+        assert_eq!(get(Settings::load_from(&subkey)), (false, true, false, false));
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }
 

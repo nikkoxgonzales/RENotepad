@@ -184,6 +184,8 @@ const IDM_AUTO_COMPLETE: u16 = 170;
 const IDM_TOOLBAR_AUTO_COMPLETE: u16 = 171;
 const IDM_TOOLBAR_COMMAND_SEARCH: u16 = 176;
 const IDM_TOOLBAR_WORD_WRAP: u16 = 177;
+const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
+const IDM_TOOLBAR_PREVIEW: u16 = 179;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -343,6 +345,20 @@ impl Doc {
     /// editable text of that file.
     fn session_keeps(&self) -> bool {
         matches!(self.kind, DocKind::Text | DocKind::Markdown | DocKind::Csv | DocKind::Rtf) && !self.binary_readonly && !self.image_hex_readonly && self.gate.is_null()
+    }
+}
+
+impl Doc {
+    /// How the tab shows its text, for the session and Reopen closed tab.
+    /// `live`: its preview belongs to the live split, which makes its own. A
+    /// Word or RTF file opens in its preview by itself.
+    fn view_state(&self, live: bool) -> session::TabState {
+        session::TabState {
+            zoom: Some(self.zoom),
+            bookmarks: self.bookmarks.line_numbers(),
+            follow_tail: self.follow_tail,
+            preview: !self.preview.is_null() && !live && matches!(self.kind, DocKind::Text | DocKind::Markdown),
+        }
     }
 }
 
@@ -1202,6 +1218,8 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(toolbar_menu, IDM_TOOLBAR_AUTO_COMPLETE, tr.toolbar_btn_auto_complete);
         add(toolbar_menu, IDM_TOOLBAR_LINE_NUMBERS, tr.toolbar_btn_line_numbers);
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
+        add(toolbar_menu, IDM_TOOLBAR_FOLDER_PANE, tr.toolbar_btn_folder_pane);
+        add(toolbar_menu, IDM_TOOLBAR_PREVIEW, tr.toolbar_btn_preview);
         let tw = wide(tr.settings_toolbar_buttons);
         AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
@@ -2582,7 +2600,7 @@ impl App {
             Some(if !self.table_view().is_null() { ModeButton::ViewRaw } else { ModeButton::ViewTable })
         } else if doc_kind == DocKind::Rtf {
             Some(if !self.preview().is_null() { ModeButton::ViewRaw } else { ModeButton::MarkdownPreview })
-        } else if md || org_doc {
+        } else if (md || org_doc) && self.settings.show_preview_btn {
             Some(if self.preview().is_null() { ModeButton::MarkdownPreview } else { ModeButton::MarkdownEdit })
         } else {
             None
@@ -2597,7 +2615,7 @@ impl App {
         self.chrome.pin = if self.settings.show_pin_btn { self.docs.get(self.cur).and_then(|d| d.path.is_some().then(|| self.active_pinned())) } else { None };
         // The setting, not the width: in a narrow window the pane is on but hidden,
         // and the button and the menu check must still offer to turn it off.
-        self.chrome.pane = Some(self.pane_on());
+        self.chrome.pane = self.settings.show_pane_btn.then(|| self.pane_on());
         self.chrome.layout(w, self.docs.len(), self.cur)
     }
 
@@ -3777,13 +3795,7 @@ impl App {
                     first_visible_line,
                     buffer_file,
                     stamp: d.disk_stamp,
-                    view: session::TabState {
-                        zoom: Some(d.zoom),
-                        bookmarks: d.bookmarks.line_numbers(),
-                        follow_tail: d.follow_tail,
-                        // The live split makes its own preview; a Word or RTF file opens in it.
-                        preview: !d.preview.is_null() && !live && matches!(d.kind, DocKind::Text | DocKind::Markdown),
-                    },
+                    view: d.view_state(live),
                 });
             }
             let _ = idx;
@@ -5465,6 +5477,8 @@ impl App {
             ck(IDM_TOOLBAR_WORD_WRAP, self.settings.show_word_wrap_btn);
             ck(IDM_TOOLBAR_LINE_NUMBERS, self.settings.show_line_numbers_btn);
             ck(IDM_TOOLBAR_SPLIT, self.settings.show_split_btn);
+            ck(IDM_TOOLBAR_FOLDER_PANE, self.settings.show_pane_btn);
+            ck(IDM_TOOLBAR_PREVIEW, self.settings.show_preview_btn);
             ck(IDM_MODAL_OFF, self.settings.modal_mode == settings::ModalMode::Off);
             ck(IDM_MODAL_VIM, self.settings.modal_mode == settings::ModalMode::Vim);
             ck(IDM_MODAL_HELIX, self.settings.modal_mode == settings::ModalMode::Helix);
@@ -5859,13 +5873,15 @@ impl App {
                         self.clear_own_session();
                     }
                 }
-                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_COMMAND_SEARCH | IDM_TOOLBAR_WORD_WRAP | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT => {
+                IDM_TOOLBAR_PIN | IDM_TOOLBAR_AUTO_COMPLETE | IDM_TOOLBAR_COMMAND_SEARCH | IDM_TOOLBAR_WORD_WRAP | IDM_TOOLBAR_LINE_NUMBERS | IDM_TOOLBAR_SPLIT | IDM_TOOLBAR_FOLDER_PANE | IDM_TOOLBAR_PREVIEW => {
                     let s = &mut self.settings;
                     let flag = match id {
                         IDM_TOOLBAR_PIN => &mut s.show_pin_btn,
                         IDM_TOOLBAR_AUTO_COMPLETE => &mut s.show_auto_complete_btn,
                         IDM_TOOLBAR_COMMAND_SEARCH => &mut s.show_command_search_btn,
                         IDM_TOOLBAR_WORD_WRAP => &mut s.show_word_wrap_btn,
+                        IDM_TOOLBAR_FOLDER_PANE => &mut s.show_pane_btn,
+                        IDM_TOOLBAR_PREVIEW => &mut s.show_preview_btn,
                         IDM_TOOLBAR_LINE_NUMBERS => &mut s.show_line_numbers_btn,
                         _ => &mut s.show_split_btn,
                     };

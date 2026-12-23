@@ -27,8 +27,8 @@ pub struct ClosedTab {
     pub pane: Option<usize>,
     /// The indent that the user chose for this tab, if any.
     pub indent: Option<IndentStyle>,
-    /// The tab showed its Markdown preview, not the editor.
-    pub preview: bool,
+    /// The zoom, bookmarks, Follow tail and Markdown preview.
+    pub view: crate::session::TabState,
 }
 
 /// The UTF-8 length of UTF-16 text, without a copy.
@@ -128,7 +128,7 @@ mod tests {
     use super::*;
 
     fn file(p: &str, index: usize) -> ClosedTab {
-        ClosedTab { path: Some(p.into()), text: None, index, sel: (0, 0), top_line: 0, pane: None, indent: None, preview: false }
+        ClosedTab { path: Some(p.into()), text: None, index, sel: (0, 0), top_line: 0, pane: None, indent: None, view: Default::default() }
     }
 
     #[test]

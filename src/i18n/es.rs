@@ -115,6 +115,8 @@ pub const ES: Strings = Strings {
     toolbar_btn_command_search: "&Búsqueda de comandos",
     toolbar_btn_word_wrap: "A&juste de línea",
     toolbar_btn_split_view: "&Vista dividida",
+    toolbar_btn_folder_pane: "Panel de &carpetas",
+    toolbar_btn_preview: "Vista previa de &Markdown",
 
     tree_open: "&Abrir\tEntrar",
     tree_open_new_window: "Abrir en &una ventana nueva",
@@ -497,6 +499,8 @@ pub const ES: Strings = Strings {
     cmd_show_auto_complete_btn: "Mostrar el botón Autocompletar",
     cmd_show_command_search_btn: "Mostrar el botón Búsqueda de comandos",
     cmd_show_word_wrap_btn: "Mostrar el botón Ajuste de línea",
+    cmd_show_folder_pane_btn: "Mostrar el botón Panel de carpetas",
+    cmd_show_preview_btn: "Mostrar el botón Vista previa de Markdown",
     cmd_path_eol: "Finales de línea",
     cmd_path_encoding: "Codificación",
     cmd_path_indent: "Sangría",

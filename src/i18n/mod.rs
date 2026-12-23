@@ -321,6 +321,8 @@ strings! {
     toolbar_btn_command_search,
     toolbar_btn_word_wrap,
     toolbar_btn_split_view,
+    toolbar_btn_folder_pane,
+    toolbar_btn_preview,
 
     // Folder pane context menu
     tree_open,
@@ -725,6 +727,8 @@ strings! {
     cmd_show_auto_complete_btn,
     cmd_show_command_search_btn,
     cmd_show_word_wrap_btn,
+    cmd_show_folder_pane_btn,
+    cmd_show_preview_btn,
     cmd_path_eol,
     cmd_path_encoding,
     cmd_path_indent,
@@ -1022,7 +1026,7 @@ mod tests {
             check(lang, "associations", &[("assoc_add_ext", s.assoc_add_ext), ("assoc_remove", s.assoc_remove), ("assoc_win_defaults", s.assoc_win_defaults), ("dlg_save", s.dlg_save)]);
             check(lang, "save-prompt", &[("dlg_save", s.dlg_save), ("dlg_dont_save", s.dlg_dont_save)]);
             check(lang, "yes-no", &[("dlg_yes", s.dlg_yes), ("dlg_no", s.dlg_no)]);
-            check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete), ("toolbar_btn_command_search", s.toolbar_btn_command_search), ("toolbar_btn_word_wrap", s.toolbar_btn_word_wrap), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view)]);
+            check(lang, "toolbar-buttons", &[("toolbar_btn_pin", s.toolbar_btn_pin), ("toolbar_btn_auto_complete", s.toolbar_btn_auto_complete), ("toolbar_btn_command_search", s.toolbar_btn_command_search), ("toolbar_btn_word_wrap", s.toolbar_btn_word_wrap), ("toolbar_btn_line_numbers", s.toolbar_btn_line_numbers), ("toolbar_btn_split_view", s.toolbar_btn_split_view), ("toolbar_btn_folder_pane", s.toolbar_btn_folder_pane), ("toolbar_btn_preview", s.toolbar_btn_preview)]);
             let tw2 = s.indent_tab_width_item.replace("{n}", "2");
             check(lang, "indent", &[("indent_use_spaces", s.indent_use_spaces), ("indent_use_tabs", s.indent_use_tabs), ("indent_convert_spaces", s.indent_convert_spaces), ("indent_convert_tabs", s.indent_convert_tabs), ("indent_tab_width_item", tw2.as_str())]);
             check(lang, "modal", &[("settings_modal_off", s.settings_modal_off), ("settings_modal_vim", s.settings_modal_vim), ("settings_modal_helix", s.settings_modal_helix)]);

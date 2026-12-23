@@ -47,13 +47,13 @@ impl App {
             top_line: top,
             pane,
             indent: (d.indent_source == IndentSource::User).then_some(d.indent),
-            preview: !d.preview.is_null() && !(i == self.cur && self.view_split.is_markdown_live()),
+            view: d.view_state(i == self.cur && self.view_split.is_markdown_live()),
         })
     }
 
     /// Bring back the tab closed last: its place in the tab strip, its split
     /// pane (when split view is still on), caret, selection, scroll, indent
-    /// choice and preview. A file gone from disk shows the error and leaves the stack.
+    /// choice, zoom, bookmarks, Follow tail and preview. A file gone from disk shows the error and leaves the stack.
     pub(super) fn reopen_closed_tab(&mut self) {
         let t = match self.closed_tabs.pop(|p| std::path::Path::new(p).is_file()) {
             Reopen::Empty => return,
@@ -131,13 +131,16 @@ impl App {
             d.indent = st;
             d.indent_source = IndentSource::User;
         }
+        // Before the scroll: the zoom changes the lines in view. The preview comes last.
+        self.restore_tab_state(self.cur, &crate::session::TabState { preview: false, ..t.view.clone() });
+        self.fit_scrollbars();
         let len = self.doc().shadow.len();
         let s = t.sel.0.min(len);
         let end = t.sel.1.min(len).max(s);
         unsafe { SendMessageW(self.edit(), EM_SETSEL, s, end as isize) };
         self.restore_top_line(Some(t.top_line));
         self.docs[self.cur].saved_top_line = Some(t.top_line);
-        if t.preview && !self.view_split.is_markdown_live() && self.preview().is_null() && matches!(self.doc().kind, DocKind::Markdown | DocKind::Text) {
+        if t.view.preview && !self.view_split.is_markdown_live() && self.preview().is_null() && matches!(self.doc().kind, DocKind::Markdown | DocKind::Text) {
             self.set_preview(true);
         }
         self.sync_gutter();

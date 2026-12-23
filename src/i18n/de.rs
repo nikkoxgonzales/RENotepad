@@ -115,6 +115,8 @@ pub const DE: Strings = Strings {
     toolbar_btn_command_search: "&Befehlssuche",
     toolbar_btn_word_wrap: "Zeilen&umbruch",
     toolbar_btn_split_view: "&Geteilte Ansicht",
+    toolbar_btn_folder_pane: "&Ordnerbereich",
+    toolbar_btn_preview: "&Markdown-Vorschau",
 
     tree_open: "Ö&ffnen\tEingabe",
     tree_open_new_window: "&In neuem Fenster öffnen",
@@ -497,6 +499,8 @@ pub const DE: Strings = Strings {
     cmd_show_auto_complete_btn: "Schaltfläche \"AutoVervollständigen\" anzeigen",
     cmd_show_command_search_btn: "Schaltfläche \"Befehlssuche\" anzeigen",
     cmd_show_word_wrap_btn: "Schaltfläche \"Zeilenumbruch\" anzeigen",
+    cmd_show_folder_pane_btn: "Schaltfläche \"Ordnerbereich\" anzeigen",
+    cmd_show_preview_btn: "Schaltfläche \"Markdown-Vorschau\" anzeigen",
     cmd_path_eol: "Zeilenenden",
     cmd_path_encoding: "Codierung",
     cmd_path_indent: "Einzug",

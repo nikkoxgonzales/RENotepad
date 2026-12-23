@@ -115,6 +115,8 @@ pub const ZH_CN: Strings = Strings {
     toolbar_btn_command_search: "命令搜索(&C)",
     toolbar_btn_word_wrap: "自动换行(&W)",
     toolbar_btn_split_view: "分屏视图(&S)",
+    toolbar_btn_folder_pane: "文件夹面板(&F)",
+    toolbar_btn_preview: "Markdown 预览(&M)",
 
     tree_open: "打开(&O)\tEnter",
     tree_open_new_window: "在新窗口中打开(&W)",
@@ -499,6 +501,8 @@ pub const ZH_CN: Strings = Strings {
     cmd_show_auto_complete_btn: "显示自动补全按钮",
     cmd_show_command_search_btn: "显示命令搜索按钮",
     cmd_show_word_wrap_btn: "显示自动换行按钮",
+    cmd_show_folder_pane_btn: "显示文件夹面板按钮",
+    cmd_show_preview_btn: "显示 Markdown 预览按钮",
     cmd_path_eol: "行尾",
     cmd_path_encoding: "编码",
     cmd_path_indent: "缩进",

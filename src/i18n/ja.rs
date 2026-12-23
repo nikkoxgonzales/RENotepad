@@ -115,6 +115,8 @@ pub const JA: Strings = Strings {
     toolbar_btn_command_search: "コマンドの検索(&C)",
     toolbar_btn_word_wrap: "右端での折り返し(&W)",
     toolbar_btn_split_view: "分割表示(&S)",
+    toolbar_btn_folder_pane: "フォルダー ウィンドウ(&F)",
+    toolbar_btn_preview: "Markdown プレビュー(&M)",
 
     tree_open: "開く(&O)\tEnter",
     tree_open_new_window: "新しいウィンドウで開く(&W)",
@@ -497,6 +499,8 @@ pub const JA: Strings = Strings {
     cmd_show_auto_complete_btn: "入力候補ボタンを表示",
     cmd_show_command_search_btn: "コマンドの検索ボタンを表示",
     cmd_show_word_wrap_btn: "右端での折り返しボタンを表示",
+    cmd_show_folder_pane_btn: "フォルダー ウィンドウ ボタンを表示",
+    cmd_show_preview_btn: "Markdown プレビュー ボタンを表示",
     cmd_path_eol: "改行コード",
     cmd_path_encoding: "文字コード",
     cmd_path_indent: "インデント",
