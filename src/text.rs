@@ -113,6 +113,12 @@ pub fn unescape_extended(s: &str) -> String {
     out
 }
 
+/// The last line of a regex error, which says what is wrong, in one line.
+pub fn regex_error(err: &str) -> String {
+    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(err).trim();
+    format!("{} {}", crate::i18n::tr().find_invalid_regex_prefix, line)
+}
+
 /// Copy of text with NULs removed, for the EDIT control boundary:
 /// EM_REPLACESEL reads a NUL-terminated string, so an embedded NUL would
 /// truncate the text. Extended-mode decoding already drops \0; this guards
@@ -146,7 +152,7 @@ fn unescape_regex_replacement(s: &str) -> String {
     out
 }
 
-fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
+pub(crate) fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
     regex_lite::RegexBuilder::new(pat)
         .case_insensitive(!opts.match_case)
         .dot_matches_new_line(opts.dot_matches_newline)
@@ -498,7 +504,7 @@ pub fn find(text: &[u16], pat: &[u16], sel: (usize, usize), down: bool, match_ca
     None
 }
 
-fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: bool) -> Option<(usize, usize)> {
+pub(crate) fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: bool) -> Option<(usize, usize)> {
     if hay.is_empty() {
         return None;
     }

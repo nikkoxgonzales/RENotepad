@@ -42,12 +42,6 @@ fn format_replaced_count(n: usize) -> String {
     }
 }
 
-fn short_regex_error(err: &str) -> String {
-    let tr = crate::i18n::tr();
-    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(err).trim();
-    format!("{} {}", tr.find_invalid_regex_prefix, line)
-}
-
 unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
     if combo.is_null() {
         return;
@@ -142,7 +136,7 @@ impl App {
                 false
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 false
             }
@@ -164,7 +158,7 @@ impl App {
                 Some(n)
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 None
             }
@@ -186,7 +180,7 @@ impl App {
                 self.find_next(true);
             }
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
             }
         }
@@ -201,7 +195,7 @@ impl App {
         let (out, n) = match text::replace_all_with_mode(&content, &self.settings.search, &self.settings.replace, opts, range) {
             Ok(res) => res,
             Err(err) => {
-                let msg = short_regex_error(&err);
+                let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 return;
             }

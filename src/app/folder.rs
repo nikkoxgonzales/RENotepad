@@ -144,6 +144,140 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ find in files
+
+    /// Edit › Find in files (Ctrl+Shift+F): the box of the pane, in text mode, with
+    /// the selected text in it.
+    pub(super) fn find_in_files(&mut self) {
+        // From the pane the box keeps its text: the selection of the editor is an older one.
+        let picked = if self.focus_in_tree() || self.overlay_active() { None } else { self.selected_line_part() };
+        if !self.pane_on() && !self.show_pane(true) {
+            return;
+        }
+        if !self.pane_shown() {
+            self.set_message(crate::i18n::tr().msg_widen_for_folder_pane);
+            return;
+        }
+        self.set_files_text(true);
+        let edit = self.explorer.filter_edit;
+        if let Some(t) = picked {
+            dialogs::set_text(edit, &if self.settings.files_regex { regex_lite::escape(&t) } else { t });
+            self.flush_filter();
+        }
+        unsafe {
+            SetFocus(edit);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+        }
+    }
+
+    /// The selection when it is a short part of one line, as Find takes it.
+    fn selected_line_part(&self) -> Option<String> {
+        let e = self.pane_edit();
+        let (s, end) = dialogs::edit_sel(e);
+        if end <= s || end - s >= 128 {
+            return None;
+        }
+        let text = get_edit_text(e);
+        let part = text.get(s..end)?;
+        (!part.contains(&10) && !part.contains(&13)).then(|| String::from_utf16_lossy(part))
+    }
+
+    /// Switch the box of the pane between file names and text.
+    pub(super) fn set_files_text(&mut self, on: bool) {
+        self.settings.files_text = on;
+        if self.explorer.text_mode() != on {
+            self.explorer.set_text_mode(on);
+            self.layout();
+            self.flush_filter();
+        }
+    }
+
+    /// A click on the switch row, Alt+C or Alt+R.
+    pub(super) fn pane_switch(&mut self, part: chrome::PaneSwitch) {
+        use chrome::PaneSwitch;
+        match part {
+            PaneSwitch::Names => self.set_files_text(false),
+            PaneSwitch::Text => self.set_files_text(true),
+            PaneSwitch::Case => self.settings.files_match_case = !self.settings.files_match_case,
+            PaneSwitch::Regex => self.settings.files_regex = !self.settings.files_regex,
+        }
+        self.flush_filter();
+        unsafe { InvalidateRect(self.hwnd, &self.pane_filter_rect(), 0) };
+    }
+
+    pub(super) fn files_query(&self) -> crate::file_search::Query {
+        let s = &self.settings;
+        crate::file_search::Query { text: self.explorer.filter_text(), match_case: s.files_match_case, regex: s.files_regex, pattern: s.files_pattern.clone() }
+    }
+
+    /// Search or filter by what the box has now. force: also when its answer shows already.
+    pub(super) fn run_filter(&mut self, force: bool) {
+        if !self.explorer.text_mode() {
+            return self.explorer.start_filter();
+        }
+        let q = self.files_query();
+        if force || !self.explorer.text_current(&q) {
+            let open = self.unsaved_texts();
+            self.explorer.start_text(q, force, open);
+        }
+    }
+
+    /// The tabs with changes that are not saved: the search reads their text, not the file.
+    fn unsaved_texts(&self) -> std::collections::HashMap<String, Vec<u16>> {
+        let Some(root) = self.explorer.root() else { return Default::default() };
+        let text = |d: &Doc| {
+            !matches!(d.kind, DocKind::Pdf | DocKind::Spreadsheet | DocKind::Zip | DocKind::Docx) && d.image_view.is_null() && d.pdf_view.is_null() && d.gate.is_null() && !d.binary_readonly && !d.image_hex_readonly
+        };
+        (0..self.docs.len())
+            .filter(|&i| text(&self.docs[i]) && self.doc_modified(i))
+            .filter_map(|i| {
+                let path = self.docs[i].path.as_deref()?;
+                explorer::rel_components(root, std::path::Path::new(path))?;
+                Some((path.to_lowercase(), get_edit_text(self.docs[i].edit)))
+            })
+            .collect()
+    }
+
+    /// F5 and Refresh: list the folders again, and search the text again.
+    pub(super) fn refresh_pane(&mut self) {
+        self.explorer.refresh_all();
+        if self.explorer.text_mode() && self.explorer.filter_active() {
+            self.run_filter(true);
+        }
+    }
+
+    /// Open the file of a match in a tab, select the match and scroll to it.
+    pub(super) fn open_hit(&mut self, h: &explorer::HitRef) {
+        self.open_path(&h.path.to_string_lossy(), None);
+        let opened = self.doc().path.as_deref().is_some_and(|p| std::path::Path::new(p) == h.path || p.eq_ignore_ascii_case(&h.path.to_string_lossy()));
+        // The card of a large file waits for the user.
+        if !opened || !self.gate().is_null() {
+            return;
+        }
+        // The match is in the text: a page, a table or a picture goes back to it.
+        if !self.preview().is_null() && !self.view_split.is_markdown_live() {
+            self.set_preview(false);
+        }
+        if !self.table_view().is_null() {
+            self.toggle_table_view();
+        }
+        if !self.image_view().is_null() {
+            self.toggle_image_view();
+        }
+        if self.overlay_active() {
+            return;
+        }
+        let e = self.edit();
+        if let Some((s, end)) = crate::file_search::locate(&h.query, &get_edit_text(e), h.line, h.nth, h.total) {
+            unsafe {
+                SendMessageW(e, EM_SETSEL, s, end as isize);
+                SendMessageW(e, EM_SCROLLCARET, 0, 0);
+            }
+        }
+        unsafe { SetFocus(self.view()) };
+        self.update_status();
+    }
+
     /// View › Reveal active file in pane: open/focus the pane and scroll to the active tab's file.
     pub(super) fn reveal_active_file(&mut self) {
         let Some(path) = self.doc().path.clone() else {
@@ -253,12 +387,12 @@ impl App {
             CMD_RENAME => self.explorer.start_rename(),
             CMD_DELETE if t.kind != Kind::Root => self.delete_path(&t.path),
             CMD_SET_ROOT if t.kind != Kind::File => self.set_root(Some(t.path), settings::RootKind::Chosen),
-            CMD_REFRESH => self.explorer.refresh_all(),
+            CMD_REFRESH => self.refresh_pane(),
             CMD_COLLAPSE_ALL => self.explorer.collapse_all(),
             CMD_SHOW_HIDDEN => {
                 self.settings.show_hidden = !self.settings.show_hidden;
                 self.explorer.show_hidden = self.settings.show_hidden;
-                self.explorer.refresh_all();
+                self.refresh_pane();
             }
             CMD_CLOSE_FOLDER => self.set_folder(None),
             _ => {}
@@ -295,6 +429,7 @@ impl App {
         use explorer::Action;
         match act {
             Action::Open(p) => self.open_path(&p.to_string_lossy(), None),
+            Action::OpenHit(h) => self.open_hit(&h),
             Action::Toggle(id) => self.explorer.toggle_id(id),
             Action::Command(c) => self.tree_command(c),
             Action::FocusEditor => unsafe {

@@ -27,7 +27,7 @@ const MAX_SHOWN: usize = 60;
 const ID_FILTER: usize = 201;
 const ID_LIST: usize = 202;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn", "__pycache__"];
+pub const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn", "__pycache__"];
 
 /// Collect relative file paths under `root`, skipping heavy VCS/build dirs.
 pub fn collect_files(root: &Path, show_hidden: bool, max_files: usize) -> Vec<String> {

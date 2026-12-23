@@ -187,6 +187,8 @@ const IDM_TOOLBAR_COMMAND_SEARCH: u16 = 176;
 const IDM_TOOLBAR_WORD_WRAP: u16 = 177;
 const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
 const IDM_TOOLBAR_PREVIEW: u16 = 179;
+/// Edit › Find in files (Ctrl+Shift+F).
+const IDM_FIND_IN_FILES: u16 = 180;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -214,6 +216,8 @@ const STARTUP_DEFER_TIMER: usize = 11;
 /// The folder pane filter waits this long after the last key before it filters.
 const FILTER_TIMER: usize = 13;
 const FILTER_DEBOUNCE_MS: u32 = 100;
+/// A text search reads the files, so it waits a little longer.
+const FILES_DEBOUNCE_MS: u32 = 250;
 
 // Edit control extensions (Windows 10 1809+, commctrl.h ECM_FIRST = 0x1500).
 const EM_SETEXTENDEDSTYLE: u32 = 0x150A;
@@ -585,6 +589,7 @@ pub struct App {
     split_syncing: bool,
     /// Sidebar header button hover & press states.
     pane_hdr_hover: Option<chrome::PaneHeaderBtn>,
+    pane_switch_hover: Option<chrome::PaneSwitch>,
     pane_hdr_pressed: Option<chrome::PaneHeaderBtn>,
     /// Dragging a file out of the folder pane.
     drag_file: Option<std::path::PathBuf>,
@@ -717,6 +722,7 @@ impl App {
             split_clone_edit: std::ptr::null_mut(),
             split_syncing: false,
             pane_hdr_hover: None,
+            pane_switch_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
             split_hdr: split::HeaderState::default(),
@@ -838,6 +844,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             split_clone_edit: std::ptr::null_mut(),
             split_syncing: false,
             pane_hdr_hover: None,
+            pane_switch_hover: None,
             pane_hdr_pressed: None,
             drag_file: None,
             split_hdr: split::HeaderState::default(),
@@ -1029,6 +1036,7 @@ fn accel_list(global: bool) -> Vec<(u8, u16, u16)> {
             (c, VK_NEXT, IDM_NEXT_TAB),
             (c, VK_PRIOR, IDM_PREV_TAB),
             (c, b'F' as u16, IDM_FIND),
+            (cs, b'F' as u16, IDM_FIND_IN_FILES),
             (c, b'H' as u16, IDM_REPLACE),
             (c, b'G' as u16, IDM_GOTO),
             (cs, b'M' as u16, IDM_PREVIEW),
@@ -1118,6 +1126,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(edit, IDM_CLEAR_CANVAS, tr.edit_clear_canvas);
         sep(edit);
         add(edit, IDM_FIND, tr.edit_find);
+        add(edit, IDM_FIND_IN_FILES, tr.edit_find_in_files);
         add(edit, IDM_FIND_NEXT, tr.edit_find_next);
         add(edit, IDM_FIND_PREV, tr.edit_find_prev);
         add(edit, IDM_REPLACE, tr.edit_replace);
@@ -1576,7 +1585,7 @@ impl App {
             let g = self.gate();
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let mut hdwp = BeginDeferWindowPos(12);
+            let mut hdwp = BeginDeferWindowPos(13);
             // The style, not IsWindowVisible: that is false while the main window is hidden.
             let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             let main = self.hwnd;
@@ -1599,22 +1608,30 @@ impl App {
                 }
             };
 
-            let (fbox, results) = (self.explorer.filter_edit, self.explorer.results);
+            let (fbox, pbox, results) = (self.explorer.filter_edit, self.explorer.pattern_edit, self.explorer.results);
             if pane > 0 && !tree.is_null() {
-                let hdr = self.chrome.pane_header_height() + self.chrome.pane_filter_height();
-                let (_, er, _) = self.chrome.pane_filter_parts(&self.pane_filter_rect());
-                if !fbox.is_null() {
-                    defer(fbox, er.left, er.top, (er.right - er.left).max(0), (er.bottom - er.top).max(0), flags | SWP_SHOWWINDOW);
+                let hdr = self.pane_filter_rect().bottom - top;
+                let [switch, first, second] = self.pane_filter_rows();
+                for (h, row) in [(fbox, first), (pbox, second)] {
+                    if h.is_null() {
+                        continue;
+                    }
+                    let (_, er, _) = self.chrome.pane_filter_parts(&row);
+                    let show = if row.bottom > row.top { SWP_SHOWWINDOW } else if styled(h) { SWP_HIDEWINDOW } else { 0 };
+                    defer(h, er.left, er.top, (er.right - er.left).max(0), (er.bottom - er.top).max(0), flags | show);
                 }
+                let toggles = self.chrome.pane_switch_parts(&switch);
+                self.explorer.place_toggle_tips(if self.explorer.text_mode() { [toggles[2].1, toggles[3].1] } else { [std::mem::zeroed(); 2] });
                 // The tree and the filter view share one place; the filter state picks the one that shows.
                 let (show, hide) = if self.explorer.filter_active() { (results, tree) } else { (tree, results) };
                 defer(show, 0, top + hdr, pane, (height - hdr).max(0), flags | SWP_SHOWWINDOW);
                 if !hide.is_null() {
                     defer(hide, 0, top + hdr, pane, (height - hdr).max(0), flags | if styled(hide) { SWP_HIDEWINDOW } else { 0 });
                 }
-            } else if styled(tree) || styled(fbox) || styled(results) {
+            } else if styled(tree) || styled(fbox) || styled(pbox) || styled(results) {
                 let focus = GetFocus();
-                for h in [tree, results, fbox] {
+                self.explorer.place_toggle_tips([std::mem::zeroed(); 2]);
+                for h in [tree, results, fbox, pbox] {
                     if !h.is_null() {
                         ShowWindow(h, SW_HIDE);
                     }
@@ -1798,34 +1815,98 @@ impl App {
         RECT { left: 0, top, right: w, bottom: if w > 0 { top + self.chrome.pane_header_height() } else { top } }
     }
 
-    /// The filter row under the pane header.
-    fn pane_filter_rect(&self) -> RECT {
+    /// The rows under the pane header: the switch between names and text, the box,
+    /// and the box of the file names, which is empty in names mode.
+    fn pane_filter_rows(&self) -> [RECT; 3] {
         let h = self.pane_header_rect();
-        let fh = if h.right > h.left { self.chrome.pane_filter_height() } else { 0 };
-        RECT { left: h.left, top: h.bottom, right: h.right, bottom: h.bottom + fh }
+        let on = h.right > h.left;
+        let row = self.chrome.pane_filter_height();
+        let mut top = h.bottom;
+        [(on, self.chrome.pane_switch_height()), (on, row), (on && self.explorer.text_mode(), row)].map(|(shows, height)| {
+            let r = RECT { left: h.left, top, right: h.right, bottom: top + if shows { height } else { 0 } };
+            top = r.bottom;
+            r
+        })
+    }
+
+    /// All rows of the filter under the pane header.
+    fn pane_filter_rect(&self) -> RECT {
+        let [first, _, last] = self.pane_filter_rows();
+        RECT { bottom: last.bottom, ..first }
     }
 
     fn paint_pane_filter(&mut self, hdc: HDC) {
-        let r = self.pane_filter_rect();
-        if r.right > r.left && r.bottom > r.top {
-            let f = self.explorer.filter_edit;
-            let has_text = !f.is_null() && unsafe { GetWindowTextLengthW(f) } > 0;
-            let focused = !f.is_null() && unsafe { GetFocus() } == f;
-            self.chrome.paint_pane_filter(hdc, &r, has_text, focused);
+        let [switch, first, second] = self.pane_filter_rows();
+        if switch.right <= switch.left {
+            return;
         }
+        let s = &self.settings;
+        let look = chrome::SwitchLook { text: self.explorer.text_mode(), case: s.files_match_case, regex: s.files_regex, hover: self.pane_switch_hover };
+        self.chrome.paint_pane_switch(hdc, &switch, look);
+        for (row, f, pattern) in [(first, self.explorer.filter_edit, false), (second, self.explorer.pattern_edit, true)] {
+            if row.bottom > row.top {
+                let has_text = !f.is_null() && unsafe { GetWindowTextLengthW(f) } > 0;
+                let focused = !f.is_null() && unsafe { GetFocus() } == f;
+                self.chrome.paint_pane_filter(hdc, &row, has_text, focused, pattern);
+            }
+        }
+    }
+
+    /// A click on the rows of the filter. false = it was elsewhere.
+    fn pane_filter_down(&mut self, x: i32, y: i32) -> bool {
+        let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        let [switch, first, second] = self.pane_filter_rows();
+        if inside(&switch) {
+            if let Some(part) = self.chrome.pane_switch_hit(&switch, self.explorer.text_mode(), x, y) {
+                self.pane_switch(part);
+                unsafe { SetFocus(self.explorer.filter_edit) };
+            }
+            return true;
+        }
+        for (row, edit) in [(first, self.explorer.filter_edit), (second, self.explorer.pattern_edit)] {
+            if !inside(&row) {
+                continue;
+            }
+            let (_, _, clear) = self.chrome.pane_filter_parts(&row);
+            unsafe {
+                if inside(&clear) && GetWindowTextLengthW(edit) > 0 {
+                    if edit == self.explorer.filter_edit {
+                        KillTimer(self.hwnd, FILTER_TIMER);
+                        self.explorer.clear_filter();
+                    } else {
+                        dialogs::set_text(edit, "");
+                    }
+                }
+                SetFocus(edit);
+                InvalidateRect(self.hwnd, &row, 0);
+            }
+            return true;
+        }
+        false
     }
 
     /// Filter now, without waiting for the debounce timer.
     pub(super) fn flush_filter(&mut self) {
         unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
-        self.explorer.start_filter();
+        self.run_filter(false);
     }
 
-    /// A key that the filter box gave to the app.
-    fn filter_key(&mut self, vk: u16) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
-        let has_text = !self.explorer.filter_text().trim().is_empty();
+    /// A key that a box of the pane gave to the app. false = the key is not for us.
+    fn filter_key(&mut self, vk: u16, from: HWND) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
+        let text_mode = self.explorer.text_mode();
+        let has_text = if text_mode { !self.explorer.filter_text().is_empty() } else { !self.explorer.filter_text().trim().is_empty() };
         match vk {
+            VK_TAB if text_mode => {
+                let other = if from == self.explorer.filter_edit { self.explorer.pattern_edit } else { self.explorer.filter_edit };
+                unsafe {
+                    SetFocus(other);
+                    SendMessageW(other, EM_SETSEL, 0, -1);
+                }
+            }
+            0x43 if text_mode => self.pane_switch(chrome::PaneSwitch::Case), // Alt+C
+            0x52 if text_mode => self.pane_switch(chrome::PaneSwitch::Regex), // Alt+R
+            VK_TAB | 0x43 | 0x52 => return false,
             VK_ESCAPE if has_text || self.explorer.filter_active() => {
                 unsafe { KillTimer(self.hwnd, FILTER_TIMER) };
                 self.explorer.clear_filter();
@@ -1841,6 +1922,14 @@ impl App {
             VK_DOWN => unsafe {
                 SetFocus(self.explorer.hwnd);
             },
+            VK_RETURN if has_text && text_mode => {
+                // Enter starts a new search at once. When it is the one that shows, it opens the first match.
+                let current = self.explorer.text_current(&self.files_query());
+                self.flush_filter();
+                if let Some(h) = self.explorer.first_hit().filter(|_| current) {
+                    self.open_hit(&h);
+                }
+            }
             VK_RETURN if has_text => {
                 self.flush_filter();
                 if let Some(p) = self.explorer.first_match() {
@@ -1849,6 +1938,7 @@ impl App {
             }
             _ => {}
         }
+        true
     }
 
     fn paint_pane_header(&mut self, hdc: HDC) {
@@ -4429,6 +4519,8 @@ impl App {
     pub(super) fn ensure_explorer(&mut self) {
         if self.explorer.hwnd.is_null() {
             self.explorer = Explorer::create(self.hwnd, TREE_ID, self.dpi, self.settings.show_hidden);
+            self.explorer.set_text_mode(self.settings.files_text);
+            dialogs::set_text(self.explorer.pattern_edit, &self.settings.files_pattern);
         }
     }
 
@@ -5484,7 +5576,7 @@ impl App {
             // Accelerators typed in the folder pane: F5 refreshes it, Ctrl+A selects
             // the name being renamed. Neither reaches the hidden editor.
             match id {
-                IDM_TIME_DATE => return self.explorer.refresh_all(),
+                IDM_TIME_DATE => return self.refresh_pane(),
                 // In the rename box, Ctrl+Z is its own undo; the hidden editor gets nothing.
                 IDM_UNDO => {
                     let f = unsafe { GetFocus() };
@@ -5716,6 +5808,7 @@ impl App {
                         self.open_find(false);
                     }
                 }
+                IDM_FIND_IN_FILES => self.find_in_files(),
                 IDM_REPLACE => self.open_find(true),
                 IDM_FIND_NEXT => {
                     self.find_next(true);
@@ -6524,6 +6617,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 a.pane_hdr_hover = ph;
                 InvalidateRect(hwnd, &hdr, 0);
             }
+            let switch = a.pane_filter_rows()[0];
+            let sw = a.chrome.pane_switch_hit(&switch, a.explorer.text_mode(), x, y);
+            if sw != a.pane_switch_hover {
+                a.pane_switch_hover = sw;
+                InvalidateRect(hwnd, &switch, 0);
+            }
             a.split_header_move(x, y);
             let h = a.hit(x, y);
             a.set_hover(if matches!(h, Hit::Tab(_) | Hit::TabClose(_) | Hit::NewTab | Hit::TabList | Hit::Menu(_) | Hit::Preview | Hit::AutoComplete | Hit::CommandSearch | Hit::WordWrap | Hit::LineNumbers | Hit::SplitView | Hit::Pin | Hit::DefaultApp | Hit::Pane) { h } else { Hit::Nothing });
@@ -6542,6 +6641,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             if a.view_split_hover.take().is_some() {
                 InvalidateRect(hwnd, &a.view_splitter_rect(), 0);
+            }
+            if a.pane_switch_hover.take().is_some() {
+                InvalidateRect(hwnd, &a.pane_filter_rows()[0], 0);
             }
             if a.pane_hdr_hover.is_some() {
                 a.pane_hdr_hover = None;
@@ -6584,16 +6686,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 SetCapture(hwnd);
                 return 0;
             }
-            let fr = a.pane_filter_rect();
-            if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
-                let (_, _, clear) = a.chrome.pane_filter_parts(&fr);
-                let on_clear = x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom;
-                if on_clear && GetWindowTextLengthW(a.explorer.filter_edit) > 0 {
-                    KillTimer(hwnd, FILTER_TIMER);
-                    a.explorer.clear_filter();
-                }
-                SetFocus(a.explorer.filter_edit);
-                InvalidateRect(hwnd, &fr, 0);
+            if a.pane_filter_down(x, y) {
                 return 0;
             }
             let hdr = a.pane_header_rect();
@@ -6857,8 +6950,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_TIMER if wparam == FILTER_TIMER => {
-            KillTimer(hwnd, FILTER_TIMER);
-            a.explorer.start_filter();
+            a.flush_filter();
+            0
+        }
+        WM_TIMER if wparam == explorer::FILL_TIMER => {
+            KillTimer(hwnd, explorer::FILL_TIMER);
+            a.explorer.fill_rows();
             0
         }
         WM_TIMER if wparam == PREVIEW_TIMER => {
@@ -6885,7 +6982,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_ERASEBKGND => 1,
         // -1: DefWindowProc keeps the state and draws no frame of its own.
         WM_NCACTIVATE => DefWindowProcW(hwnd, msg, wparam, -1),
-        WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
+        WM_CTLCOLOREDIT if lparam != 0 && [a.explorer.filter_edit, a.explorer.pattern_edit].contains(&(lparam as HWND)) => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
             a.chrome.hover = Hit::Nothing;
@@ -6963,11 +7060,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
-            if !from.is_null() && from == a.explorer.filter_edit {
+            if !from.is_null() && (from == a.explorer.filter_edit || from == a.explorer.pattern_edit) {
                 match code {
                     EN_CHANGE => {
+                        if from == a.explorer.pattern_edit {
+                            a.settings.files_pattern = a.explorer.pattern_text();
+                        }
                         if a.explorer.filter_edited() {
-                            SetTimer(hwnd, FILTER_TIMER, FILTER_DEBOUNCE_MS, None);
+                            SetTimer(hwnd, FILTER_TIMER, if a.explorer.text_mode() { FILES_DEBOUNCE_MS } else { FILTER_DEBOUNCE_MS }, None);
                         } else {
                             KillTimer(hwnd, FILTER_TIMER);
                         }
@@ -7031,7 +7131,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         explorer::WM_FOLDER_FILTER_KEY => {
-            a.filter_key(wparam as u16);
+            a.filter_key(wparam as u16, lparam as HWND) as LRESULT
+        }
+        explorer::WM_FILES_FOUND => {
+            a.explorer.text_found(*Box::from_raw(lparam as *mut explorer::Found));
             0
         }
         WM_CHROME_TIP => a.test_chrome_tip(wparam, lparam == 1),

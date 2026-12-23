@@ -24,6 +24,9 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+mod search;
+pub use search::{Found, HitRef, FILL_TIMER, WM_FILES_FOUND};
+
 /// LPARAM = Box<Listing>.
 pub const WM_FOLDER_LISTED: u32 = WM_APP + 4;
 /// LPARAM = Box<Changes>.
@@ -31,7 +34,8 @@ pub const WM_FOLDER_CHANGED: u32 = WM_APP + 5;
 
 /// LPARAM = Box<FilterResult>.
 pub const WM_FOLDER_FILTERED: u32 = WM_APP + 40;
-/// Sent by the filter box: WPARAM = the virtual key (Esc, Down, Enter) for the app to act on.
+/// Sent by the filter box and the box of the file names: WPARAM = the virtual key (Esc,
+/// Down, Enter, Tab, Alt+C, Alt+R), LPARAM = the box. The app answers 1 when it acted on it.
 pub const WM_FOLDER_FILTER_KEY: u32 = WM_APP + 41;
 
 /// A folder shows this many items at most, then one "N of M items shown" row.
@@ -42,6 +46,7 @@ pub const FILTER_MAX_SHOWN: usize = 200;
 /// Control ids of the filter box and the filter view: the tree's id plus these.
 const FILTER_EDIT_ID_OFFSET: usize = 1;
 const RESULTS_ID_OFFSET: usize = 2;
+const PATTERN_EDIT_ID_OFFSET: usize = 3;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETMARGINS: u32 = 0x00D3;
 
@@ -176,6 +181,8 @@ struct FilterState {
 /// What a tree notification asks the app to do, after the notification.
 pub enum Action {
     Open(PathBuf),
+    /// A match of Find in files.
+    OpenHit(HitRef),
     Toggle(isize),
     Command(u16),
     Rename { id: isize, name: String },
@@ -225,6 +232,8 @@ pub struct Explorer {
     dpi: u32,
     /// The filter box above the tree (a superclassed EDIT) and its tooltip.
     pub filter_edit: HWND,
+    /// Which files Find in files looks at ("*.md;*.txt"), under the box in text mode.
+    pub pattern_edit: HWND,
     filter_tip: HWND,
     /// The background of the filter box (WM_CTLCOLOREDIT).
     filter_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
@@ -232,6 +241,7 @@ pub struct Explorer {
     /// Made at the first filter.
     pub results: HWND,
     filter: FilterState,
+    text: search::TextState,
     /// Saved open folders that the tree has not listed yet.
     reopen: HashSet<PathBuf>,
     /// A folder opened or closed since `take_folders_changed`.
@@ -261,10 +271,12 @@ impl Explorer {
             font: std::ptr::null_mut(),
             dpi: 96,
             filter_edit: std::ptr::null_mut(),
+            pattern_edit: std::ptr::null_mut(),
             filter_tip: std::ptr::null_mut(),
             filter_brush: std::ptr::null_mut(),
             results: std::ptr::null_mut(),
             filter: FilterState::default(),
+            text: Default::default(),
             reopen: HashSet::new(),
             folders_changed: false,
         }
@@ -311,7 +323,7 @@ impl Explorer {
             e.hwnd = hwnd;
             e.parent = parent;
             e.show_hidden = show_hidden;
-            e.create_filter_box(id + FILTER_EDIT_ID_OFFSET);
+            e.create_filter_box(id);
             e.set_dpi(dpi);
             e.apply_theme();
             e
@@ -330,9 +342,11 @@ impl Explorer {
             self.dpi = dpi;
             SendMessageW(self.hwnd, WM_SETFONT, self.font as usize, 1);
             SendMessageW(self.hwnd, TVM_SETITEMHEIGHT, crate::muldiv(26, dpi as i32, 96) as usize, 0);
-            if !self.filter_edit.is_null() {
-                SendMessageW(self.filter_edit, WM_SETFONT, self.font as usize, 1);
-                SendMessageW(self.filter_edit, EM_SETMARGINS, 3, 0);
+            for edit in [self.filter_edit, self.pattern_edit] {
+                if !edit.is_null() {
+                    SendMessageW(edit, WM_SETFONT, self.font as usize, 1);
+                    SendMessageW(edit, EM_SETMARGINS, 3, 0);
+                }
             }
         }
         self.style_results();
@@ -355,6 +369,10 @@ impl Explorer {
             }
             unsafe { InvalidateRect(self.filter_edit, std::ptr::null(), 1) };
         }
+        if !self.pattern_edit.is_null() {
+            theme::apply_control(self.pattern_edit, "DarkMode_CFD");
+            unsafe { InvalidateRect(self.pattern_edit, std::ptr::null(), 1) };
+        }
         self.style_results();
     }
 
@@ -370,6 +388,7 @@ impl Explorer {
     /// (never sends), and re-checks stop within one poll tick, so joining
     /// from the UI thread finishes in milliseconds and cannot deadlock.
     pub fn shutdown(&mut self) {
+        self.stop_text();
         if let Some(stop) = self.watch_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -901,7 +920,7 @@ impl Explorer {
     /// What a command acts on: the selection, else the root. A note row acts as the root.
     pub fn target(&self) -> Option<Target> {
         if self.filter.active {
-            if let Some((row, _)) = self.selected_row() {
+            if let Some((row, _)) = self.selected_row().or_else(|| self.selected_hit_file()) {
                 return Some(Target { path: self.filter.rows[row].clone(), kind: Kind::File });
             }
             return self.nodes.get(&self.root_id).map(|n| Target { path: n.path.clone(), kind: n.kind });
@@ -1039,6 +1058,9 @@ impl Explorer {
     }
 
     pub fn collapse_all(&mut self) {
+        if self.filter.active && self.text.on {
+            return self.collapse_results();
+        }
         self.reopen.clear();
         self.folders_changed = true;
         let mut stack = self.children(self.nodes.get(&self.root_id).map_or(0, |n| n.item));
@@ -1051,7 +1073,7 @@ impl Explorer {
 
     pub fn start_rename(&self) {
         if self.filter.active {
-            if let Some((_, item)) = self.selected_row() {
+            if let Some((_, item)) = self.selected_row().or_else(|| self.selected_hit_file()) {
                 unsafe {
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.results);
                     PostMessageW(self.results, TVM_EDITLABELW, 0, item);
@@ -1203,14 +1225,21 @@ impl Explorer {
 impl Explorer {
     /// Make the filter box (hidden; the app's layout shows it with the pane) and its tooltip.
     fn create_filter_box(&mut self, id: usize) {
-        let class = filter_class();
-        unsafe {
+        let make = |class: &str, id: usize| unsafe {
+            let class = box_class(class);
             let edit = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | 0x0080 /* ES_AUTOHSCROLL */, 0, 0, 0, 0, self.parent, id as HMENU, crate::dialogs::hinstance(), std::ptr::null());
+            if !edit.is_null() {
+                SetWindowSubclass(edit, Some(filter_edit_proc), 1, self.parent as usize);
+                crate::dialogs::add_word_keys(edit);
+            }
+            edit
+        };
+        let (edit, pattern) = (make("RENotepadFilterEdit", id + FILTER_EDIT_ID_OFFSET), make("RENotepadPatternEdit", id + PATTERN_EDIT_ID_OFFSET));
+        self.pattern_edit = pattern;
+        unsafe {
             if edit.is_null() {
                 return;
             }
-            SetWindowSubclass(edit, Some(filter_edit_proc), 1, self.parent as usize);
-            crate::dialogs::add_word_keys(edit);
             self.filter_edit = edit;
             let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, std::ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, self.parent, std::ptr::null_mut(), crate::dialogs::hinstance(), std::ptr::null());
             if !tip.is_null() {
@@ -1222,6 +1251,12 @@ impl Explorer {
                 ti.uId = edit as usize;
                 ti.lpszText = text.as_mut_ptr();
                 SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const _ as isize);
+                // The switches of the text search: parts of the window, placed by its layout.
+                ti.uFlags = TTF_SUBCLASS;
+                for id in TOGGLE_TIPS {
+                    ti.uId = id;
+                    SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const _ as isize);
+                }
                 self.filter_tip = tip;
             }
         }
@@ -1234,19 +1269,38 @@ impl Explorer {
             return;
         }
         let t = crate::i18n::tr();
-        let cue = wide(t.explorer_filter_placeholder);
+        let (cue, tip) = if self.text.on { (t.explorer_text_placeholder, t.explorer_text_tip) } else { (t.explorer_filter_placeholder, t.explorer_filter_tip) };
+        let (cue, pattern) = (wide(cue), wide(t.explorer_pattern_placeholder));
         unsafe {
             SendMessageW(self.filter_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+            SendMessageW(self.pattern_edit, EM_SETCUEBANNER, 1, pattern.as_ptr() as isize);
             if !self.filter_tip.is_null() {
-                let mut text = wide(t.explorer_filter_tip);
-                let mut ti: TTTOOLINFOW = std::mem::zeroed();
-                ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
-                ti.hwnd = self.parent;
-                ti.uId = self.filter_edit as usize;
-                ti.lpszText = text.as_mut_ptr();
-                SendMessageW(self.filter_tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as isize);
+                for (id, text) in [(self.filter_edit as usize, tip), (TOGGLE_TIPS[0], t.explorer_case_tip), (TOGGLE_TIPS[1], t.explorer_regex_tip)] {
+                    let mut text = wide(text);
+                    let mut ti: TTTOOLINFOW = std::mem::zeroed();
+                    ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+                    ti.hwnd = self.parent;
+                    ti.uId = id;
+                    ti.lpszText = text.as_mut_ptr();
+                    SendMessageW(self.filter_tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as isize);
+                }
             }
         }
+    }
+
+    /// Where the Match case and Regex switches are now (empty: hidden), for their tooltips.
+    pub fn place_toggle_tips(&self, rects: [RECT; 2]) {
+        if self.filter_tip.is_null() {
+            return;
+        }
+        for (id, rect) in TOGGLE_TIPS.into_iter().zip(rects) {
+            let ti = TTTOOLINFOW { cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32, hwnd: self.parent, uId: id, rect, ..Default::default() };
+            unsafe { SendMessageW(self.filter_tip, TTM_NEWTOOLRECTW, 0, &ti as *const _ as isize) };
+        }
+    }
+
+    pub fn pattern_text(&self) -> String {
+        if self.pattern_edit.is_null() { String::new() } else { crate::dialogs::get_text(self.pattern_edit) }
     }
 
     /// The colors of the filter box (WM_CTLCOLOREDIT with its HWND).
@@ -1329,10 +1383,14 @@ impl Explorer {
     /// EN_CHANGE of the filter box. An empty box shows the tree again at once.
     /// true = the app starts the debounce timer.
     pub fn filter_edited(&mut self) -> bool {
-        if self.filter_text().trim().is_empty() {
+        let text = self.filter_text();
+        if if self.text.on { text.is_empty() } else { text.trim().is_empty() } {
             self.end_filter();
             false
         } else {
+            if self.text.on {
+                self.stop_text();
+            }
             true
         }
     }
@@ -1350,6 +1408,7 @@ impl Explorer {
         // An answer in flight is now stale.
         self.filter.seq = self.filter.seq.wrapping_add(1);
         self.filter.query.clear();
+        self.stop_text();
         if !self.filter.active {
             return;
         }
@@ -1357,11 +1416,7 @@ impl Explorer {
         let had_focus = !self.results.is_null() && unsafe { GetFocus() } == self.results;
         self.filter.active = false;
         self.sync_views();
-        if !self.results.is_null() {
-            unsafe { SendMessageW(self.results, TVM_DELETEITEM, 0, TVI_ROOT) };
-        }
-        self.filter.rows.clear();
-        self.filter.note = None;
+        self.clear_rows();
         if had_focus {
             unsafe { SetFocus(self.filter_edit) };
         }
@@ -1437,7 +1492,7 @@ impl Explorer {
     fn filter_list_changed(&mut self) {
         self.filter.epoch = self.filter.epoch.wrapping_add(1);
         self.filter.files = None;
-        if self.filter.active && !self.editing_row() {
+        if self.filter.active && !self.text.on && !self.editing_row() {
             self.filter.seq = self.filter.seq.wrapping_add(1);
             self.spawn_filter();
         }
@@ -1455,7 +1510,7 @@ impl Explorer {
                 self.filter.files = Some(files);
             }
         }
-        if !self.filter.active {
+        if !self.filter.active || self.text.on {
             return;
         }
         if !filter_applies(self.gen, self.filter.seq, r.gen, r.seq) {
@@ -1523,7 +1578,7 @@ impl Explorer {
         }
         unsafe {
             if SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_CARET as usize, 0) == 0 {
-                let first = SendMessageW(self.results, TVM_GETNEXTITEM, TVGN_ROOT as usize, 0);
+                let first = self.first_result();
                 if first != 0 {
                     SendMessageW(self.results, TVM_SELECTITEM, TVGN_CARET as usize, first);
                 }
@@ -1545,7 +1600,7 @@ impl Explorer {
 
     /// `h` is a control of the pane: the tree, the filter view, the box, or one of their children.
     pub fn owns(&self, h: HWND) -> bool {
-        !h.is_null() && [self.hwnd, self.results, self.filter_edit].iter().any(|&c| !c.is_null() && (c == h || unsafe { IsChild(c, h) } != 0))
+        !h.is_null() && [self.hwnd, self.results, self.filter_edit, self.pattern_edit].iter().any(|&c| !c.is_null() && (c == h || unsafe { IsChild(c, h) } != 0))
     }
 
     /// `h` is the tree or the filter view itself (not a label editor or the box).
@@ -1585,6 +1640,11 @@ impl Explorer {
 
     /// The row under the pointer, its item and the hit flags.
     fn row_at_cursor(&self) -> Option<(usize, HTREEITEM, u32)> {
+        self.item_under_cursor().and_then(|(item, flags)| self.row_of(item).map(|r| (r, item, flags)))
+    }
+
+    /// The item of the filter view under the pointer and the hit flags.
+    fn item_under_cursor(&self) -> Option<(HTREEITEM, u32)> {
         let pos = unsafe { GetMessagePos() };
         let mut pt = POINT { x: (pos & 0xFFFF) as i16 as i32, y: ((pos >> 16) & 0xFFFF) as i16 as i32 };
         unsafe { ScreenToClient(self.results, &mut pt) };
@@ -1593,7 +1653,7 @@ impl Explorer {
         if ht.flags & (TVHT_ONITEM | TVHT_ONITEMINDENT | TVHT_ONITEMRIGHT) == 0 {
             return None;
         }
-        self.row_of(item).map(|r| (r, item, ht.flags))
+        (item != 0).then_some((item, ht.flags))
     }
 
     /// A label of the filter view is being edited.
@@ -1603,6 +1663,11 @@ impl Explorer {
 
     /// A WM_NOTIFY from the filter view. Rows act like file items of the tree.
     fn notify_results(&mut self, lparam: LPARAM) -> (LRESULT, Option<Action>) {
+        if self.text.on {
+            if let Some(r) = self.notify_text(lparam) {
+                return r;
+            }
+        }
         let hdr = unsafe { &*(lparam as *const NMHDR) };
         match hdr.code {
             NM_CLICK => match self.row_at_cursor() {
@@ -1686,13 +1751,14 @@ impl Explorer {
             let (mut x, mut y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
             let keyboard = lparam == -1;
             let row = if keyboard {
-                self.selected_row()
+                self.selected_row().or_else(|| self.selected_hit_file())
             } else {
-                let r = self.row_at_cursor().map(|(r, item, _)| (r, item));
-                if let Some((_, item)) = r {
+                let r = self.item_under_cursor();
+                if let Some((item, _)) = r {
                     SendMessageW(self.results, TVM_SELECTITEM, TVGN_CARET as usize, item);
                 }
-                r
+                // On a match: the menu of its file.
+                r.and_then(|(item, _)| self.row_of(item).map(|row| (row, item)).or_else(|| self.selected_hit_file()))
             };
             if keyboard {
                 let mut pt = match row {
@@ -1735,7 +1801,9 @@ impl Explorer {
             let item = self.row_item(row);
             let rel = self.root.as_deref().and_then(|r| relative_path(r, new)).unwrap_or_else(|| name.clone()).replace('\\', "/");
             self.filter.rows[row] = new.clone();
-            if item != 0 {
+            if self.text.on {
+                self.rename_result(row, rel);
+            } else if item != 0 {
                 let image = self.icon(Kind::File, &name, false);
                 let mut text = wide(&filter_label(&rel));
                 let it = TVITEMW { mask: TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_HANDLE, hItem: item, pszText: text.as_mut_ptr(), iImage: image, iSelectedImage: image, ..Default::default() };
@@ -1821,12 +1889,15 @@ fn insert_row(tv: HWND, label: &str, image: i32, param: isize) -> HTREEITEM {
     unsafe { SendMessageW(tv, TVM_INSERTITEMW, 0, &ins as *const _ as isize) }
 }
 
-/// The window class of the filter box: EDIT under its own name, so a script
+/// The ids of the tooltips of the Match case and Regex switches.
+const TOGGLE_TIPS: [usize; 2] = [1, 2];
+
+/// The window class of a box of the pane: EDIT under its own name, so a script
 /// (and the UI tests) that looks for the editor's "Edit" never finds the box.
-fn filter_class() -> Vec<u16> {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    let name = wide("RENotepadFilterEdit");
-    ONCE.call_once(|| unsafe {
+/// A second call does nothing: Windows refuses a class that exists.
+fn box_class(name: &str) -> Vec<u16> {
+    let name = wide(name);
+    unsafe {
         let mut wc: WNDCLASSEXW = std::mem::zeroed();
         wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
         let edit = wide("EDIT");
@@ -1837,7 +1908,7 @@ fn filter_class() -> Vec<u16> {
             wc.lpszClassName = name.as_ptr();
             RegisterClassExW(&wc);
         }
-    });
+    }
     name
 }
 
@@ -1853,19 +1924,29 @@ unsafe fn ime_composing(hwnd: HWND) -> bool {
     len > 0
 }
 
-/// The filter box's keys: Esc, Down and Enter go to the app (WM_FOLDER_FILTER_KEY).
+/// The keys of the two boxes that the app acts on (WM_FOLDER_FILTER_KEY).
 unsafe extern "system" fn filter_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, parent: usize) -> LRESULT {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
+    let ask = |vk: u16| SendMessageW(parent as HWND, WM_FOLDER_FILTER_KEY, vk as usize, hwnd as isize) != 0;
     match msg {
         WM_KEYDOWN => {
             let vk = wp as u16;
             if (vk == VK_ESCAPE || vk == VK_DOWN || vk == VK_RETURN) && !ime_composing(hwnd) {
-                SendMessageW(parent as HWND, WM_FOLDER_FILTER_KEY, vk as usize, 0);
+                ask(vk);
+                return 0;
+            }
+            if vk == VK_TAB && !ime_composing(hwnd) && ask(vk) {
                 return 0;
             }
         }
+        WM_SYSKEYDOWN if (wp == b'C' as usize || wp == b'R' as usize) && GetKeyState(VK_CONTROL as i32) >= 0 && ask(wp as u16) => {
+            // Its WM_SYSCHAR waits already, and would look for a menu.
+            let mut m: MSG = std::mem::zeroed();
+            PeekMessageW(&mut m, hwnd, WM_SYSCHAR, WM_SYSCHAR, PM_REMOVE);
+            return 0;
+        }
         // A single-line EDIT beeps at these characters.
-        WM_CHAR if wp == 0x1B || wp == 0x0D => return 0,
+        WM_CHAR if wp == 0x1B || wp == 0x0D || wp == 0x09 => return 0,
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wp, lp)
@@ -1920,11 +2001,17 @@ pub fn visible(name: &str, attributes: u32, show_hidden: bool) -> bool {
 
 /// Explorer order: folders first, then files, each by StrCmpLogicalW ("file2" before "file10").
 pub fn sort_entries(v: &mut [Entry]) {
-    v.sort_by_cached_key(|e| (!e.dir, LogicalKey(wide(&e.name))));
+    v.sort_by_cached_key(|e| (!e.dir, LogicalKey::new(&e.name)));
 }
 
 #[derive(PartialEq, Eq)]
-struct LogicalKey(Vec<u16>);
+pub(crate) struct LogicalKey(Vec<u16>);
+
+impl LogicalKey {
+    pub(crate) fn new(name: &str) -> LogicalKey {
+        LogicalKey(wide(name))
+    }
+}
 
 impl PartialOrd for LogicalKey {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {

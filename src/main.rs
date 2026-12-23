@@ -21,6 +21,7 @@ mod dragdrop;
 mod editorconfig;
 mod encoding;
 mod explorer;
+mod file_search;
 mod filedlg;
 mod frontmatter;
 mod gate;

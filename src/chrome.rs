@@ -79,10 +79,62 @@ const GLYPH_NEW_FOLDER: u16 = 0xE8F4;
 const GLYPH_COLLAPSE_ALL: u16 = 0xE73F;
 const GLYPH_MORE: u16 = 0xE712;
 const GLYPH_SEARCH: u16 = 0xE721;
+const GLYPH_FILTER: u16 = 0xE71C;
 /// Sidebar header height at 96 DPI.
 pub const PANE_HDR_H: i32 = 28;
 /// Height of the filter row under the sidebar header at 96 DPI.
 pub const PANE_FILTER_H: i32 = 36;
+/// Height of the row above the filter box that switches between names and text, at 96 DPI.
+const PANE_SWITCH_H: i32 = 28;
+
+/// A part of the switch row of the folder pane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaneSwitch {
+    /// The box looks for file names.
+    Names,
+    /// The box looks for text in the files.
+    Text,
+    /// Match case and Regex, in text mode only.
+    Case,
+    Regex,
+}
+
+/// What the switch row shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SwitchLook {
+    pub text: bool,
+    pub case: bool,
+    pub regex: bool,
+    pub hover: Option<PaneSwitch>,
+}
+
+/// One paint code for both targets: the glass surface, and a GDI back buffer.
+enum Canvas<'a> {
+    Glass(&'a mut theme::GlassSurface),
+    Gdi(HDC),
+}
+
+impl Canvas<'_> {
+    fn fill(&mut self, r: &RECT, color: u32) {
+        match self {
+            Canvas::Glass(g) => g.fill_alpha(r, color, 255),
+            Canvas::Gdi(dc) => theme::fill(*dc, r, color),
+        }
+    }
+    fn round(&mut self, r: RECT, radius: i32, color: u32, under: u32) {
+        match self {
+            Canvas::Glass(g) => g.round_rect_alpha(r, radius, false, color, 255),
+            Canvas::Gdi(dc) => theme::round_rect(*dc, r, radius, false, color, under),
+        }
+    }
+    fn text(&mut self, font: HFONT, s: &str, r: &RECT, color: u32) {
+        let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+        match self {
+            Canvas::Glass(g) => glass_text(g, font, s, r, color, flags),
+            Canvas::Gdi(dc) => text(*dc, font, s, r, color, flags),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneHeaderBtn {
@@ -282,10 +334,12 @@ pub struct Chrome {
     glass_chrome: theme::GlassCache,
     glass_pane: theme::GlassCache,
     glass_filter: theme::GlassCache,
+    glass_switch: theme::GlassCache,
     /// Cached non-glass back buffers (Solid backdrop), reused across paints.
     back_chrome: GdiBackBuffer,
     back_pane: GdiBackBuffer,
     back_filter: GdiBackBuffer,
+    back_switch: GdiBackBuffer,
     /// Subtle dot on the settings gear when an update is available; cleared once settings is opened.
     pub update_dot: bool,
     first_tab: usize,
@@ -483,9 +537,11 @@ impl Chrome {
             glass_chrome: theme::GlassCache::empty(),
             glass_pane: theme::GlassCache::empty(),
             glass_filter: theme::GlassCache::empty(),
+            glass_switch: theme::GlassCache::empty(),
             back_chrome: GdiBackBuffer::empty(),
             back_pane: GdiBackBuffer::empty(),
             back_filter: GdiBackBuffer::empty(),
+            back_switch: GdiBackBuffer::empty(),
             update_dot: false,
             first_tab: 0,
         }
@@ -507,6 +563,7 @@ impl Chrome {
         self.glass_chrome.release();
         self.glass_pane.release();
         self.glass_filter.release();
+        self.glass_switch.release();
         unsafe {
             for f in [self.menu_font, self.tab_font, self.glyph_10, self.glyph_12, self.glyph_16] {
                 if !f.is_null() {
@@ -574,7 +631,8 @@ impl Chrome {
         self.glass_chrome.release();
         self.glass_pane.release();
         self.glass_filter.release();
-        unsafe { self.back_chrome.release(); self.back_pane.release(); self.back_filter.release(); }
+        self.glass_switch.release();
+        unsafe { self.back_chrome.release(); self.back_pane.release(); self.back_filter.release(); self.back_switch.release(); }
     }
 
     /// Strip + menu bar + the seam under it: where the editor starts.
@@ -1216,6 +1274,87 @@ impl Chrome {
         self.s(PANE_FILTER_H)
     }
 
+    pub fn pane_switch_height(&self) -> i32 {
+        self.s(PANE_SWITCH_H)
+    }
+
+    /// The parts of the switch row. The last two show in text mode only, but the
+    /// first two keep their place in both modes.
+    pub fn pane_switch_parts(&self, row: &RECT) -> [(PaneSwitch, RECT); 4] {
+        let (pad, gap, tw) = (self.s(8), self.s(2), self.s(26));
+        let (top, bottom) = (row.top + self.s(4), (row.bottom - self.s(1)).max(row.top + self.s(4)));
+        let left = row.left + pad;
+        let right = (row.right - pad).max(left);
+        let toggles = (right - 2 * tw - gap).max(left);
+        let w = ((toggles - self.s(6) - left - gap) / 2).clamp(0, self.s(100));
+        [
+            (PaneSwitch::Names, rect(left, top, left + w, bottom)),
+            (PaneSwitch::Text, rect(left + w + gap, top, left + 2 * w + gap, bottom)),
+            (PaneSwitch::Case, rect(toggles, top, (toggles + tw).min(right), bottom)),
+            (PaneSwitch::Regex, rect((right - tw).max(toggles), top, right, bottom)),
+        ]
+    }
+
+    pub fn pane_switch_hit(&self, row: &RECT, text: bool, x: i32, y: i32) -> Option<PaneSwitch> {
+        let shows = |p: PaneSwitch| text || matches!(p, PaneSwitch::Names | PaneSwitch::Text);
+        self.pane_switch_parts(row).into_iter().find(|&(p, r)| shows(p) && contains(&r, x, y)).map(|(p, _)| p)
+    }
+
+    fn draw_pane_switch(&self, c: &mut Canvas, local: &RECT, look: SwitchLook) {
+        let p = theme::palette();
+        let tr = crate::i18n::tr();
+        c.fill(local, p.surface);
+        for (part, r) in self.pane_switch_parts(local) {
+            let (label, on) = match part {
+                PaneSwitch::Names => (tr.explorer_mode_names, !look.text),
+                PaneSwitch::Text => (tr.explorer_mode_text, look.text),
+                PaneSwitch::Case => ("Aa", look.case),
+                PaneSwitch::Regex => (".*", look.regex),
+            };
+            let toggle = matches!(part, PaneSwitch::Case | PaneSwitch::Regex);
+            if r.right <= r.left || (toggle && !look.text) {
+                continue;
+            }
+            if on || look.hover == Some(part) {
+                c.round(r, self.s(4), p.hover, p.surface);
+            }
+            if on && !toggle {
+                c.fill(&rect(r.left + self.s(8), r.bottom - self.s(2), (r.right - self.s(8)).max(r.left + self.s(8)), r.bottom), p.accent);
+            }
+            let color = if on && toggle { p.accent } else if on || look.hover == Some(part) { p.text } else { p.text_secondary };
+            c.text(self.tab_font, label, &r, color);
+        }
+    }
+
+    /// The switch between file names and text, with Match case and Regex at the right.
+    pub fn paint_pane_switch(&mut self, hdc: HDC, row: &RECT, look: SwitchLook) {
+        let (w, h) = (row.right - row.left, row.bottom - row.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let local = rect(0, 0, w, h);
+        if theme::has_backdrop() {
+            let mut cache = std::mem::replace(&mut self.glass_switch, theme::GlassCache::empty());
+            let drawn = cache.acquire(hdc, w, h).map(|glass| {
+                self.draw_pane_switch(&mut Canvas::Glass(glass), &local, look);
+                glass.blit_to(hdc, row.left, row.top);
+            });
+            self.glass_switch = cache;
+            if drawn.is_some() {
+                return;
+            }
+        }
+        unsafe {
+            let mem = self.back_switch.ensure(hdc, w, h);
+            if mem.is_null() {
+                return;
+            }
+            SetBkMode(mem, TRANSPARENT as i32);
+            self.draw_pane_switch(&mut Canvas::Gdi(mem), &local, look);
+            BitBlt(hdc, row.left, row.top, w, h, mem, 0, 0, SRCCOPY);
+        }
+    }
+
     /// The parts of the filter row: the drawn box, the place of the EDIT control,
     /// and the clear button at the right end of the box.
     pub fn pane_filter_parts(&self, row: &RECT) -> (RECT, RECT, RECT) {
@@ -1233,8 +1372,9 @@ impl Chrome {
 
     /// The filter row: a rounded box with a search glyph, an accent line when it
     /// has the focus, and a clear button when it holds text. The EDIT control
-    /// paints the text over it.
-    pub fn paint_pane_filter(&mut self, hdc: HDC, row: &RECT, has_text: bool, focused: bool) {
+    /// paints the text over it. pattern: the box of the file names of a text search.
+    pub fn paint_pane_filter(&mut self, hdc: HDC, row: &RECT, has_text: bool, focused: bool, pattern: bool) {
+        let icon = if pattern { GLYPH_FILTER } else { GLYPH_SEARCH };
         let w = row.right - row.left;
         let h = row.bottom - row.top;
         if w <= 0 || h <= 0 {
@@ -1259,7 +1399,7 @@ impl Chrome {
                     if focused {
                         glass.fill_alpha(&accent, p.accent, 255);
                     }
-                    glass_glyph(glass, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                    glass_glyph(glass, self.glyph_12, icon, &search, p.text_secondary);
                     if has_text {
                         glass_glyph(glass, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
                     }
@@ -1284,7 +1424,7 @@ impl Chrome {
                 if focused {
                     theme::fill(mem, &accent, p.accent);
                 }
-                glyph(mem, self.glyph_12, GLYPH_SEARCH, &search, p.text_secondary);
+                glyph(mem, self.glyph_12, icon, &search, p.text_secondary);
                 if has_text {
                     glyph(mem, self.glyph_10, GLYPH_CLOSE, &clear, p.text_secondary);
                 }
@@ -1536,6 +1676,22 @@ mod tests {
         let c = Chrome::new(96);
         let (bx, edit, clear) = c.pane_filter_parts(&rect(0, 0, 20, c.pane_filter_height()));
         assert!(bx.right >= bx.left && edit.right >= edit.left && clear.right >= clear.left);
+    }
+
+    #[test]
+    fn pane_switch_fits_and_shows_its_toggles_in_text_mode_only() {
+        for (dpi, w) in [(96, 160), (96, 240), (192, 480), (96, 20)] {
+            let c = Chrome::new(dpi);
+            let row = rect(0, 10, w, 10 + c.pane_switch_height());
+            let parts = c.pane_switch_parts(&row);
+            assert!(parts.iter().all(|(_, r)| r.left <= r.right && r.right <= row.right && r.bottom <= row.bottom), "{dpi} {w}");
+            assert!(w < 100 || parts.windows(2).all(|p| p[0].1.right <= p[1].1.left && p[1].1.left < p[1].1.right), "{dpi} {w}");
+        }
+        let c = Chrome::new(96);
+        let row = rect(0, 0, 240, c.pane_switch_height());
+        assert_eq!(c.pane_switch_hit(&row, true, 225, 14), Some(PaneSwitch::Regex));
+        assert_eq!(c.pane_switch_hit(&row, false, 225, 14), None);
+        assert_eq!(c.pane_switch_hit(&row, false, 20, 14), Some(PaneSwitch::Names));
     }
 
     #[test]
