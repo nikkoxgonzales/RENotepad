@@ -19,7 +19,6 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) { throw 'This chan
 # No test hook, and a console as a user has it.
 Get-ChildItem Env: | Where-Object Name -match '^(RENOTEPAD_|CI$|NO_COLOR$|TF_BUILD$)' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 Add-Type -Path "$PSScriptRoot\install_scripts_lib.cs"
-$script:failed = $false
 $repoDir = (Resolve-Path "$PSScriptRoot\..\..").Path
 $work = "$env:RUNNER_TEMP\clean-windows"; New-Item -ItemType Directory $work | Out-Null
 $appDir = "$env:LOCALAPPDATA\Programs\RENotepad"; $app = "$appDir\RENotepad.exe"
@@ -28,7 +27,16 @@ $draft = "Not saved yet: caf$([char]0xE9), $([char]0x4E2D)$([char]0x6587)"
 $ps51 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $ps7 = (Get-Process -Id $PID).Path
 $crlf = "$([char]13)$([char]10)"
 
-function T($name, $got, $want) { Check "[$sh] $name" $got $want }
+$fails = New-Object Collections.Generic.List[string]
+# The line of a check goes to the host: in the output it becomes a part of the
+# value that a function returns, and nobody sees it.
+function T($name, $got, $want) { $line = Check "[$sh] $name" $got $want; Write-Host $line; if ($line -notlike 'PASS *') { $fails.Add($line) } }
+# One part of the test. An error in it is a FAIL, and the next part still runs.
+function Part($name, [scriptblock]$body) {
+  Write-Host "---- [$sh] $name"
+  try { . $body } catch { $line = "FAIL [$sh] $name stopped at line $($_.InvocationInfo.ScriptLineNumber): $_"; Write-Host $line; $fails.Add($line) }
+  Close-Apps
+}
 function Hash($f) { if (Test-Path $f) { (Get-FileHash $f).Hash } else { 'no file' } }
 function User-Path {
   $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
@@ -59,8 +67,25 @@ function Start-Installed {
   $p = Start-Process $app -PassThru; $env:Path = $path
   $w = Wait-Top $p.Id 'RENotepad' $null; Start-Sleep 2; $p, $w
 }
+# What the console of the updater shows. The last text of it is its log.
+$tool = "$work\tool.exe"
+& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$tool" "$PSScriptRoot\install_scripts_tool.cs"
+if ($LASTEXITCODE) { throw 'csc failed' }
+function Read-Console($id) {
+  Remove-Item "$work\now.txt" -ErrorAction SilentlyContinue
+  Start-Process $tool 'dump', $id, "$work\now.txt" -Wait
+  if ((Test-Path "$work\now.txt") -and (Get-Content "$work\now.txt").Count -gt 1) { Copy-Item "$work\now.txt" "$work\console.txt" -Force }
+}
+function Running($p) { if ($p -isnot [Diagnostics.Process]) { "no process: $p" } elseif ($p.HasExited) { 'it closed' } else { Hash $p.Path } }
+function Draft-In($w) { if ($w -is [IntPtr] -and $w -ne [IntPtr]::Zero) { Text ([Q]::VisibleEdit($w)) } else { 'no window' } }
+# This build is there, also when the part before failed.
+function Have-New {
+  Close-Apps
+  if ((Hash $app) -ne $newHash) { Write-Host '    | this build comes from its setup'; Start-Process $setup.FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER' -Wait }
+}
 # Settings > Check for updates, then Update now. Returns the app that the script starts.
 function Update-InApp($p, $w) {
+  $server.Log.Clear()
   Cmd $w 49
   $dlg = Wait-Top $p.Id 'RENotepadDialog' 'Update available'
   T 'the app offers the update' ($dlg -ne [IntPtr]::Zero) $true
@@ -70,13 +95,18 @@ function Update-InApp($p, $w) {
   $ask = Wait-Top $p.Id 'RENotepadDialog' $null
   T 'the app asks about the unsaved text' ($ask -ne [IntPtr]::Zero) $true
   Cmd $ask 7
-  $shells = @{}
+  $shells = @{}; $found = $null
   for ($i = 0; $i -lt 900; $i++) {
     Start-Sleep -Milliseconds 100
-    Get-Process pwsh, powershell -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $p.StartTime -and $_.Id -ne $PID } | ForEach-Object { $shells[$_.Name] = 1 }
+    Get-Process pwsh, powershell -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $p.StartTime -and $_.Id -ne $PID } | ForEach-Object { $shells[$_.Name] = 1; if ($i % 5 -eq 0) { Read-Console $_.Id } }
     $n = Get-Process RENotepad -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app -and $_.Id -ne $p.Id } | Select-Object -First 1
-    if ($n) { T 'the updater ran in' ($shells.Keys -join ',') $(if ($sh -eq '7') { 'pwsh' } else { 'powershell' }); $h = Wait-Top $n.Id 'RENotepad' $null; Start-Sleep 3; return $n, $h }
+    if ($n) { $found = $n; break }
   }
+  T 'the updater ran in' ($shells.Keys -join ',') $(if ($sh -eq '7') { 'pwsh' } else { 'powershell' })
+  Write-Host '    the console of the updater:'; Get-Content "$work\console.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    | $_" }
+  Remove-Item "$work\console.txt" -ErrorAction SilentlyContinue
+  Write-Host '    what the server got:'; @($server.Log) | ForEach-Object { Write-Host "    | $_" }
+  if ($found) { $h = Wait-Top $found.Id 'RENotepad' $null; Start-Sleep 3; $found, $h }
 }
 function Close-Apps {
   Get-Process RENotepad -ErrorAction SilentlyContinue | Where-Object Path -eq $app | ForEach-Object {
@@ -131,69 +161,82 @@ if (-not (Get-Content "$repoDir\README.md" -Raw).Contains($readme)) { throw 'REA
 try {
   foreach ($sh in '7', '5.1') {
     $shell = if ($sh -eq '7') { $ps7 } else { $ps51 }
-    "---- PowerShell $sh"
-    T 'start: no trace of the app' ((@(Traces) + @(Links)) -join ',') ''
     # A PATH as a new Windows has it, with a variable in it.
     $path0 = 'ExpandString %USERPROFILE%\AppData\Local\Microsoft\WindowsApps;'
-    Set-ItemProperty HKCU:\Environment Path $path0.Substring(13) -Type ExpandString
     $path1 = "$($path0.TrimEnd(';'));$appDir"
 
-    Local-GitHub $false
-    T 'v0.28.0: install.ps1 exit code' (In-Shell $shell "& '$work\old-install.ps1' -Version 0.28.0 -NoPath") 0
-    T 'v0.28.0: exe' (Hash $app) $old
+    Part 'v0.28.0 with its own install.ps1' {
+      T 'start: no trace of the app' ((@(Traces) + @(Links)) -join ',') ''
+      Set-ItemProperty HKCU:\Environment Path $path0.Substring(13) -Type ExpandString
+      Local-GitHub $false
+      T 'v0.28.0: install.ps1 exit code' (In-Shell $shell "& '$work\old-install.ps1' -Version 0.28.0 -NoPath") 0
+      T 'v0.28.0: exe' (Hash $app) $old
+    }
 
-    Local-GitHub $true; $server.Latest = $tag
-    $p, $w = Start-Installed; Cmd $w 67; Type-Text ([Q]::VisibleEdit($w)) $draft # Settings > autosave on
-    $p, $w = Update-InApp $p $w
-    T 'updated by the updater of v0.28.0: the new version runs' ($null -ne $p) $true
-    if ($p) { T 'with the unsaved text' (Text ([Q]::VisibleEdit($w))) $draft }
-    Start-Sleep 3; Check-New $path0
+    Part 'the updater of v0.28.0' {
+      Local-GitHub $true; $server.Latest = $tag
+      $p, $w = Start-Installed; Cmd $w 67; Type-Text ([Q]::VisibleEdit($w)) $draft # Settings > autosave on
+      $p, $w = Update-InApp $p $w
+      T 'updated by the updater of v0.28.0: the new version runs' (Running $p) $newHash
+      T 'with the unsaved text' (Draft-In $w) $draft
+      Start-Sleep 3; Check-New $path0
+    }
 
-    # This build's own updater script.
-    Close-Apps; $server.Latest = 'v99.0.0'; $server.Log.Clear()
-    $p, $w = Start-Installed; T 'the text is there after a restart' (Text ([Q]::VisibleEdit($w))) $draft
-    $p, $w = Update-InApp $p $w
-    T 'updated by the new updater: the app runs' ($null -ne $p) $true
-    if ($p) { T 'with the unsaved text' (Text ([Q]::VisibleEdit($w))) $draft }
-    T 'it downloaded the release' (@($server.Log -like 'GET *blob/v99.0.0/*').Count) 2
-    Start-Sleep 5; Check-New $path0
-    T 'no updater console stays' (@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*renotepad-update-*' }).Count) 0
+    Part 'the updater of this build' {
+      Have-New; $server.Latest = 'v99.0.0'
+      $p, $w = Start-Installed; T 'the text is there after a restart' (Draft-In $w) $draft
+      $p, $w = Update-InApp $p $w
+      T 'updated by the new updater: the app runs' (Running $p) $newHash
+      T 'with the unsaved text' (Draft-In $w) $draft
+      T 'it downloaded the release' (@($server.Log -like 'GET *blob/v99.0.0/*').Count) 2
+      Start-Sleep 5; Check-New $path0
+      T 'no updater console stays' (@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*renotepad-update-*' }).Count) 0
+    }
 
-    # The update with install.ps1, over v0.28.0 and an open app.
-    Close-Apps; $server.Latest = $tag
-    $x = Start-Process "$work\old-setup.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/MERGETASKS=desktopicon,editwith' -PassThru -Wait
-    T 'v0.28.0 again' "$($x.ExitCode) $(Hash $app)" "0 $old"
-    $p, $w = Start-Installed
-    T 'install.ps1 as the update: exit code' (In-Shell $shell $readme) 0
-    Check-New $path1
-    T 'the open app stays, with its text' $(if (-not $p.HasExited) { Text ([Q]::VisibleEdit($w)) }) $draft
-    T 'it keeps the desktop shortcut' ((Links) -join ',') 'Programs,Desktop'
-    T 'install.ps1 again: exit code' (In-Shell $shell $readme) 0
-    Check-New $path1; Close-Apps
+    Part 'install.ps1 as the update, over v0.28.0 and an open app' {
+      Close-Apps; $server.Latest = $tag
+      $x = Start-Process "$work\old-setup.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/MERGETASKS=desktopicon,editwith' -PassThru -Wait
+      T 'v0.28.0 again' "$($x.ExitCode) $(Hash $app)" "0 $old"
+      $p, $w = Start-Installed
+      T 'install.ps1 as the update: exit code' (In-Shell $shell $readme) 0
+      Check-New $path1
+      T 'the open app stays, with its text' $(if (-not $p.HasExited) { Draft-In $w }) $draft
+      T 'it keeps the desktop shortcut' ((Links) -join ',') 'Programs,Desktop'
+      T 'install.ps1 again: exit code' (In-Shell $shell $readme) 0
+      Check-New $path1
+    }
 
-    T 'uninstall command: exit code' (In-Cmd $blocks[0]) 0
-    Check-Uninstalled $path1
-    T 'the unsaved text stays' (@(Get-ChildItem "$env:LOCALAPPDATA\RENotepad" -Recurse -File).Count -gt 0) $true
+    Part 'uninstall, and a fresh install' {
+      Have-New
+      T 'uninstall command: exit code' (In-Cmd $blocks[0]) 0
+      Check-Uninstalled $path1
+      T 'the unsaved text stays' (@(Get-ChildItem "$env:LOCALAPPDATA\RENotepad" -Recurse -File).Count -gt 0) $true
+      T 'fresh install: exit code' (In-Shell $shell $readme) 0
+      Check-New $path1; T 'Start menu shortcut' ((Links) -join ',') 'Programs'
+      $byName = '$env:Path = [Environment]::GetEnvironmentVariable("Path", "User"); if ((Get-Command RENotepad).Source -ne "' + $app + '") { exit 1 }'
+      T 'RENotepad starts by name in a new terminal' (In-Shell $shell $byName) 0
+      $p, $w = Start-Installed; T 'the new install finds the unsaved text' (Draft-In $w) $draft
+    }
 
-    T 'fresh install: exit code' (In-Shell $shell $readme) 0
-    Check-New $path1; T 'Start menu shortcut' ((Links) -join ',') 'Programs'
-    $byName = '$env:Path = [Environment]::GetEnvironmentVariable("Path", "User"); if ((Get-Command RENotepad).Source -ne "' + $app + '") { exit 1 }'
-    T 'RENotepad starts by name in a new terminal' (In-Shell $shell $byName) 0
-    $p, $w = Start-Installed; T 'the new install finds the unsaved text' (Text ([Q]::VisibleEdit($w))) $draft; Close-Apps
-    T 'uninstall command: exit code' (In-Cmd $blocks[0]) 0
-    Check-Uninstalled $path1
-    T 'the PowerShell block of the page: exit code' (In-Shell $shell $blocks[2]) 0
-    T 'settings and open tabs are gone' ((Test-Path 'HKCU:\Software\RENotepad') -or (Test-Path "$env:LOCALAPPDATA\RENotepad")) $false
+    Part 'uninstall, and the settings' {
+      Have-New
+      T 'uninstall command: exit code' (In-Cmd $blocks[0]) 0
+      Check-Uninstalled $path1
+      T 'the PowerShell block of the page: exit code' (In-Shell $shell $blocks[2]) 0
+      T 'settings and open tabs are gone' ((Test-Path 'HKCU:\Software\RENotepad') -or (Test-Path "$env:LOCALAPPDATA\RENotepad")) $false
+    }
   }
   $sh = 'all users'
-  $x = Start-Process $setup.FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/ALLUSERS' -PassThru -Wait
-  T 'install' "$($x.ExitCode) $(Hash "$env:ProgramFiles\RENotepad\RENotepad.exe")" "0 $newHash"
-  T 'uninstall command: exit code' (In-Cmd $blocks[1]) 0
-  T 'folder' (Test-Path "$env:ProgramFiles\RENotepad") $false; T 'registry and shortcuts' ((@(Traces 'HKLM') + @(Traces) + @(Links)) -join ',') ''
+  Part 'an install for all users' {
+    $x = Start-Process $setup.FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/ALLUSERS' -PassThru -Wait
+    T 'install' "$($x.ExitCode) $(Hash "$env:ProgramFiles\RENotepad\RENotepad.exe")" "0 $newHash"
+    T 'uninstall command: exit code' (In-Cmd $blocks[1]) 0
+    T 'folder' (Test-Path "$env:ProgramFiles\RENotepad") $false; T 'registry and shortcuts' ((@(Traces 'HKLM') + @(Traces) + @(Links)) -join ',') ''
+  }
 } finally {
   Local-GitHub $false; $server.Stop()
   Remove-Item "Cert:\LocalMachine\Root\$($cert.Thumbprint)", "Cert:\LocalMachine\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
 }
-if ($script:failed) { exit 1 }
+if ($fails.Count) { "---- $($fails.Count) failed"; $fails; exit 1 }
 'ALL PASS'
 exit 0
