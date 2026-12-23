@@ -188,13 +188,16 @@ pub fn adopt_orphaned_sessions<F: Fn(u32) -> bool>(root: &Path, current_pid: u32
     let mut split = None;
     for cand in &candidate_dirs {
         let Some(snap) = load_snapshot_from(cand) else { continue };
+        // Another program can hold a draft for a moment. The whole session waits in its
+        // folder then, and a later start adopts it.
+        let Some(drafts) = read_drafts(cand, &snap) else { continue };
         let base = merged_tabs.len();
-        for t in &snap.tabs {
+        for (t, draft) in snap.tabs.iter().zip(drafts) {
             let id = (merged_tabs.len() + 1) as u64;
             let buffer_file = match &t.buffer_file {
-                Some(old_name) => {
+                Some(_) => {
                     let new_name = buffer_filename(id);
-                    if let Some(content) = read_buffer(cand, old_name) {
+                    if let Some(content) = draft {
                         buffers.push((new_name.clone(), content));
                     }
                     Some(new_name)
@@ -214,13 +217,25 @@ pub fn adopt_orphaned_sessions<F: Fn(u32) -> bool>(root: &Path, current_pid: u32
     let merged = SessionSnapshot { active_tab, tabs: merged_tabs, split };
     save_snapshot_to(&own, &merged, &buffers).ok()?;
     for d in &adopted_dirs {
-        if d.as_path() == root {
-            clear_session(root);
-        } else {
+        // The manifest goes first: a folder that stays in part is not adopted again.
+        clear_session(d);
+        if d.as_path() != root {
             let _ = std::fs::remove_dir_all(d);
         }
     }
     Some(merged)
+}
+
+/// The text of each tab's draft in `dir`. A draft whose file is gone is None. None for
+/// all of them when a file is there but cannot be read now.
+fn read_drafts(dir: &Path, snap: &SessionSnapshot) -> Option<Vec<Option<String>>> {
+    let read = |name: &str| match std::fs::read(dir.join(name)) {
+        // A damaged letter must not cost the rest of the draft.
+        Ok(b) => Some(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    };
+    snap.tabs.iter().map(|t| t.buffer_file.as_deref().map_or(Some(None), read)).collect()
 }
 
 /// Clear a leaf session directory and remove the directory itself. Callers

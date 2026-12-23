@@ -138,6 +138,53 @@ fn prop_a_damaged_session_is_safe_or_nothing() {
     });
 }
 
+/// Windows that ended without a close, some with a draft that another program holds.
+/// Each draft comes back one time: at the first start, or at the next one when it was held.
+#[test]
+fn prop_each_draft_of_a_dead_window_comes_back_one_time() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = std::env::temp_dir().join(format!("renotepad-drafts-{}", std::process::id()));
+    check(0x300D_0000, 25, &[], 0, 5, |c| {
+        let _ = std::fs::remove_dir_all(&root);
+        let (dead, first, second) = (3_000_000_000u32, 3_100_000_000u32, 3_200_000_000u32);
+        let windows = 1 + c.n(0) % 3;
+        let mut held = Vec::new();
+        let mut want: Vec<String> = Vec::new();
+        for win in 0..windows {
+            let dir = session::process_session_dir(&root, dead + win as u32);
+            let mut s = SessionSnapshot::default();
+            let mut drafts = Vec::new();
+            for id in 1..=1 + (c.n(1) >> win) as u64 % 3 {
+                let name = session::buffer_filename(id);
+                s.tabs.push(SessionTab {
+                    id, path: None, modified: true, encoding: Encoding::Utf8, caret: 0, sel_end: 0, first_visible_line: 0,
+                    buffer_file: Some(name.clone()), stamp: None, view: TabState::default(),
+                });
+                want.push(format!("draft {win}.{id}"));
+                drafts.push((name, format!("draft {win}.{id}")));
+            }
+            session::save_snapshot_to(&dir, &s, &drafts).map_err(|e| e.to_string())?;
+            if c.n(2) >> win & 1 == 1 {
+                let name = &drafts[c.n(3) % drafts.len()].0;
+                held.push(std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(name)).map_err(|e| e.to_string())?);
+            }
+        }
+        let mut got = Vec::new();
+        let mut take = |pid: u32, alive: u32| {
+            let dir = session::process_session_dir(&root, pid);
+            if let Some(s) = session::adopt_orphaned_sessions(&root, pid, |p| p == alive) {
+                got.extend(s.tabs.iter().filter_map(|t| session::read_buffer(&dir, t.buffer_file.as_deref()?)));
+            }
+        };
+        take(first, first);
+        drop(held);
+        take(second, first);
+        got.sort();
+        same("drafts", &got, &want)
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn prop_files_sent_to_the_open_window_arrive_whole_or_not_at_all() {
     check(0x3006_0000, 2000, &["C:\\a.txt", "\u{E9}", "\u{1F600}", " ", "x"], 8, 3, |c| {
