@@ -599,9 +599,9 @@ pub struct App {
     /// An editor, not a flag: a tab switch during a composition must not
     /// leave the other tabs plain.
     composing: HWND,
-    /// The last editor paint was colored.
+    /// The last editor paint had a layer that stays (`layers_on`).
     colored_painted: bool,
-    /// The line height and the y of the first visible line at the last colored paint.
+    /// The line height and the y of the first visible line at the last paint.
     paint_line: (i32, i32),
     /// Re-entrancy guard while the external-change reload prompt is open.
     prompting_reload: bool,
@@ -2364,7 +2364,7 @@ impl App {
                 SendMessageW(dst, EM_LINESCROLL, 0, (top_line - cur_top) as isize);
             }
             SendMessageW(dst, WM_SETREDRAW, 1, 0);
-            InvalidateRect(dst, std::ptr::null(), 1);
+            InvalidateRect(dst, std::ptr::null(), 0);
             if from_right {
                 SendMessageW(dst, EM_SETMODIFY, 1, 0);
             }
@@ -2794,7 +2794,7 @@ impl App {
         }
         self.follow_tab();
         // A save as, a rename or a load can move the tab into or out of a colored file type.
-        if self.overpaint_on() != self.colored_painted {
+        if self.layers_on() != self.colored_painted {
             unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
         }
     }
@@ -4147,13 +4147,15 @@ impl App {
                 }
             }
             self.layout();
+            // While it is hidden: a scroll of a shown editor moves the pixels of the tab
+            // before, which are still on the screen.
+            self.restore_top_line(saved_top);
             if self.view_split.is_markdown_live() {
                 ShowWindow(self.edit(), SW_SHOW);
                 if !self.preview().is_null() {
                     ShowWindow(self.preview(), SW_SHOW);
                 }
                 self.render_preview(self.cur);
-                self.restore_top_line(saved_top);
                 SetFocus(self.edit());
             } else {
                 ShowWindow(self.view(), SW_SHOW);
@@ -4163,7 +4165,6 @@ impl App {
                         ShowWindow(v, SW_SHOW);
                     }
                 }
-                self.restore_top_line(saved_top);
                 SetFocus(self.view());
             }
         }
@@ -7384,19 +7385,19 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             // The colored paint fills its own background in the memory bitmap.
             // An erase on the screen would show the bare background until the
             // BitBlt, 1 to 7 ms later: a flash at a high refresh rate.
-            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.overpaint_on() {
+            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
                 return 1;
+            }
+            if msg == WM_PAINT && a.buffered(hwnd) {
+                return a.paint_colored(hwnd);
             }
             // A key while the gray hint is the only layer: without a paint of the view.
             if msg == WM_CHAR && wparam >= 32 && QUIET.with(|q| q.get()) == 0 && hint::shown(hwnd) && IsWindowVisible(hwnd) != 0 && a.hint_alone(hwnd) {
                 return a.hint_key(hwnd, wparam, lparam);
             }
-            // Only these messages ask whether the tab gets colors: the paint and
+            // Only these messages ask whether the tab gets colors: the print and
             // the typing path send many queries to the control.
-            if (matches!(msg, WM_PAINT | WM_PRINTCLIENT) || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.overpaint_on() {
-                if msg == WM_PAINT {
-                    return a.paint_colored(hwnd);
-                }
+            if (msg == WM_PRINTCLIENT || (draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0)) && a.overpaint_on() {
                 // A paint into another DC (PrintWindow, WM_PRINT) gets the colors too.
                 if msg == WM_PRINTCLIENT && wparam != 0 {
                     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -7428,16 +7429,13 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                     return quiet(hwnd, msg, wparam, lparam);
                 }
             }
-        } else if (matches!(msg, WM_ERASEBKGND | WM_PAINT | WM_PRINTCLIENT) || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
+        } else if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd && a.buffered(hwnd) {
+            return 1;
+        } else if msg == WM_PAINT && a.buffered(hwnd) {
+            return a.paint_colored(hwnd);
+        } else if (msg == WM_PRINTCLIENT || draws_at_once(hwnd, msg, wparam)) && a.marks_for(hwnd) {
             // Another tab's editor in a split pane, or the split clone: the
-            // whitespace marks and arrows, double-buffered. A message that makes the
-            // control draw at once (typing in the clone) repaints it after.
-            if msg == WM_ERASEBKGND && WindowFromDC(wparam as HDC) == hwnd {
-                return 1;
-            }
-            if msg == WM_PAINT {
-                return a.paint_colored(hwnd);
-            }
+            // whitespace marks, the arrows and the hint.
             if msg == WM_PRINTCLIENT && wparam != 0 {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let mut rc: RECT = std::mem::zeroed();
@@ -7451,11 +7449,8 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 a.paint_hint(hwnd, wparam as HDC);
                 return r;
             }
-            if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {
-                let r = edit_messages(hwnd, msg, wparam, lparam);
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-                UpdateWindow(hwnd);
-                return r;
+            if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 && IsWindowVisible(hwnd) != 0 {
+                return quiet(hwnd, msg, wparam, lparam);
             }
         }
         watch_arrows = a.settings.show_arrows && draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0;

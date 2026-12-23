@@ -411,7 +411,7 @@ impl App {
             SendMessageW(e, EM_SETSEL, 0, 0);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, WM_SETREDRAW, 1, 0);
-            InvalidateRect(e, std::ptr::null(), 1);
+            InvalidateRect(e, std::ptr::null(), 0);
         }
         let def = self.default_indent();
         let d = self.doc_mut();
@@ -505,7 +505,7 @@ impl App {
             SendMessageW(e, EM_SETSEL, end, end as isize);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, WM_SETREDRAW, 1, 0);
-            InvalidateRect(e, std::ptr::null(), 1);
+            InvalidateRect(e, std::ptr::null(), 0);
         }
         let def = self.default_indent();
         let d = self.doc_mut();
