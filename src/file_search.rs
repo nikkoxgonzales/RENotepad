@@ -81,6 +81,8 @@ pub struct Done {
 
 // ---------------------------------------------------------------- matching
 
+// One for each search, and never in a list: a box would only add a step to each file.
+#[allow(clippy::large_enum_variant)]
 pub enum Matcher {
     /// The bytes as they are: Match case, or a text with no upper and lower case.
     Exact { find: memmem::Finder<'static>, ascii: bool },

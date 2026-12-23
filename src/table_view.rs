@@ -1874,7 +1874,10 @@ fn view_to_str(sheet: usize, sort: i32, widths: &[(usize, i32)]) -> String {
     format!("{sheet};{sort};{}", w.join(","))
 }
 
-fn view_from_str(s: &str) -> Option<(usize, i32, Vec<(usize, i32)>)> {
+/// The sheet, the sort and the (column, width) pairs that `view_to_str` wrote.
+type SavedView = (usize, i32, Vec<(usize, i32)>);
+
+fn view_from_str(s: &str) -> Option<SavedView> {
     let mut p = s.split(';');
     let (sheet, sort) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
     let widths = p.next()?.split(',').filter_map(|x| x.split_once('=')).filter_map(|(c, w)| Some((c.parse().ok()?, w.parse().ok()?))).collect();
