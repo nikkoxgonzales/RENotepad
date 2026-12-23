@@ -299,6 +299,24 @@ fn prop_editorconfig_globs_equal_a_table_matcher() {
     });
 }
 
+/// Braces in braces copied the rest of the glob for each level, up to 256 KB of them.
+/// The thread has a quarter of the stack of the app's main thread.
+#[test]
+fn prop_a_hostile_glob_ends_fast() {
+    let run = || {
+        for (open, close) in [("{a,", "}"), ("{", "}"), ("*", ""), ("a", ""), ("[", ""), ("\\", "")] {
+            for depth in [1usize, 40, 255, 256, 340, 1023, 60_000] {
+                let glob = format!("{}b{}", open.repeat(depth), close.repeat(depth));
+                let start = std::time::Instant::now();
+                let _ = editorconfig::section_matches(&glob, "b");
+                let _ = editorconfig::section_matches(&glob, &"a".repeat(255));
+                assert!(start.elapsed().as_secs() < 2, "{open:?} x {depth}: {:?}", start.elapsed());
+            }
+        }
+    };
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 2 << 20 } else { 256 << 10 }).spawn(run).unwrap().join().unwrap();
+}
+
 #[test]
 fn prop_an_editorconfig_of_any_text_opens() {
     const BITS: &[&str] = &["[", "]", "{", "}", ",", "..", "1", "-", "*", "**", "!", "\\", "root", "=", "true", "indent_size", "tab", "99999999999999999999", "\n", "\n", "#", "a", "\u{E9}", "unset", " "];
