@@ -184,7 +184,8 @@ Cmd $main 62 # View > Line numbers still works
 [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Check 'the window closes' ($p.WaitForExit(5000)) $true
 $k = Get-ItemProperty $TestKey
-Check 'the hidden button is saved' "$($k.fPinButton) $($k.fLineNumbersButton) $($k.fSplitViewButton)" '1 0 1'
+# Only a changed value is stored, and these buttons are on by default.
+Check 'the hidden button is saved' "$($k.fPinButton -ne 0) $($k.fLineNumbersButton) $($k.fSplitViewButton -ne 0)" 'True 0 True'
 Check 'View > Line numbers still toggled line numbers' $k.fLineNumbers 0
 
 Start-App

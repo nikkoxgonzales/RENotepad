@@ -207,7 +207,8 @@ $ask = Wait-Top $p.Id 'RENotepadDialog' 'RENotepad'
 if ($ask -ne [IntPtr]::Zero) { [Q]::PostMessageW($ask, $WM_COMMAND, [IntPtr]7, [IntPtr]::Zero) | Out-Null } # IDNO
 Check 'the window closes' ($p.WaitForExit(4000)) $true
 $k = Get-ItemProperty $TestKey
-Check 'the pane state is saved' ("$($k.fFolderPane) $($k.FolderRoot)") "1 $Root"
+# Only a changed value is stored, and the pane is on by default: no value means on.
+Check 'the pane state is saved' ("$($k.fFolderPane -ne 0) $($k.FolderRoot)") "True $Root"
 Check 'a chosen root is saved as chosen' ($k.fFolderRootChosen) 1
 
 Start-App ''
