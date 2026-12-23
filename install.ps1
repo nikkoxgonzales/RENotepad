@@ -380,17 +380,22 @@ function Get-ExpectedHash([string]$SumsPath, [string]$AssetName) {
 }
 
 function Add-ToUserPath([string]$Dir) {
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  # As the registry has it: a %USERPROFILE% in it stays, and so does the type of the value.
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  $userPath = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+  $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
   $parts = @()
   if ($userPath) {
     $parts = $userPath -split ';' | Where-Object { $_.Trim() -ne '' }
   }
   $normTarget = $Dir.TrimEnd('\')
   foreach ($p in $parts) {
-    if ($p.TrimEnd('\') -ieq $normTarget) { return $false }
+    if ([Environment]::ExpandEnvironmentVariables($p).TrimEnd('\') -ieq $normTarget) { return $false }
   }
-  $newPath = (@($parts) + $normTarget) -join ';'
-  [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+  $key.SetValue('Path', ((@($parts) + $normTarget) -join ';'), $kind)
+  $key.Close()
+  # This removes a variable that does not exist: Windows tells the open programs to read the variables again.
+  [Environment]::SetEnvironmentVariable('RENOTEPAD_PATH_CHANGED', $null, 'User')
   if (($env:Path -split ';') -notcontains $normTarget) {
     $env:Path = "$env:Path;$normTarget"
   }
