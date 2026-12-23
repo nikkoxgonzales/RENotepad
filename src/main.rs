@@ -147,18 +147,16 @@ fn main() {
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 let a = app::app();
                 let find = a.find_dlg;
-                if !find.is_null() && (msg.hwnd == find || IsChild(find, msg.hwnd) != 0)
+                let taken = !find.is_null() && (msg.hwnd == find || IsChild(find, msg.hwnd) != 0)
                     && (TranslateAcceleratorW(a.hwnd, a.global_accel, &msg) != 0
                         || dialogs::check_mnemonic(find, &msg)
                         || IsDialogMessageW(find, &msg) != 0)
-                    {
-                        continue;
-                    }
-                if TranslateAcceleratorW(a.hwnd, a.accel, &msg) != 0 {
-                    continue;
+                    || TranslateAcceleratorW(a.hwnd, a.accel, &msg) != 0;
+                if !taken {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                app::app().watch_settings();
             }
         }
         app::wait_shell_recent();

@@ -222,7 +222,7 @@ impl EditState {
         let mut editor = Editor::new(canvas);
         editor.transparent_bg = transparent_for(path);
         editor.set_layer_name(0, i18n::tr().img_layer_name.replace("{n}", "1"));
-        EditState {
+        let mut state = EditState {
             editor,
             tool: Tool::Hand,
             prev_tool: Tool::Hand,
@@ -253,6 +253,61 @@ impl EditState {
             layers_open: crate::app::try_app().is_some_and(|a| a.settings.layers_panel),
             panel_scroll: 0,
             layer_seq: 1,
+        };
+        if let Some(a) = crate::app::try_app() {
+            state.apply_ribbon(&a.settings.image_ribbon);
+        }
+        state
+    }
+
+    /// The tool, colors and sizes, for the next image and the next start. The
+    /// color picker counts as the tool before it, as a pick goes back to that.
+    fn ribbon_state(&self) -> String {
+        let tool = if self.tool == Tool::Picker { self.prev_tool } else { self.tool };
+        let at = |n: Option<usize>| n.unwrap_or(0) as u32;
+        let mut v = vec![
+            at(Tool::ALL.iter().position(|&t| t == tool)),
+            at(BrushKind::ALL.iter().position(|&b| b == self.brush)),
+            at(Shape::ALL.iter().position(|&s| s == self.shape)),
+            self.outline as u32,
+            self.fill as u32,
+            self.size_idx as u32,
+            self.text_size_idx as u32,
+            self.slot2 as u32,
+            self.editor.color1,
+            self.editor.color2,
+        ];
+        v.extend(self.custom.iter().map(|c| c.unwrap_or(0)));
+        v.extend(self.cust16);
+        ribbon::pack(&v)
+    }
+
+    /// Takes a `ribbon_state`. Another text changes nothing.
+    fn apply_ribbon(&mut self, s: &str) {
+        let v = ribbon::unpack(s);
+        if v.len() != 10 + self.custom.len() + self.cust16.len() {
+            return;
+        }
+        let i = |k: usize| v[k] as usize;
+        self.tool = Tool::ALL.get(i(0)).copied().unwrap_or(self.tool);
+        self.prev_tool = self.tool;
+        self.brush = BrushKind::ALL.get(i(1)).copied().unwrap_or(self.brush);
+        self.shape = Shape::ALL.get(i(2)).copied().unwrap_or(self.shape);
+        (self.outline, self.fill, self.slot2) = (v[3] != 0, v[4] != 0, v[7] != 0);
+        self.size_idx = i(5).min(ie::SIZES.len() - 1);
+        self.text_size_idx = i(6).min(ie::TEXT_SIZES.len() - 1);
+        (self.editor.color1, self.editor.color2) = (v[8], v[9]);
+        for (c, &n) in self.custom.iter_mut().zip(&v[10..]) {
+            *c = (n != 0).then_some(n);
+        }
+        let from = 10 + self.custom.len();
+        self.cust16.copy_from_slice(&v[from..]);
+    }
+
+    /// After an input of the user: the ribbon goes to the settings.
+    fn keep_ribbon(&self) {
+        if let Some(a) = crate::app::try_app() {
+            a.settings.image_ribbon = self.ribbon_state();
         }
     }
 
@@ -1724,10 +1779,12 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
     match msg {
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             button_down(hwnd, st, x, y, msg == WM_RBUTTONDOWN, false);
+            es(st).keep_ribbon();
             Some(0)
         }
         WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => {
             button_down(hwnd, st, x, y, msg == WM_RBUTTONDBLCLK, true);
+            es(st).keep_ribbon();
             Some(0)
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -1782,7 +1839,11 @@ pub unsafe fn handle(hwnd: HWND, st: &mut State, msg: u32, wp: WPARAM, lp: LPARA
             Some(0)
         }
         WM_SETCURSOR if (lp as u32 & 0xFFFF) == HTCLIENT => set_cursor(hwnd, st).then_some(1),
-        WM_KEYDOWN => key_down(hwnd, st, wp as u16).then_some(0),
+        WM_KEYDOWN => {
+            let done = key_down(hwnd, st, wp as u16);
+            es(st).keep_ribbon();
+            done.then_some(0)
+        }
         WM_COMMAND => {
             if lp != 0 && lp as HWND == es(st).text_box && (wp >> 16) as u32 == EN_CHANGE {
                 fit_text_box(hwnd, st);
@@ -2565,6 +2626,23 @@ mod tests {
             }
             dialogs::assert_layout_fits(&resize_template(), "", &format!("{lang:?} Resize"));
         });
+    }
+
+    #[test]
+    fn the_ribbon_comes_back_and_a_bad_text_changes_nothing() {
+        let mut a = EditState::new(ie::Canvas::new(4, 4, 0), "a.png");
+        (a.tool, a.shape, a.size_idx, a.slot2) = (Tool::Brush, Shape::ALL[5], 0, true);
+        a.editor.color1 = c(1, 2, 3);
+        a.custom[0] = Some(c(9, 9, 9));
+        let mut b = EditState::new(ie::Canvas::new(4, 4, 0), "b.png");
+        b.apply_ribbon(&a.ribbon_state());
+        assert_eq!(b.ribbon_state(), a.ribbon_state());
+        assert_eq!((b.tool, b.editor.color1, b.custom[0]), (Tool::Brush, c(1, 2, 3), Some(c(9, 9, 9))));
+        let before = b.ribbon_state();
+        for bad in ["", "1,2", "zz"] {
+            b.apply_ribbon(bad);
+        }
+        assert_eq!(b.ribbon_state(), before);
     }
 
     #[test]

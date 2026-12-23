@@ -46,6 +46,8 @@ pub struct TabState {
     pub follow_tail: bool,
     /// The formatted preview is open.
     pub preview: bool,
+    /// The sheet, sort and column widths of a table (`table_view::saved_view`).
+    pub table: String,
 }
 
 /// The split view, by the numbers of the tabs in the snapshot.
@@ -329,7 +331,7 @@ pub fn serialize_snapshot(snapshot: &SessionSnapshot) -> String {
         }
         let v = &t.view;
         let flags = v.follow_tail as u8 | (v.preview as u8) << 1;
-        out.push_str(&format!("\t{}\t{}\t{}\t{}\t{}\t{flags}\n", t.sel_end, t.first_visible_line, stamp_to_str(t.stamp), v.zoom.unwrap_or(0), join(&v.bookmarks)));
+        out.push_str(&format!("\t{}\t{}\t{}\t{}\t{}\t{flags}\t{}\n", t.sel_end, t.first_visible_line, stamp_to_str(t.stamp), v.zoom.unwrap_or(0), join(&v.bookmarks), v.table));
     }
     if let Some(s) = &snapshot.split {
         out.push_str(&format!("split\t{}\t{}\t{}\t{}\n", s.mode, join(&s.panes), s.active_pane, join(&s.ratios)));
@@ -370,6 +372,7 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
                 bookmarks: parts.get(10).map(|s| split_list(s)).unwrap_or_default(),
                 follow_tail: flags & 1 != 0,
                 preview: flags & 2 != 0,
+                table: parts.get(12).map(|s| s.to_string()).unwrap_or_default(),
             };
             tabs.push(SessionTab { id, path, modified, encoding, caret, sel_end, first_visible_line, buffer_file, stamp: parts.get(8).and_then(|s| stamp_from_str(s)), view });
         } else if let Some(rest) = line.strip_prefix("split\t") {
@@ -569,7 +572,7 @@ mod tests {
         let old = parse_snapshot(&format!("{HEADER}\nactive=0\n{line}\n")).unwrap();
         assert_eq!((old.tabs[0].view.clone(), old.split.clone()), (TabState::default(), None));
         let mut snap = old;
-        snap.tabs[0].view = TabState { zoom: Some(150), bookmarks: vec![0, 7], follow_tail: true, preview: true };
+        snap.tabs[0].view = TabState { zoom: Some(150), bookmarks: vec![0, 7], follow_tail: true, preview: true, table: "1;-2;0=90".into() };
         snap.tabs.push(SessionTab { id: 2, view: TabState::default(), ..snap.tabs[0].clone() });
         snap.split = Some(SplitSnap { mode: "rows".into(), panes: vec![1, 0], active_pane: 1, ratios: vec![-1, 4200, -1, -1, 5000] });
         assert_eq!(parse_snapshot(&serialize_snapshot(&snap)), Some(snap.clone()));

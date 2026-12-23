@@ -7,6 +7,7 @@ mod find;
 use find::*;
 mod folder;
 mod hint;
+mod keep;
 use hint::{HINT_RETRY_TIMER, HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
@@ -358,6 +359,7 @@ impl Doc {
             bookmarks: self.bookmarks.line_numbers(),
             follow_tail: self.follow_tail,
             preview: !self.preview.is_null() && !live && matches!(self.kind, DocKind::Text | DocKind::Markdown),
+            table: table_view::saved_view(self.table_view),
         }
     }
 }
@@ -539,8 +541,6 @@ pub struct App {
     pub find_dlg: HWND,
     find_is_replace: bool,
     in_selection: bool,
-    find_history: Vec<String>,
-    replace_history: Vec<String>,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -685,8 +685,6 @@ impl App {
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
             in_selection: false,
-            find_history: Vec::new(),
-            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings: Settings::default(),
@@ -808,8 +806,6 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             find_dlg: std::ptr::null_mut(),
             find_is_replace: false,
             in_selection: false,
-            find_history: Vec::new(),
-            replace_history: Vec::new(),
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
@@ -3988,6 +3984,7 @@ impl App {
             self.docs[i].follow_tail = true;
             unsafe { SetTimer(self.hwnd, TAIL_TIMER, 500, None) };
         }
+        table_view::restore_view(self.docs[i].table_view, &v.table);
         if v.preview && self.docs[i].preview.is_null() && self.live_preview_fits(i) {
             self.switch_to(i);
             self.set_preview(true);
@@ -4414,7 +4411,7 @@ impl App {
     fn quit(&mut self) {
         self.flush_pending_shell_recent();
         self.save_placement();
-        self.settings.save();
+        self.store_settings();
         unsafe { DestroyWindow(self.hwnd) };
     }
 
@@ -4454,6 +4451,7 @@ impl App {
         if let Some(root) = self.pending_startup_root.take() {
             self.ensure_explorer();
             self.explorer.set_root(Some(root));
+            self.explorer.reopen_folders(&self.settings.open_folders);
             self.relayout();
         }
         if self.pending_startup_follow {
@@ -5554,6 +5552,7 @@ impl App {
             match id {
                 IDM_NEW => self.new_tab(),
                 IDM_NEW_WINDOW => {
+                    self.store_settings(); // the new window starts with them
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).arg("--new-window").spawn();
                     }
@@ -5567,8 +5566,10 @@ impl App {
                 }
                 IDM_SAVE_ALL => self.save_all(),
                 IDM_PAGE_SETUP => {
+                    print::set_page(&self.settings.page);
                     if let Some(m) = print::page_setup(self.hwnd, self.settings.margins) {
                         self.settings.margins = m;
+                        self.settings.page = print::page().unwrap_or_default();
                     }
                 }
                 IDM_PRINT => self.print(true),
@@ -6851,6 +6852,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_PREVIEW_TEST => a.test_preview(wparam, lparam),
+        WM_TIMER if wparam == keep::SETTINGS_TIMER => {
+            a.store_settings();
+            0
+        }
         WM_TIMER if wparam == FILTER_TIMER => {
             KillTimer(hwnd, FILTER_TIMER);
             a.explorer.start_filter();
@@ -7090,6 +7095,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         table_view::WM_TABLE_STATUS => {
+            a.schedule_autosave(); // the sort, the sheet and the column widths
             a.update_status();
             a.invalidate_chrome();
             0
@@ -7211,7 +7217,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.flush_session();
                 }
                 a.save_placement();
-                a.settings.save();
+                a.store_settings();
             }
             0
         }

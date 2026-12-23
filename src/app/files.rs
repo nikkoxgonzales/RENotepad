@@ -838,6 +838,14 @@ impl App {
     }
 
     pub(super) fn print(&mut self, ask: bool) {
+        print::set_page(&self.settings.page);
+        self.print_tab(ask);
+        if let Some(p) = print::page() {
+            self.settings.page = p;
+        }
+    }
+
+    fn print_tab(&mut self, ask: bool) {
         let title = self.tab_title(self.cur);
         if !self.pdf_view().is_null() {
             if let Err(e) = pdf_view::print_document(self.pdf_view(), self.hwnd, &title, ask) {

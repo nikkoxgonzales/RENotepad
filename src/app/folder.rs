@@ -24,6 +24,7 @@ impl App {
             self.ensure_explorer();
         }
         self.explorer.set_root(root);
+        self.explorer.reopen_folders(&self.settings.open_folders);
         self.revealed = None;
     }
 
@@ -232,6 +233,7 @@ impl App {
             }
             CMD_OPEN | CMD_TOGGLE => self.explorer.toggle(),
             CMD_NEW_WINDOW => {
+                self.store_settings();
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).arg(&t.path).spawn();
                 }

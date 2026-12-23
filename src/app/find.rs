@@ -1,7 +1,8 @@
 use super::*;
 use crate::dialogs::{COMBOBOX, STATIC};
 
-const FIND_HISTORY_MAX: usize = 20;
+use crate::settings::FIND_HISTORY_MAX;
+
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_GETLBTEXTLEN: u32 = 0x0149;
@@ -85,18 +86,18 @@ impl App {
 
     pub(super) fn record_search_history(&mut self, include_replace: bool) {
         let search = self.settings.search.clone();
-        push_history(&mut self.find_history, &search);
+        push_history(&mut self.settings.find_history, &search);
         if include_replace {
             let replace = self.settings.replace.clone();
-            push_history(&mut self.replace_history, &replace);
+            push_history(&mut self.settings.replace_history, &replace);
         }
         if !self.find_dlg.is_null() {
             unsafe {
                 let f = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
-                populate_combo(f, &self.find_history, &self.settings.search);
+                populate_combo(f, &self.settings.find_history, &self.settings.search);
                 if include_replace {
                     let r = GetDlgItem(self.find_dlg, IDC_REPLACE_TEXT as i32);
-                    populate_combo(r, &self.replace_history, &self.settings.replace);
+                    populate_combo(r, &self.settings.replace_history, &self.settings.replace);
                 }
             }
         }
@@ -389,10 +390,10 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             let a = app();
             let s = &a.settings;
             let find_ctrl = GetDlgItem(dlg, IDC_FIND_TEXT as i32);
-            populate_combo(find_ctrl, &a.find_history, &s.search);
+            populate_combo(find_ctrl, &s.find_history, &s.search);
             let rep = GetDlgItem(dlg, IDC_REPLACE_TEXT as i32);
             if !rep.is_null() {
-                populate_combo(rep, &a.replace_history, &s.replace);
+                populate_combo(rep, &s.replace_history, &s.replace);
             } else {
                 CheckRadioButton(dlg, IDC_UP as i32, IDC_DOWN as i32, if s.search_up { IDC_UP } else { IDC_DOWN } as i32);
             }
@@ -472,6 +473,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             1
         }
         WM_CLOSE => {
+            read_find_dialog(dlg);
             DestroyWindow(dlg);
             1
         }

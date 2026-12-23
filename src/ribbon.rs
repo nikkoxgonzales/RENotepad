@@ -222,6 +222,15 @@ pub fn paint_arrow(dc: HDC, r: RECT, left: bool, live: bool, hover: bool, dpi: u
     icon(dc, r, id, s(12), if live { col.text } else { col.label }, &|| arrow_ops(left));
 }
 
+/// The state of a ribbon as one setting: hex numbers with a comma between them.
+pub fn pack(v: &[u32]) -> String {
+    v.iter().map(|n| format!("{n:x}")).collect::<Vec<_>>().join(",")
+}
+
+pub fn unpack(s: &str) -> Vec<u32> {
+    s.split(',').map_while(|n| u32::from_str_radix(n, 16).ok()).collect()
+}
+
 /// The Windows color dialog, full open, starting at `init` (COLORREF).
 /// `cust` keeps the dialog's 16 custom colors between calls. None = cancelled.
 pub fn choose_color(owner: windows_sys::Win32::Foundation::HWND, init: u32, cust: &mut [u32; 16]) -> Option<u32> {

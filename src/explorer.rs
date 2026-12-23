@@ -232,6 +232,10 @@ pub struct Explorer {
     /// Made at the first filter.
     pub results: HWND,
     filter: FilterState,
+    /// Saved open folders that the tree has not listed yet.
+    reopen: HashSet<PathBuf>,
+    /// A folder opened or closed since `take_folders_changed`.
+    folders_changed: bool,
 }
 
 impl Explorer {
@@ -261,6 +265,38 @@ impl Explorer {
             filter_brush: std::ptr::null_mut(),
             results: std::ptr::null_mut(),
             filter: FilterState::default(),
+            reopen: HashSet::new(),
+            folders_changed: false,
+        }
+    }
+
+    /// Open these folders when the tree lists them (`set_root` came just before).
+    pub fn reopen_folders(&mut self, paths: &[String]) {
+        let Some(root) = self.root.as_deref() else { return };
+        self.reopen = paths.iter().map(PathBuf::from).filter(|p| rel_components(root, p).is_some_and(|c| !c.is_empty())).collect();
+    }
+
+    pub fn take_folders_changed(&mut self) -> bool {
+        std::mem::take(&mut self.folders_changed)
+    }
+
+    /// The open folders under the root, and those that still wait for their listing.
+    pub fn open_folders(&self) -> Vec<String> {
+        let open = |n: &&Node| n.kind == Kind::Dir && unsafe { SendMessageW(self.hwnd, TVM_GETITEMSTATE, n.item as usize, TVIS_EXPANDED as isize) } as u32 & TVIS_EXPANDED != 0;
+        let mut v: Vec<String> = self.nodes.values().filter(open).map(|n| &n.path).chain(&self.reopen).map(|p| p.to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    /// The folder `dir` was listed: open the saved ones in it. One that is gone is forgotten.
+    fn reopen_in(&mut self, dir: &Path) {
+        let here: Vec<PathBuf> = self.reopen.iter().filter(|p| p.parent() == Some(dir)).cloned().collect();
+        for p in here {
+            self.reopen.remove(&p);
+            if let Some(id) = self.find(&p).filter(|i| self.nodes[i].kind == Kind::Dir) {
+                self.load(id);
+                unsafe { SendMessageW(self.hwnd, TVM_EXPAND, TVE_EXPAND as usize, self.nodes[&id].item) };
+            }
         }
     }
 
@@ -352,6 +388,8 @@ impl Explorer {
         self.clear_filter();
         self.reveal = None;
         self.edit_after = None;
+        self.reopen.clear();
+        self.folders_changed = false;
         self.bold = 0;
         if self.root_id != 0 {
             self.nodes.clear();
@@ -586,6 +624,7 @@ impl Explorer {
         }
         let has = !self.children(item).is_empty();
         self.set_children_flag(item, has);
+        self.reopen_in(&l.path);
         self.continue_reveal();
         // One coalesced follow-up, spawned here so no exit path below skips it.
         // Its seq is newer, so its result wins; this listing already applied.
@@ -708,6 +747,7 @@ impl Explorer {
         if cur == self.root_id {
             return;
         }
+        self.folders_changed = true;
         // Expand the folders on the way (TVM_EXPAND sends no notification).
         let mut p = unsafe { SendMessageW(self.hwnd, TVM_GETNEXTITEM, TVGN_PARENT as usize, self.nodes[&cur].item) };
         while p != 0 {
@@ -748,6 +788,7 @@ impl Explorer {
         match hdr.code {
             TVN_ITEMEXPANDINGW => {
                 let nm = unsafe { &*(lparam as *const NMTREEVIEWW) };
+                self.folders_changed = true;
                 if nm.action & TVE_EXPAND != 0 {
                     if let Some(id) = self.id_of(nm.itemNew.hItem) {
                         self.load(id);
@@ -986,6 +1027,7 @@ impl Explorer {
     pub fn toggle_id(&mut self, id: isize) {
         let Some(item) = self.nodes.get(&id).filter(|n| n.kind == Kind::Dir).map(|n| n.item) else { return };
         self.load(id);
+        self.folders_changed = true;
         unsafe { SendMessageW(self.hwnd, TVM_EXPAND, TVE_TOGGLE as usize, item) };
     }
 
@@ -996,7 +1038,9 @@ impl Explorer {
         }
     }
 
-    pub fn collapse_all(&self) {
+    pub fn collapse_all(&mut self) {
+        self.reopen.clear();
+        self.folders_changed = true;
         let mut stack = self.children(self.nodes.get(&self.root_id).map_or(0, |n| n.item));
         while let Some(id) = stack.pop() {
             let item = self.nodes[&id].item;

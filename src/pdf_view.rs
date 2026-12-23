@@ -1174,6 +1174,43 @@ impl PdfState {
             Hit::ScrollLeft => self.scroll_ribbon(hwnd, -step),
             Hit::ScrollRight => self.scroll_ribbon(hwnd, step),
         }
+        if let Some(a) = crate::app::try_app() {
+            a.settings.pdf_ribbon = self.ribbon_state();
+        }
+    }
+
+    /// The tool, color and sizes, for the next PDF and the next start.
+    fn ribbon_state(&self) -> String {
+        // 0 is an empty custom color, so black has a bit of its own.
+        let rgb = |c: [u8; 3]| 1 << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+        let mut v = vec![
+            PdfTool::ALL.iter().position(|&t| t == self.tool).unwrap_or(0) as u32,
+            ShapeKind::ALL.iter().position(|&k| k == self.shape).unwrap_or(0) as u32,
+            self.stroke_idx as u32,
+            self.font_idx as u32,
+            rgb(self.color),
+        ];
+        v.extend(self.custom.iter().map(|c| c.map_or(0, rgb)));
+        v.extend(self.cust16);
+        ribbon::pack(&v)
+    }
+
+    /// Takes a `ribbon_state`. Another text changes nothing.
+    fn apply_ribbon(&mut self, s: &str) {
+        let v = ribbon::unpack(s);
+        if v.len() != 5 + CUSTOM_SLOTS + self.cust16.len() {
+            return;
+        }
+        let rgb = |n: u32| [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        self.tool = PdfTool::ALL.get(v[0] as usize).copied().unwrap_or(self.tool);
+        self.shape = ShapeKind::ALL.get(v[1] as usize).copied().unwrap_or(self.shape);
+        self.stroke_idx = (v[2] as usize).min(STROKES.len() - 1);
+        self.font_idx = (v[3] as usize).min(FONT_PTS.len() - 1);
+        self.color = rgb(v[4]);
+        for (c, &n) in self.custom.iter_mut().zip(&v[5..]) {
+            *c = (n != 0).then(|| rgb(n));
+        }
+        self.cust16.copy_from_slice(&v[5 + CUSTOM_SLOTS..]);
     }
 
     fn compute_scale(&self, vp_w: i32, canvas_h: i32) -> f64 {
@@ -2587,7 +2624,7 @@ pub fn create(parent: HWND, path: &str) -> HWND {
     unsafe {
         let dpi = GetDpiForWindow(parent).max(96);
         let font = view_font(dpi);
-        let state = Box::new(PdfState {
+        let mut state = Box::new(PdfState {
             path: path.to_string(),
             file_size: std::fs::metadata(path).map_or(0, |m| m.len()),
             doc,
@@ -2627,6 +2664,9 @@ pub fn create(parent: HWND, path: &str) -> HWND {
             image_drag: None,
             drag_before: None,
         });
+        if let Some(a) = crate::app::try_app() {
+            state.apply_ribbon(&a.settings.pdf_ribbon);
+        }
         let mut pending = Some(state);
         let class = wide(CLASS);
         let hwnd = CreateWindowExW(

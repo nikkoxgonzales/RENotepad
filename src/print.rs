@@ -2,11 +2,14 @@
 //! thousandths of an inch, file name as header, "Page N" as footer, text
 //! word-wrapped and paged with DrawTextEx.
 
+use crate::settings::PrintPage;
 use crate::wide;
 use std::cell::Cell;
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::Printing::{ClosePrinter, DocumentPropertiesW, GetDefaultPrinterW, OpenPrinterW, PRINTER_HANDLE};
 use windows_sys::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 thread_local! {
@@ -91,8 +94,137 @@ unsafe fn end_job(hdc: HDC, ok: bool) -> bool {
     }
 }
 
+thread_local! {
+    /// The choices of an earlier run, until a dialog needs them.
+    static KEPT: std::cell::RefCell<Option<PrintPage>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The saved printer and paper. They become handles at the first dialog: to ask a
+/// printer driver takes time, and most runs never print.
+pub fn set_page(page: &PrintPage) {
+    if DEVMODE.get().is_null() && *page != PrintPage::default() {
+        KEPT.set(Some(page.clone()));
+    }
+}
+
+/// What the last dialog left: the values to save. None: no dialog had any, so
+/// the saved page (of a printer that is away now, for example) stays.
+pub fn page() -> Option<PrintPage> {
+    (!DEVMODE.get().is_null()).then(|| unsafe { read_page(DEVMODE.get(), DEVNAMES.get()) })
+}
+
+unsafe fn read_page(dev_mode: HGLOBAL, dev_names: HGLOBAL) -> PrintPage {
+    let mut p = PrintPage::default();
+    let dn = if dev_names.is_null() { std::ptr::null() } else { GlobalLock(dev_names) as *const DEVNAMES_HEAD };
+    if !dn.is_null() {
+        // 1 = DN_DEFAULTPRN: follow the default printer, also when that changes.
+        if (*dn).default & 1 == 0 {
+            let s = (dn as *const u16).add((*dn).device as usize);
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            p.printer = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+        }
+        GlobalUnlock(dev_names);
+    }
+    let dm = if dev_mode.is_null() { std::ptr::null() } else { GlobalLock(dev_mode) as *const DEVMODEW };
+    if !dm.is_null() {
+        let d = &*dm;
+        let f = d.Anonymous1.Anonymous1;
+        let set = |bit: u32, v: i16| if d.dmFields & bit != 0 { v as i32 } else { 0 };
+        p.orientation = set(DM_ORIENTATION, f.dmOrientation);
+        p.paper = set(DM_PAPERSIZE, f.dmPaperSize);
+        p.length = set(DM_PAPERLENGTH, f.dmPaperLength);
+        p.width = set(DM_PAPERWIDTH, f.dmPaperWidth);
+        p.source = set(DM_DEFAULTSOURCE, f.dmDefaultSource);
+        GlobalUnlock(dev_mode);
+    }
+    p
+}
+
+/// Puts the saved page in a DEVMODE: only the fields that have a value.
+fn apply_page(d: &mut DEVMODEW, p: &PrintPage) {
+    let f = unsafe { &mut d.Anonymous1.Anonymous1 };
+    for (bit, v, to) in [
+        (DM_ORIENTATION, p.orientation, &mut f.dmOrientation),
+        (DM_PAPERSIZE, p.paper, &mut f.dmPaperSize),
+        (DM_PAPERLENGTH, p.length, &mut f.dmPaperLength),
+        (DM_PAPERWIDTH, p.width, &mut f.dmPaperWidth),
+        (DM_DEFAULTSOURCE, p.source, &mut f.dmDefaultSource),
+    ] {
+        if v != 0 {
+            *to = v as i16;
+            d.dmFields |= bit;
+        }
+    }
+}
+
+/// DEVNAMES without its strings: offsets in characters from its start.
+#[repr(C)]
+#[allow(non_camel_case_types)]
+struct DEVNAMES_HEAD {
+    driver: u16,
+    device: u16,
+    output: u16,
+    default: u16,
+}
+
+/// The saved page as the handles that the dialogs take. A printer that is gone
+/// leaves none, so the dialog starts with the default printer.
+fn use_kept_page() {
+    let Some(p) = KEPT.take() else { return };
+    unsafe {
+        let mut buf = [0u16; 512];
+        let mut n = buf.len() as u32;
+        let default = p.printer.is_empty();
+        let name = if !default {
+            wide(&p.printer)
+        } else if GetDefaultPrinterW(buf.as_mut_ptr(), &mut n) != 0 {
+            buf[..n as usize].to_vec()
+        } else {
+            return;
+        };
+        let mut h: PRINTER_HANDLE = std::mem::zeroed();
+        if OpenPrinterW(name.as_ptr(), &mut h, std::ptr::null()) == 0 {
+            return;
+        }
+        let null = std::ptr::null_mut();
+        let size = DocumentPropertiesW(null, h, name.as_ptr(), null as _, null as _, 0);
+        let mode = if size > 0 { GlobalAlloc(GHND, size as usize) } else { null };
+        let dm = if mode.is_null() { std::ptr::null_mut() } else { GlobalLock(mode) as *mut DEVMODEW };
+        let mut ok = false;
+        if !dm.is_null() {
+            if DocumentPropertiesW(null, h, name.as_ptr(), dm, null as _, DM_OUT_BUFFER) > 0 {
+                apply_page(&mut *dm, &p);
+                // The driver checks the values and fits its private part to them.
+                ok = DocumentPropertiesW(null, h, name.as_ptr(), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER) > 0;
+            }
+            GlobalUnlock(mode);
+        }
+        ClosePrinter(h);
+        if !ok {
+            if !mode.is_null() {
+                GlobalFree(mode);
+            }
+            return;
+        }
+        let head = std::mem::size_of::<DEVNAMES_HEAD>() / 2;
+        let driver = wide("winspool");
+        let names = GlobalAlloc(GHND, (head + driver.len() + name.len() + 1) * 2);
+        let dn = if names.is_null() { std::ptr::null_mut() } else { GlobalLock(names) as *mut u16 };
+        if !dn.is_null() {
+            let device = head + driver.len();
+            *(dn as *mut DEVNAMES_HEAD) = DEVNAMES_HEAD { driver: head as u16, device: device as u16, output: (device + name.len()) as u16, default: default as u16 };
+            std::ptr::copy_nonoverlapping(driver.as_ptr(), dn.add(head), driver.len());
+            std::ptr::copy_nonoverlapping(name.as_ptr(), dn.add(device), name.len());
+            GlobalUnlock(names);
+        }
+        DEVMODE.with(|s| replace_global(s, mode));
+        DEVNAMES.with(|s| replace_global(s, names));
+    }
+}
+
 /// Returns new margins [left, top, right, bottom] if the user pressed OK.
 pub fn page_setup(owner: HWND, margins: [i32; 4]) -> Option<[i32; 4]> {
+    use_kept_page();
     unsafe {
         let mut psd: PAGESETUPDLGW = std::mem::zeroed();
         psd.lStructSize = std::mem::size_of::<PAGESETUPDLGW>() as u32;
@@ -132,6 +264,9 @@ fn body_format(tab_width: usize) -> (u32, i32) {
 
 /// `ask` = show the Print dialog; otherwise the default printer (/P).
 pub fn print(owner: HWND, job: &Job, ask: bool) -> Result<(), String> {
+    if ask {
+        use_kept_page();
+    }
     unsafe {
         let mut pd: PRINTDLGW = std::mem::zeroed();
         pd.lStructSize = std::mem::size_of::<PRINTDLGW>() as u32;
@@ -359,6 +494,9 @@ where
         return Err(crate::i18n::tr().print_no_pages.into());
     }
     let max_p = page_count.min(u16::MAX as u32) as u16;
+    if ask {
+        use_kept_page();
+    }
     unsafe {
         let mut pd: PRINTDLGW = std::mem::zeroed();
         pd.lStructSize = std::mem::size_of::<PRINTDLGW>() as u32;
