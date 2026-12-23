@@ -1,8 +1,9 @@
 //! Persistent settings. Same value names Windows 10 Notepad keeps under
 //! HKCU\Software\Microsoft\Notepad, but in our own key so the real Notepad
-//! is never touched.
+//! is never touched. In portable mode (`crate::portable`) the same names live in
+//! `portable.ini`.
 
-use crate::wide;
+use crate::{portable, wide};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE,
     REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -247,11 +248,18 @@ impl Default for Settings {
     }
 }
 
-struct Key(HKEY);
+/// Where the values live: the registry, or `portable.ini` next to the exe.
+enum Key {
+    Reg(HKEY),
+    Ini(portable::Ini),
+}
 
 impl Key {
     fn open(write: bool) -> Option<Key> {
-        Self::open_at(&key_path(), write)
+        match portable::dir() {
+            Some(d) => portable::Ini::open(&d.join(portable::FILE), write).map(Key::Ini),
+            None => Self::open_at(&key_path(), write),
+        }
     }
 
     fn open_at(subkey: &str, write: bool) -> Option<Key> {
@@ -266,24 +274,32 @@ impl Key {
                 RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut hkey)
             }
         };
-        (rc == 0).then_some(Key(hkey))
+        (rc == 0).then_some(Key::Reg(hkey))
     }
 
     fn dword(&self, name: &str) -> Option<i32> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.get(name)?.trim().parse().ok(),
+        };
         let mut v: u32 = 0;
         let mut size = 4u32;
         let mut ty = 0u32;
         let n = wide(name);
-        let rc = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, (&mut v as *mut u32).cast(), &mut size) };
+        let rc = unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), &mut ty, (&mut v as *mut u32).cast(), &mut size) };
         (rc == 0 && ty == REG_DWORD).then_some(v as i32)
     }
 
     fn string(&self, name: &str) -> Option<String> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.text(name),
+        };
         let mut buf = [0u16; 1024];
         let mut size = (buf.len() * 2) as u32;
         let mut ty = 0u32;
         let n = wide(name);
-        let rc = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr().cast(), &mut size) };
+        let rc = unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr().cast(), &mut size) };
         if rc != 0 || ty != REG_SZ {
             return None;
         }
@@ -292,9 +308,13 @@ impl Key {
     }
 
     fn multi_string(&self, name: &str) -> Vec<String> {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.list(name),
+        };
         let n = wide(name);
         let (mut size, mut ty) = (0u32, 0u32);
-        let query = |buf: *mut u8, size: &mut u32, ty: &mut u32| unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), ty, buf, size) };
+        let query = |buf: *mut u8, size: &mut u32, ty: &mut u32| unsafe { RegQueryValueExW(hkey, n.as_ptr(), std::ptr::null(), ty, buf, size) };
         if query(std::ptr::null_mut(), &mut size, &mut ty) != 0 || ty != REG_MULTI_SZ {
             return Vec::new();
         }
@@ -306,38 +326,57 @@ impl Key {
     }
 
     fn set_multi_string(&self, name: &str, v: &[String]) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set_list(name, v),
+        };
         let n = wide(name);
         let mut data: Vec<u16> = v.iter().flat_map(|s| s.encode_utf16().chain(std::iter::once(0))).collect();
         data.push(0);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_MULTI_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_MULTI_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
     }
 
     fn set_dword(&self, name: &str, v: i32) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set(name, &v.to_string()),
+        };
         let n = wide(name);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_DWORD, (&v as *const i32).cast(), 4) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_DWORD, (&v as *const i32).cast(), 4) };
     }
 
     fn set_string(&self, name: &str, v: &str) {
+        let hkey = match self {
+            Key::Reg(h) => *h,
+            Key::Ini(k) => return k.set_text(name, v),
+        };
         let n = wide(name);
         let data = wide(v);
-        unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
+        unsafe { RegSetValueExW(hkey, n.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
     }
 }
 
 impl Drop for Key {
     fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
+        if let Key::Reg(h) = self {
+            unsafe { RegCloseKey(*h) };
+        }
     }
 }
 
 impl Settings {
     pub fn load() -> Settings {
-        Self::load_from(&key_path())
+        Self::load_key(Key::open(false))
     }
 
+    #[cfg(test)]
     pub fn load_from(subkey: &str) -> Settings {
+        Self::load_key(Key::open_at(subkey, false))
+    }
+
+    fn load_key(k: Option<Key>) -> Settings {
         let mut s = Settings::default();
-        let Some(k) = Key::open_at(subkey, false) else { return s };
+        let Some(k) = k else { return s };
         let flag = |name: &str, def: bool| k.dword(name).map_or(def, |v| v != 0);
         if let Some(f) = k.string("lfFaceName").filter(|f| !f.is_empty()) {
             s.face = f;
@@ -406,11 +445,16 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        self.save_to(&key_path());
+        self.save_key(Key::open(true));
     }
 
+    #[cfg(test)]
     pub fn save_to(&self, subkey: &str) {
-        let Some(k) = Key::open_at(subkey, true) else { return };
+        self.save_key(Key::open_at(subkey, true));
+    }
+
+    fn save_key(&self, k: Option<Key>) {
+        let Some(k) = k else { return };
         k.set_string("lfFaceName", &self.face);
         k.set_dword("iPointSize", self.point_size);
         k.set_dword("lfWeight", self.weight);
@@ -467,7 +511,7 @@ impl Settings {
     }
 }
 
-// File › Recent files lives in the registry, not in Settings: every window is its
+// File › Recent files lives in the store (`Key`), not in Settings: every window is its
 // own process, and each one saves Settings when it closes. Reading and writing
 // the list at each change keeps the windows from undoing each other.
 

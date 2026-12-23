@@ -57,7 +57,11 @@ pub struct SessionSnapshot {
 
 /// Default session directory under `%LOCALAPPDATA%\RENotepad\session`,
 /// isolated when running under the test registry hook (`RENOTEPAD_KEY`).
+/// In portable mode: the folder `session` next to the exe.
 pub fn default_session_dir() -> Option<PathBuf> {
+    if let Some(dir) = crate::portable::dir() {
+        return Some(dir.join("session"));
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
     let leaf = match std::env::var("RENOTEPAD_KEY") {
         Ok(k) if !k.is_empty() => {
@@ -221,7 +225,7 @@ fn enc_from_str(s: &str) -> Encoding {
     }
 }
 
-fn escape_field(s: &str) -> String {
+pub(crate) fn escape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -235,7 +239,7 @@ fn escape_field(s: &str) -> String {
     out
 }
 
-fn unescape_field(s: &str) -> String {
+pub(crate) fn unescape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -335,7 +339,7 @@ pub fn parse_snapshot(text: &str) -> Option<SessionSnapshot> {
 /// failure while staging leaves the old file untouched, and a failed swap
 /// returns Err with the old file still in place, so a crash can never destroy
 /// the previous manifest or buffer in a remove-then-rename window.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_with(path, bytes, |tmp, data| {
         let mut f = std::fs::File::create(tmp)?;
         f.write_all(data)?;
@@ -362,6 +366,10 @@ where
         return Ok(());
     }
     let err = std::io::Error::last_os_error();
+    // A file system with no ReplaceFile (a USB stick, a share): a rename swaps too.
+    if std::fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
     let _ = std::fs::remove_file(&tmp);
     Err(err)
 }

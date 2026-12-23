@@ -333,6 +333,10 @@ fn read_reg_string(root: HKEY, subkey: &str, value_name: &str) -> Option<PathBuf
 }
 
 pub fn detect_install_mode() -> InstallMode {
+    // The portable swap replaces only the exe: portable.ini and the session stay.
+    if crate::portable::on() {
+        return InstallMode::Portable;
+    }
     let Ok(exe_path) = std::env::current_exe() else {
         return InstallMode::Portable;
     };

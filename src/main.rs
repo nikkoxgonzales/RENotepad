@@ -40,6 +40,7 @@ mod outline;
 mod pdf_edit;
 mod pane_overlay;
 mod pdf_view;
+mod portable;
 #[cfg(test)]
 mod perf;
 #[cfg(test)]

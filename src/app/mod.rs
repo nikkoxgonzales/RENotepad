@@ -900,6 +900,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             return None;
         }
         a.hwnd = hwnd;
+        ipc::mark_window(hwnd);
         a.dpi = GetDpiForWindow(hwnd).max(96);
         a.chrome.set_dpi(a.dpi);
         theme::apply_window(hwnd);
@@ -955,11 +956,14 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
         ShowWindow(hwnd, show);
         UpdateWindow(hwnd);
         // An update can leave an old icon on the user's file types (issue #138).
-        std::thread::spawn(|| {
-            if let Ok(exe) = std::env::current_exe() {
-                assoc::fix_file_icons(&exe);
-            }
-        });
+        // A portable copy writes nothing to the registry on its own.
+        if !crate::portable::on() {
+            std::thread::spawn(|| {
+                if let Ok(exe) = std::env::current_exe() {
+                    assoc::fix_file_icons(&exe);
+                }
+            });
+        }
         if a.settings.autosave {
             a.adopt_orphaned_sessions();
             a.restore_session();
@@ -4369,7 +4373,8 @@ impl App {
         }
         // Once: Notepad's recent files seed File > Recent files. The flag is set
         // before the run, so a child that fails or crashes is not run again.
-        if !settings::recent_imported() {
+        // Not in portable mode: the lists of this PC stay on this PC.
+        if !crate::portable::on() && !settings::recent_imported() {
             settings::set_recent_imported();
             jumplist::run_async(self.hwnd, jumplist::IMPORT_RECENT, vec!["/ImportNotepadRecent".into()]);
         }
@@ -4378,6 +4383,11 @@ impl App {
         let existing_recent = settings::recent();
         if !existing_recent.is_empty() {
             seed_shell_recent(existing_recent);
+        }
+        // Once in a run, not again for each File > New window.
+        if crate::portable::memory_only() && !std::env::args().any(|a| a == "--new-window") {
+            let dir = crate::portable::dir().map(|d| d.display().to_string()).unwrap_or_default();
+            self.error(&i18n::tr().msg_portable_readonly.replace("{app}", APP_NAME).replace("{path}", &dir));
         }
     }
 
@@ -5996,6 +6006,10 @@ static SHELL_RECENT_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic:
 /// worker thread makes the calls, in the order of the opens. main waits for
 /// them before the process ends (wait_shell_recent).
 fn add_to_shell_recent(path: &str) {
+    // The shell keeps its lists in the registry and in the user's profile.
+    if crate::portable::on() {
+        return;
+    }
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{channel, Sender};
     static WORKER: std::sync::OnceLock<Sender<String>> = std::sync::OnceLock::new();
@@ -6020,7 +6034,7 @@ fn add_to_shell_recent(path: &str) {
 }
 
 fn seed_shell_recent(paths: Vec<String>) {
-    if paths.is_empty() {
+    if paths.is_empty() || crate::portable::on() {
         return;
     }
     std::thread::spawn(move || {
@@ -6995,7 +7009,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let cds = &*(lparam as *const COPYDATASTRUCT);
                 // During a dialog the answer belongs to the tab that asked, so no other tab may
                 // come to the front: the sender opens a window of its own.
-                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::COPYDATA_OPEN_FILES && !cds.lpData.is_null() && cds.cbData > 0 {
+                if IsWindowEnabled(hwnd) != 0 && cds.dwData == ipc::copydata_id() && !cds.lpData.is_null() && cds.cbData > 0 {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(payload) = ipc::decode_payload(bytes) {
                         let forced = if payload.force_ansi {
