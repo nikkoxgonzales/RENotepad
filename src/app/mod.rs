@@ -1556,7 +1556,21 @@ impl App {
 
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             let mut hdwp = BeginDeferWindowPos(12);
+            // The style, not IsWindowVisible: that is false while the main window is hidden.
+            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
+            let main = self.hwnd;
             let mut defer = |h: HWND, x: i32, y: i32, w: i32, ht: i32, f: u32| {
+                // Already there: SWP_NOCOPYBITS would repaint the whole view for a
+                // layout that moves nothing (a click in the other split pane).
+                let shown = styled(h);
+                if (shown || f & SWP_SHOWWINDOW == 0) && (!shown || f & SWP_HIDEWINDOW == 0) {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(h, &mut r);
+                    MapWindowPoints(std::ptr::null_mut(), main, (&mut r as *mut RECT).cast(), 2);
+                    if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, ht) {
+                        return;
+                    }
+                }
                 if !hdwp.is_null() {
                     hdwp = DeferWindowPos(hdwp, h, std::ptr::null_mut(), x, y, w, ht, f);
                 } else {
@@ -1564,8 +1578,6 @@ impl App {
                 }
             };
 
-            // The style, not IsWindowVisible: that is false while the main window is hidden.
-            let styled = |h: HWND| !h.is_null() && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             let (fbox, results) = (self.explorer.filter_edit, self.explorer.results);
             if pane > 0 && !tree.is_null() {
                 let hdr = self.chrome.pane_header_height() + self.chrome.pane_filter_height();
@@ -2333,10 +2345,11 @@ impl App {
     }
 
     fn ensure_split_clone_edit(&mut self) {
-        self.destroy_split_clone_edit();
         let text = get_edit_text(self.edit());
         let zoom = self.doc().zoom;
         let clone = self.make_edit(&text, (0, 0), false, zoom);
+        // The old one goes after the new one is ready: no empty pane in between.
+        self.destroy_split_clone_edit();
         self.split_clone_edit = clone;
         unsafe {
             SendMessageW(clone, EM_SETREADONLY, self.view_only() as usize, 0);
@@ -2520,6 +2533,15 @@ impl App {
             }
             SendMessageW(edit, EM_SETRECTNP, 0, &rc as *const RECT as isize);
         }
+    }
+
+    /// `hwnd` is an editor whose big paints go through the memory bitmap. Not
+    /// during an IME composition (the control draws it) and not read-only (its
+    /// background is another brush).
+    fn buffers_plain(&self, hwnd: HWND) -> bool {
+        self.composing != hwnd
+            && (hwnd == self.split_clone_edit || self.docs.iter().any(|d| d.edit == hwnd))
+            && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & ES_READONLY as u32 == 0
     }
 
     fn invalidate_chrome(&self) {
@@ -2783,12 +2805,14 @@ impl App {
         let m = self.modified();
         let t = format!("{}{} - {APP_NAME}", if m { "*" } else { "" }, self.tab_title(self.cur));
         if t != self.shown_title {
+            // Only the unsaved mark changed: the text needs no paint.
+            let renamed = t.trim_start_matches('*') != self.shown_title.trim_start_matches('*');
             dialogs::set_text(self.hwnd, &t);
             self.shown_title = t;
             self.invalidate_chrome();
             self.invalidate_split_panes();
             // Save as or a rename to HTML, XML or Markdown: `-->` is no arrow there.
-            if self.arrows_for(self.edit()) {
+            if renamed && self.arrows_for(self.edit()) {
                 unsafe { InvalidateRect(self.edit(), std::ptr::null(), 0) };
             }
         }
@@ -4120,6 +4144,30 @@ impl App {
         // old scroll-to-caret behaviour there; restore only on a real change.
         let saved_top = if prev_cur == i { None } else { self.docs[i].saved_top_line };
         unsafe {
+            self.layout();
+            if self.view_split.is_markdown_live() {
+                ShowWindow(self.edit(), SW_SHOW);
+                if !self.preview().is_null() {
+                    ShowWindow(self.preview(), SW_SHOW);
+                }
+                self.render_preview(self.cur);
+                self.restore_top_line(saved_top);
+                SetFocus(self.edit());
+            } else {
+                // The scrollbars settle while the view is still hidden.
+                self.fit_scrollbars();
+                ShowWindow(self.view(), SW_SHOW);
+                for &tab_idx in self.view_split.panes() {
+                    let v = self.doc_view(tab_idx);
+                    if !v.is_null() {
+                        ShowWindow(v, SW_SHOW);
+                    }
+                }
+                self.restore_top_line(saved_top);
+                SetFocus(self.view());
+            }
+            // The old view goes after the new one is in place: the window
+            // never shows the bare area between two tabs.
             for (k, d) in self.docs.iter().enumerate() {
                 let in_multi = !multi_panes.is_empty() && multi_panes.contains(&k);
                 let has_overlay = (!d.preview.is_null() && !(k == i && md_live))
@@ -4145,26 +4193,6 @@ impl App {
                 if k != i && !d.gate.is_null() {
                     ShowWindow(d.gate, SW_HIDE);
                 }
-            }
-            self.layout();
-            if self.view_split.is_markdown_live() {
-                ShowWindow(self.edit(), SW_SHOW);
-                if !self.preview().is_null() {
-                    ShowWindow(self.preview(), SW_SHOW);
-                }
-                self.render_preview(self.cur);
-                self.restore_top_line(saved_top);
-                SetFocus(self.edit());
-            } else {
-                ShowWindow(self.view(), SW_SHOW);
-                for &tab_idx in self.view_split.panes() {
-                    let v = self.doc_view(tab_idx);
-                    if !v.is_null() {
-                        ShowWindow(v, SW_SHOW);
-                    }
-                }
-                self.restore_top_line(saved_top);
-                SetFocus(self.view());
             }
         }
         self.fit_scrollbars();
@@ -4209,7 +4237,8 @@ impl App {
         }
         let d = self.docs.remove(i);
         session::cleanup_buffer(&self.session_dir, &session::buffer_filename(d.session_id));
-        unsafe {
+        // Its windows go after the next tab shows (below).
+        let destroy = |d: Doc| unsafe {
             DestroyWindow(d.edit);
             if !d.preview.is_null() {
                 DestroyWindow(d.preview);
@@ -4226,13 +4255,14 @@ impl App {
             if !d.gate.is_null() {
                 DestroyWindow(d.gate);
             }
-        }
+        };
         let next = if self.cur > i { self.cur - 1 } else { self.cur.min(self.docs.len() - 1) };
         self.view_split.on_tab_closed(i, self.docs.len(), next);
         if let Some(t) = snap {
             self.closed_tabs.push(t);
         }
         self.switch_to(next);
+        destroy(d);
         self.schedule_autosave();
         true
     }
@@ -4770,6 +4800,7 @@ impl App {
 
     fn toggle_wrap(&mut self) {
         self.settings.wrap = !self.settings.wrap;
+        let mut olds = Vec::with_capacity(self.docs.len());
         for i in 0..self.docs.len() {
             let old = self.docs[i].edit;
             let content = get_edit_text(old);
@@ -4778,9 +4809,19 @@ impl App {
             let edit = self.make_edit(&content, (s as usize, e as usize), self.doc_modified(i), self.docs[i].zoom);
             self.docs[i].edit = edit;
             self.docs[i].saved_top_line = None;
-            unsafe { DestroyWindow(old) };
+            unsafe {
+                // A hex or binary view stays read-only.
+                if GetWindowLongW(old, GWL_STYLE) as u32 & ES_READONLY as u32 != 0 {
+                    SendMessageW(edit, EM_SETREADONLY, 1, 0);
+                }
+            }
+            olds.push(old);
         }
         self.switch_to(self.cur);
+        // The old editors stay on the screen until the new ones are in place.
+        for old in olds {
+            unsafe { DestroyWindow(old) };
+        }
     }
 
     fn choose_font(&mut self) {
@@ -4828,39 +4869,50 @@ impl App {
         }
         self.explorer.apply_theme();
         self.style_chrome_tip();
-        for i in 0..self.docs.len() {
-            let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
-            theme::apply_control(edit, "DarkMode_Explorer");
-            if !preview.is_null() {
-                theme::apply_control(preview, "DarkMode_Explorer");
-                self.pad_edit(preview);
-                self.render_preview(i);
-            }
-            let d = &self.docs[i];
-            if !d.table_view.is_null() {
-                table_view::retheme(d.table_view);
-            }
-            if !d.pdf_view.is_null() {
-                pdf_view::retheme(d.pdf_view);
-            }
-            if !d.image_view.is_null() {
-                image_view::retheme(d.image_view);
-            }
+        // The shown tabs first, then one repaint of everything, then the hidden
+        // tabs (a Markdown render each): the window never shows half a theme.
+        let shown = |a: &App, i: usize| i == a.cur || a.view_split.panes().contains(&i);
+        for i in (0..self.docs.len()).filter(|&i| shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
         }
-        // A new theme resets the control's text rect: put the inset back.
-        for k in 0..self.docs.len() {
-            self.pad_edit(self.docs[k].edit);
-            if !self.docs[k].preview.is_null() {
-                self.pad_edit(self.docs[k].preview);
-            }
+        if !self.split_clone_edit.is_null() {
+            theme::apply_control(self.split_clone_edit, "DarkMode_Explorer");
+            self.pad_edit(self.split_clone_edit);
         }
         unsafe {
             if !self.find_dlg.is_null() {
                 theme::apply_dialog(self.find_dlg);
                 RedrawWindow(self.find_dlg, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
             }
-            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE);
+            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE | RDW_UPDATENOW);
         }
+        for i in (0..self.docs.len()).filter(|&i| !shown(self, i)).collect::<Vec<_>>() {
+            self.retheme_tab(i);
+        }
+    }
+
+    /// The controls of tab `i` in the theme of now.
+    fn retheme_tab(&mut self, i: usize) {
+        let (edit, preview) = (self.docs[i].edit, self.docs[i].preview);
+        theme::apply_control(edit, "DarkMode_Explorer");
+        if !preview.is_null() {
+            theme::apply_control(preview, "DarkMode_Explorer");
+            self.pad_edit(preview);
+            self.render_preview(i);
+        }
+        let d = &self.docs[i];
+        if !d.table_view.is_null() {
+            table_view::retheme(d.table_view);
+        }
+        if !d.pdf_view.is_null() {
+            pdf_view::retheme(d.pdf_view);
+        }
+        if !d.image_view.is_null() {
+            image_view::retheme(d.image_view);
+        }
+        // A new theme resets the control's text rect: put the inset back.
+        self.pad_edit(edit);
+        self.pad_edit(preview);
     }
 
     fn save_placement(&mut self) {
@@ -6296,7 +6348,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 hwnd,
                                 &dirty,
                                 std::ptr::null_mut(),
-                                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
                             );
                         }
                     }
@@ -6668,6 +6720,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_HINT_TEST => a.test_hint(wparam),
         WM_ERASEBKGND => 1,
+        // -1: DefWindowProc keeps the state and draws no frame of its own.
+        WM_NCACTIVATE => DefWindowProcW(hwnd, msg, wparam, -1),
         WM_CTLCOLOREDIT if !a.explorer.filter_edit.is_null() && lparam as HWND == a.explorer.filter_edit => a.explorer.filter_color(wparam as HDC),
         WM_CTLCOLOREDIT => theme::edit_color(wparam as HDC).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         WM_SIZE => {
@@ -7452,6 +7506,30 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 UpdateWindow(hwnd);
                 return r;
+            }
+        }
+        // No layer over this text. The control erases on the screen and then draws,
+        // so a tab switch or a resize flashed the bare background: the same one
+        // BitBlt. A thin strip (a scroll, a typed line) stays with the control,
+        // which draws only those lines.
+        if matches!(msg, WM_ERASEBKGND | WM_PAINT) && a.buffers_plain(hwnd) {
+            let mut r: RECT = std::mem::zeroed();
+            if msg == WM_PAINT {
+                GetUpdateRect(hwnd, &mut r, 0);
+            } else if WindowFromDC(wparam as HDC) == hwnd {
+                GetClipBox(wparam as HDC, &mut r);
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            if (r.bottom - r.top) * 4 > rc.bottom {
+                if msg == WM_ERASEBKGND {
+                    return 1;
+                }
+                let res = a.paint_colored(hwnd);
+                if hwnd == a.edit() {
+                    a.colored_painted = false;
+                }
+                return res;
             }
         }
         watch_arrows = a.settings.show_arrows && draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0;

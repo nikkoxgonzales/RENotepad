@@ -7,7 +7,7 @@ impl App {
     pub(super) fn relayout(&mut self) {
         self.layout();
         self.fit_scrollbars();
-        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        self.invalidate_chrome(); // layout repaints the pane header, the splitters and the split frames
     }
 
     /// A new root for the pane (None = no folder), with where it came from.
