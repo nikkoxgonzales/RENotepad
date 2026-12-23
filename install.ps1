@@ -405,6 +405,8 @@ function Add-ToUserPath([string]$Dir) {
 $ui = New-Progress
 $tmpDir = $null
 try {
+  # A full path: PATH gets it, and .NET has another current folder than PowerShell.
+  if ($InstallDir) { $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir) }
   $arch = Get-HostArch
   Set-Step $ui 'Checking for the latest version' "Checking latest release for Windows ($arch)..."
   $existing = Find-ExistingInstall $InstallDir
