@@ -157,6 +157,8 @@ pub(crate) fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Reg
         .case_insensitive(!opts.match_case)
         .dot_matches_new_line(opts.dot_matches_newline)
         .multi_line(true)
+        // ^ $ and . know CR LF, LF and CR as line ends, as the editor does.
+        .crlf(true)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -176,6 +178,19 @@ fn utf8_to_utf16_offset(s: &str, byte_off: usize) -> usize {
     s[..byte_off.min(s.len())].encode_utf16().count()
 }
 
+/// `find_at`, without an empty match between a CR and its LF: a replacement there
+/// would cut the line break in two.
+fn find_from<'h>(re: &regex_lite::Regex, hay: &'h str, mut pos: usize) -> Option<regex_lite::Match<'h>> {
+    loop {
+        let m = re.find_at(hay, pos)?;
+        let at = m.start();
+        if m.end() > at || at == 0 || hay.as_bytes().get(at - 1..=at) != Some(b"\r\n") {
+            return Some(m);
+        }
+        pos = at + 1;
+    }
+}
+
 /// Where the search goes on after a match: behind it, or one character on when it is empty.
 fn after_match(hay: &str, start: usize, end: usize) -> usize {
     if end > start { end } else { end + hay[end..].chars().next().map_or(1, char::len_utf8) }
@@ -188,7 +203,7 @@ fn after_match(hay: &str, start: usize, end: usize) -> usize {
 /// selection from each of its characters is slow.
 fn next_inside(re: &regex_lite::Regex, hay: &str, mut pos: usize, hi: usize) -> Option<(usize, usize)> {
     while pos <= hi {
-        let m = re.find_at(hay, pos)?;
+        let m = find_from(re, hay, pos)?;
         if m.start() > hi || (m.start() == hi && hi < hay.len()) {
             return None;
         }
@@ -227,11 +242,11 @@ pub fn find_with_mode(
             if down {
                 let from_u16 = sel.1.min(text.len());
                 let mut from_b = utf16_to_utf8_offset(&hay, from_u16);
-                if let Some(m) = re.find_at(&hay, from_b) {
+                if let Some(m) = find_from(&re, &hay, from_b) {
                     if m.start() == m.end() && m.start() == from_b && sel.0 == sel.1 && from_b < hay.len() {
                         if let Some(ch) = hay[from_b..].chars().next() {
                             from_b += ch.len_utf8();
-                            if let Some(m2) = re.find_at(&hay, from_b) {
+                            if let Some(m2) = find_from(&re, &hay, from_b) {
                                 let s = utf8_to_utf16_offset(&hay, m2.start());
                                 let e = utf8_to_utf16_offset(&hay, m2.end());
                                 return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
@@ -244,7 +259,7 @@ pub fn find_with_mode(
                     }
                 }
                 if opts.wrap {
-                    if let Some(m) = re.find(&hay) {
+                    if let Some(m) = find_from(&re, &hay, 0) {
                         let s = utf8_to_utf16_offset(&hay, m.start());
                         let e = utf8_to_utf16_offset(&hay, m.end());
                         return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
@@ -262,7 +277,7 @@ pub fn find_with_mode(
                 let mut prev: Option<(usize, usize)> = None;
                 let mut pos = 0usize;
                 while pos < to_b {
-                    match re.find_at(&hay, pos) {
+                    match find_from(&re, &hay, pos) {
                         Some(m) if m.start() < to_b => {
                             let next = if m.end() > m.start() {
                                 m.end()

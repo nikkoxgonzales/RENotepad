@@ -87,6 +87,69 @@ fn prop_regex_count_and_replace_equal_the_library() {
     });
 }
 
+/// In a CR LF file "." took the CR and "$" was between CR and LF, so a regex
+/// Replace all turned CR LF into LF. Judge: the same command on each row.
+#[test]
+fn prop_a_regex_knows_the_line_ends_of_each_file() {
+    type Row = fn(&str) -> String;
+    let rules: [(&str, &str, Row); 6] = [
+        ("a.*", "x", |r| r.find('a').map_or(r.to_string(), |k| format!("{}x", &r[..k]))),
+        ("$", ";", |r| format!("{r};")),
+        ("^", "> ", |r| format!("> {r}")),
+        ("b$", "x", |r| r.strip_suffix('b').map_or(r.to_string(), |r| format!("{r}x"))),
+        ("^a", "", |r| r.strip_prefix('a').unwrap_or(r).to_string()),
+        (".", "", |_| String::new()),
+    ];
+    check(0x200F_0000, 1500, &["a", "b", "\n", "\u{1F600}", " "], 14, 2, |c| {
+        for eol in ["\r\n", "\n", "\r"] {
+            let text = c.text().replace('\n', eol);
+            let (pat, with, row) = rules[c.n(0) % 6];
+            let (out, _) = text::replace_all_with_mode(&w(&text), pat, with, opts(SearchMode::Regex), None)?;
+            let want = c.text().split('\n').map(row).collect::<Vec<_>>().join(eol);
+            same(&format!("{pat} with {eol:?}"), &String::from_utf16_lossy(&out), &want)?;
+            // A pattern that names the break finds each one.
+            let named = eol.replace('\r', "\\r").replace('\n', "\\n");
+            let breaks = c.text().matches('\n').count();
+            same("breaks", &text::count_matches(&w(&text), &named, opts(SearchMode::Regex), None)?, &breaks)?;
+            // Find next, Find in files and Replace see the same match.
+            let ends: Vec<usize> = c.text().split('\n').scan(0, |at, r| {
+                *at += w(r).len();
+                let end = *at;
+                *at += eol.len();
+                Some((end, r.ends_with('b')))
+            }).filter(|e| e.1).map(|e| e.0 - 1).collect();
+            let t = w(&text);
+            let first = text::find_with_mode(&t, "b$", (0, 0), true, opts(SearchMode::Regex))?;
+            same("find next", &first.map(|h| (h.start, h.len)), &ends.first().map(|&s| (s, 1)))?;
+            let q = file_search::Query { text: "b$".into(), match_case: true, regex: true, ..Default::default() };
+            for (nth, &s) in ends.iter().enumerate() {
+                same("find in files", &file_search::locate(&q, &t, rows(&t[..s]).len(), nth, ends.len()), &Some((s, s + 1)))?;
+            }
+            same("no file match", &file_search::locate(&q, &t, 1, 0, 0).is_none(), &ends.is_empty())?;
+            same("replace", &text::replace_selection_with_mode(&w("ab"), "a.$", "x", opts(SearchMode::Regex))?, &Some(w("x")))?;
+        }
+        Ok(())
+    });
+}
+
+/// No empty match lies between a CR and its LF, in either direction.
+#[test]
+fn prop_an_empty_match_never_cuts_a_line_break() {
+    check(0x2010_0000, 1500, &["a", "x", "\r\n", "\r", "\n"], 12, 1, |c| {
+        let t = c.units();
+        let (out, _) = text::replace_all_with_mode(&t, "x*", "", opts(SearchMode::Regex), None)?;
+        same("text", &String::from_utf16_lossy(&out), &c.text().replace('x', ""))?;
+        let (out, _) = text::replace_all_with_mode(&t, "x*", "-", opts(SearchMode::Regex), None)?;
+        ensure!(!String::from_utf16_lossy(&out).contains("\r-\n") || c.text().contains("\rx"), "a cut break");
+        for down in [true, false] {
+            if let Some(h) = text::find_with_mode(&t, "x*", (c.pos(0, &t), c.pos(0, &t)), down, SearchOpts { wrap: true, ..opts(SearchMode::Regex) })? {
+                ensure!(super::whole(&t, h.start) && super::whole(&t, h.start + h.len), "{h:?} cuts a break");
+            }
+        }
+        Ok(())
+    });
+}
+
 /// Bug class of 0.22.0: a search in the selection sees the true line edges, and
 /// it changes nothing outside.
 #[test]
