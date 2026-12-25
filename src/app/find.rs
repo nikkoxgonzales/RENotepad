@@ -3,7 +3,7 @@ use crate::dialogs::{COMBOBOX, STATIC};
 
 use crate::settings::FIND_HISTORY_MAX;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, VK_F3};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const CB_ADDSTRING: u32 = 0x0143;
@@ -510,8 +510,12 @@ impl App {
         self.set_find_status(&msg);
     }
 
+    /// Ctrl+F or Ctrl+H in the editor, or the menu.
     pub(super) fn open_find(&mut self, replace: bool) {
         unsafe {
+            if !self.find_dlg.is_null() {
+                read_find_dialog(self.find_dlg); // what the user typed there stays
+            }
             // Seed with a short single-line selection, like Notepad.
             let (s, e) = self.sel();
             if e > s && e - s < 128 {
@@ -522,6 +526,13 @@ impl App {
                 }
             }
             self.keep_range_on_open();
+            self.show_find(replace);
+        }
+    }
+
+    /// Show the dialog with the text and the choices of the settings.
+    fn show_find(&mut self, replace: bool) {
+        unsafe {
             let mut at = self.find_pos;
             if !self.find_dlg.is_null() {
                 if self.find_is_replace == replace {
@@ -696,8 +707,26 @@ pub unsafe fn find_key(dlg: HWND, msg: &MSG) -> bool {
     }
     let down = |vk: u16| GetKeyState(vk as i32) < 0;
     let combo = GetDlgItem(dlg, IDC_FIND_TEXT as i32);
+    let vk = msg.wParam as u16;
+    if vk == VK_F3 && !down(VK_CONTROL) {
+        read_find_dialog(dlg);
+        let a = app();
+        if a.settings.search.is_empty() {
+            SetFocus(combo);
+        } else {
+            SendMessageW(a.hwnd, WM_COMMAND, if down(VK_SHIFT) { IDM_FIND_PREV } else { IDM_FIND_NEXT } as usize, 0);
+        }
+        return true;
+    }
+    // The text of the box goes along, not the selection of the editor: that is often the
+    // match of an older search.
+    if (vk == b'F' as u16 || vk == b'H' as u16) && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU) {
+        read_find_dialog(dlg);
+        app().show_find(vk == b'H' as u16);
+        return true;
+    }
     // With its list open, the box itself takes the Enter key.
-    if msg.wParam as u16 == VK_RETURN && down(VK_SHIFT) && !down(VK_CONTROL) && IsChild(combo, msg.hwnd) != 0 && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) == 0 {
+    if vk == VK_RETURN && down(VK_SHIFT) && !down(VK_CONTROL) && IsChild(combo, msg.hwnd) != 0 && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) == 0 {
         if GetWindowTextLengthW(combo) > 0 {
             SendMessageW(dlg, WM_COMMAND, IDC_FIND_OTHER_WAY as usize, 0);
         }

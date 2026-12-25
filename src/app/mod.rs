@@ -572,7 +572,6 @@ pub struct App {
     shown_title: String,
     hook: HWINEVENTHOOK,
     pub accel: HACCEL,
-    pub global_accel: HACCEL,
     /// The bracket outlines last drawn (client coordinates of the editor), and
     /// the scroll position then (first visible line, horizontal position).
     bracket_rects: [Option<RECT>; 2],
@@ -717,7 +716,6 @@ impl App {
             shown_title: String::new(),
             hook: std::ptr::null_mut(),
             accel: std::ptr::null_mut(),
-            global_accel: std::ptr::null_mut(),
             bracket_rects: [None, None],
             bracket_scroll: (0, 0),
             word_hl_hits: Vec::new(),
@@ -841,8 +839,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             bars: (true, true),
             shown_title: String::new(),
             hook: std::ptr::null_mut(),
-            accel: accelerators(false),
-            global_accel: accelerators(true),
+            accel: accelerators(),
             bracket_rects: [None, None],
             bracket_scroll: (0, 0),
             word_hl_hits: Vec::new(),
@@ -1021,71 +1018,66 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
     }
 }
 
-fn accelerators(global: bool) -> HACCEL {
-    let table: Vec<ACCEL> = accel_list(global).iter().map(|&(f, k, cmd)| ACCEL { fVirt: f, key: k, cmd }).collect();
+fn accelerators() -> HACCEL {
+    let table: Vec<ACCEL> = accel_list().iter().map(|&(f, k, cmd)| ACCEL { fVirt: f, key: k, cmd }).collect();
     unsafe { CreateAcceleratorTableW(table.as_ptr(), table.len() as i32) }
 }
 
 /// The accelerator table: (FVIRTKEY flags, key, command). The chrome tooltips
 /// name some of these keys (`chrome::tip_shortcut`); a test checks them here.
-fn accel_list(global: bool) -> Vec<(u8, u16, u16)> {
+fn accel_list() -> Vec<(u8, u16, u16)> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     let c = FVIRTKEY | FCONTROL;
     let cs = c | FSHIFT;
-    let mut list: Vec<(u8, u16, u16)> = vec![
+    vec![
         (FVIRTKEY, VK_F3, IDM_FIND_NEXT),
         (FVIRTKEY | FSHIFT, VK_F3, IDM_FIND_PREV),
-    ];
-    if !global {
-        list.extend([
-            (c, b'N' as u16, IDM_NEW),
-            (c, b'T' as u16, IDM_NEW),
-            (cs, b'N' as u16, IDM_NEW_WINDOW),
-            (c, b'O' as u16, IDM_OPEN),
-            (c, b'S' as u16, IDM_SAVE),
-            (cs, b'S' as u16, IDM_SAVE_AS),
-            (c, b'P' as u16, IDM_PRINT),
-            (c, b'W' as u16, IDM_CLOSE_TAB),
-            (c, VK_F4, IDM_CLOSE_TAB),
-            (cs, b'W' as u16, IDM_CLOSE_WINDOW),
-            (cs, b'T' as u16, IDM_REOPEN_TAB),
-            (c, VK_TAB, IDM_NEXT_TAB),
-            (cs, VK_TAB, IDM_PREV_TAB),
-            (c, VK_NEXT, IDM_NEXT_TAB),
-            (c, VK_PRIOR, IDM_PREV_TAB),
-            (c, b'F' as u16, IDM_FIND),
-            (cs, b'F' as u16, IDM_FIND_IN_FILES),
-            (c, b'H' as u16, IDM_REPLACE),
-            (c, b'G' as u16, IDM_GOTO),
-            (cs, b'M' as u16, IDM_PREVIEW),
-            (FVIRTKEY | FCONTROL | FALT, b'M' as u16, IDM_SPLIT_MARKDOWN),
-            (FVIRTKEY | FCONTROL | FALT, b'S' as u16, IDM_SPLIT_TABS),
-            (c, b'B' as u16, IDM_FOLDER_PANE),
-            (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
-            (cs, b'P' as u16, IDM_QUICK_OPEN),
-            (cs, b'V' as u16, IDM_NEW_IMAGE_CLIPBOARD),
-            (cs, b'O' as u16, IDM_OUTLINE),
-            (c, b'A' as u16, IDM_SELECT_ALL),
-            // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
-            (c, b'Z' as u16, IDM_UNDO),
-            (cs, b'Z' as u16, IDM_REDO),
-            (c, b'Y' as u16, IDM_REDO),
-            (c, b'D' as u16, IDM_DUPLICATE),
-            (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
-            // No F2 entries here: a table accelerator swallows F2 before the
-            // focused control sees it, which broke the folder tree's rename.
-            // The editor subclass handles F2 (see bookmark_key_command).
-            (FVIRTKEY | FSHIFT | FALT, b'S' as u16, IDM_LINE_TRIM_TRAILING),
-            (FVIRTKEY, VK_F5, IDM_TIME_DATE),
-            (c, VK_OEM_PLUS, IDM_ZOOM_IN),
-            (c, VK_ADD, IDM_ZOOM_IN),
-            (c, VK_OEM_MINUS, IDM_ZOOM_OUT),
-            (c, VK_SUBTRACT, IDM_ZOOM_OUT),
-            (c, b'0' as u16, IDM_ZOOM_RESET),
-            (c, VK_NUMPAD0, IDM_ZOOM_RESET),
-        ]);
-    }
-    list
+        (c, b'N' as u16, IDM_NEW),
+        (c, b'T' as u16, IDM_NEW),
+        (cs, b'N' as u16, IDM_NEW_WINDOW),
+        (c, b'O' as u16, IDM_OPEN),
+        (c, b'S' as u16, IDM_SAVE),
+        (cs, b'S' as u16, IDM_SAVE_AS),
+        (c, b'P' as u16, IDM_PRINT),
+        (c, b'W' as u16, IDM_CLOSE_TAB),
+        (c, VK_F4, IDM_CLOSE_TAB),
+        (cs, b'W' as u16, IDM_CLOSE_WINDOW),
+        (cs, b'T' as u16, IDM_REOPEN_TAB),
+        (c, VK_TAB, IDM_NEXT_TAB),
+        (cs, VK_TAB, IDM_PREV_TAB),
+        (c, VK_NEXT, IDM_NEXT_TAB),
+        (c, VK_PRIOR, IDM_PREV_TAB),
+        (c, b'F' as u16, IDM_FIND),
+        (cs, b'F' as u16, IDM_FIND_IN_FILES),
+        (c, b'H' as u16, IDM_REPLACE),
+        (c, b'G' as u16, IDM_GOTO),
+        (cs, b'M' as u16, IDM_PREVIEW),
+        (FVIRTKEY | FCONTROL | FALT, b'M' as u16, IDM_SPLIT_MARKDOWN),
+        (FVIRTKEY | FCONTROL | FALT, b'S' as u16, IDM_SPLIT_TABS),
+        (c, b'B' as u16, IDM_FOLDER_PANE),
+        (cs, b'E' as u16, IDM_FOLDER_PANE_KEY),
+        (cs, b'P' as u16, IDM_QUICK_OPEN),
+        (cs, b'V' as u16, IDM_NEW_IMAGE_CLIPBOARD),
+        (cs, b'O' as u16, IDM_OUTLINE),
+        (c, b'A' as u16, IDM_SELECT_ALL),
+        // Ours, not the Edit control's: Ctrl+Z reached it as a typed character.
+        (c, b'Z' as u16, IDM_UNDO),
+        (cs, b'Z' as u16, IDM_REDO),
+        (c, b'Y' as u16, IDM_REDO),
+        (c, b'D' as u16, IDM_DUPLICATE),
+        (FVIRTKEY | FSHIFT | FALT, b'F' as u16, IDM_FORMAT_JSON),
+        // No F2 entries here: a table accelerator swallows F2 before the
+        // focused control sees it, which broke the folder tree's rename.
+        // The editor subclass handles F2 (see bookmark_key_command).
+        (FVIRTKEY | FSHIFT | FALT, b'S' as u16, IDM_LINE_TRIM_TRAILING),
+        (FVIRTKEY, VK_F5, IDM_TIME_DATE),
+        (c, VK_OEM_PLUS, IDM_ZOOM_IN),
+        (c, VK_ADD, IDM_ZOOM_IN),
+        (c, VK_OEM_MINUS, IDM_ZOOM_OUT),
+        (c, VK_SUBTRACT, IDM_ZOOM_OUT),
+        (c, b'0' as u16, IDM_ZOOM_RESET),
+        (c, VK_NUMPAD0, IDM_ZOOM_RESET),
+    ]
 }
 
 /// Milliseconds since Windows started.
@@ -8498,7 +8490,7 @@ mod tooltip_tests {
     /// its access key in each language (WM_SYSCOMMAND SC_KEYMENU opens it).
     #[test]
     fn tooltip_shortcuts_match_the_accelerator_table() {
-        let table = accel_list(false);
+        let table = accel_list();
         let mut checked = 0;
         for hit in TIP_BUTTONS {
             let Some(key) = chrome::tip_shortcut(&i18n::EN, hit) else { continue };

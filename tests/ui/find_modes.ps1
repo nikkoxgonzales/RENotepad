@@ -76,7 +76,7 @@ public static class Fk {
 '@
 function Key($h, $vk, [int[]]$held = @()) {
   [Fk]::Hold($h, $held)
-  try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $h } finally { [Fk]::Release($main) }
+  try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $main } finally { [Fk]::Release($main) }
 }
 $SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
 Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w); [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [In, Out] int[] p); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
@@ -425,7 +425,41 @@ try {
   $screen = 76..79 | ForEach-Object { [Lib.Child]::GetSystemMetrics($_) } # the box around all screens
   Check 'H: but always on a screen' ($r[0] -ge $screen[0] -and $r[1] -ge $screen[1] -and $r[2] -le $screen[0] + $screen[2] -and $r[3] -le $screen[1] + $screen[3]) $true
   Click-Ctrl $dlg $IDCANCEL
-  # (next step)
+
+  # I. The keys while the dialog has the focus.
+  Set-Doc 'cat dog cow dog cat'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Cmd $dlg 1
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'
+  Key (Box $dlg) $F3; $go = Sel $e; Key (Box $dlg) $F3; $go += " $(Sel $e)"
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cow'; Key (Box $dlg) $F3 $SHIFT
+  Check 'I: F3 and Shift+F3 take the text that is in the box now' "$go $(Sel $e)" '4-7 12-15 8-11'
+  Set-Ctrl $dlg $IDC_FIND_TEXT ''; Key (Box $dlg) $F3
+  Check 'I: F3 with an empty box searches nothing' "$(Sel $e) $(Text (Box $dlg))|" '8-11 |'
+  function Top-Dlg($title) { [Q]::Top($p.Id, '#32770', $title) }
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'; Click-Ctrl $dlg $IDC_MATCH_CASE; Set-BoxSel $dlg 1 1 # "cow" is selected in the editor
+  Key (Box $dlg) 0x48 $CTRL
+  $dlg = Top-Dlg 'Replace'
+  Check 'I: Ctrl+H in Find opens Replace with the text, highlighted, and the choices' "$((Top-Dlg 'Find') -eq [IntPtr]::Zero) $(Box-Sel $dlg) $(Checked $dlg $IDC_MATCH_CASE)" 'True dog 0-3 True'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'bird'; Set-BoxSel $dlg 1 1
+  Key (Box $dlg $IDC_REPLACE_TEXT) 0x48 $CTRL
+  Check 'I: Ctrl+H in Replace highlights the text' "$((Top-Dlg 'Replace') -eq $dlg) $(Box-Sel $dlg)" 'True dog 0-3'
+  Key (Box $dlg) 0x46 $CTRL
+  $dlg = Top-Dlg 'Find'
+  Check 'I: Ctrl+F in Replace opens Find with the text, highlighted' "$((Top-Dlg 'Replace') -eq [IntPtr]::Zero) $(Box-Sel $dlg)" 'True dog 0-3'
+  Key (Box $dlg) 0x48 $CTRL; $dlg = Top-Dlg 'Replace'
+  Check 'I: and the text of Replace with is still there' (Text (Box $dlg $IDC_REPLACE_TEXT)) 'bird'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'fish'; Cmd $main $IDM_REPLACE
+  Check 'I: Ctrl+H in the editor takes the selection, and keeps the text of Replace with' "$(Text (Box $dlg)) $(Text (Box $dlg $IDC_REPLACE_TEXT))" 'cow fish'
+  Click-Ctrl $dlg $IDC_MATCH_CASE; Click-Ctrl $dlg $IDCANCEL
+  foreach ($mode in @(94, 'Vim'), @(95, 'Helix')) {
+    Cmd $main $mode[0]
+    [Q]::PostMessageW($e, 0x102, [IntPtr][int][char]'/', [IntPtr]1) | Out-Null; Quiet $main
+    $dlg = Top-Dlg 'Find'
+    Check "I: / in $($mode[1]) opens Find" ($dlg -ne [IntPtr]::Zero) $true
+    if ($dlg -ne [IntPtr]::Zero) { Click-Ctrl $dlg $IDCANCEL }
+  }
+  Cmd $main 93
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200
