@@ -1,42 +1,88 @@
 # Push a tag that matches Cargo.toml's version (git tag v0.3.0 && git push --tags)
-# and this builds the installer and the portable zip and publishes the release.
+# and this tests and builds the installers and the portable zips, side by side,
+# and publishes the release. Without a tag (Actions > Release > Run workflow) it is
+# a dry run: all of it, but nothing is attested or published.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
+  test:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0' # No debug info: nobody opens a debugger here.
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:RUSTUP_HOME = "$env:RUNNER_TEMP\rustup"; "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Unit tests
+        run: cargo test --locked
+
+  # The published files: no cache goes into them.
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, target: aarch64-pc-windows-msvc }
+    name: Build ${{ matrix.arch }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - name: Rust toolchain
-        run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-pc-windows-msvc
-      - name: Unit tests
-        run: cargo test --locked
-      - name: Build x64 and ARM64 installers and portable zips
-        shell: pwsh
+        # A new toolchain folder on the work drive: quicker than the update of the one in
+        # the image. CARGO_HOME stays, because its path is in the panic texts of the exe.
         run: |
-          ./scripts/package.ps1 -Arch x64
-          ./scripts/package.ps1 -Arch arm64 -KeepDist
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:RUSTUP_HOME = "$env:RUNNER_TEMP\rustup"; "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
+          rustup toolchain install stable --profile minimal --no-self-update -t ${{ matrix.target }}
+          rustup default stable
+      - name: Build the installer and the portable zip
+        run: pwsh scripts/package.ps1 -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
         with:
-          subject-path: |
-            dist/RENotepad-*.exe
-            dist/RENotepad-*.zip
-      - name: Publish the release
+          name: files-${{ matrix.arch }}
+          path: dist/RENotepad-*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and release page
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") { throw "Tag $env:GITHUB_REF_NAME doesn't match Cargo.toml version $v" }
+          $want = foreach ($arch in '-arm64', '') { "RENotepad-$v$arch-portable.zip"; "RENotepad-$v$arch-setup.exe" }
+          $have = @((Get-ChildItem dist -File).Name)
+          if (Compare-Object $want $have) { throw "expected $want in dist, found $have" }
+          # The line ends of Windows, as in the releases before.
+          $sums = $want | ForEach-Object { "$((Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLower())  $_`r`n" }
+          Set-Content dist/SHA256SUMS.txt ($sums -join '') -NoNewline -Encoding utf8NoBOM
+          Get-ChildItem dist -File | ForEach-Object { '{0,10:N0}  {1}' -f $_.Length, $_.Name }
+          Get-Content dist/SHA256SUMS.txt
           # This version's CHANGELOG section ("- <date> — <version>:" and its
           # indented lines) goes on top of the release page.
           $log = Get-Content CHANGELOG.md -Encoding utf8
@@ -57,6 +103,20 @@ jobs:
 
           The files aren't code-signed, so Windows SmartScreen may warn on first run: *More info › Run anyway*. ``SHA256SUMS.txt`` has the checksums. Build provenance is attested: verify with ``gh attestation verify <file> -R nikkoxgonzales/RENotepad``.
           "@ | Add-Content "$env:RUNNER_TEMP/notes.md"
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/RENotepad-*.exe
+            dist/RENotepad-*.zip
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = $env:GITHUB_REF_NAME.TrimStart('v')
           $assets = (Get-ChildItem dist -File).FullName
           if ($assets.Count -ne 5) { throw "expected 5 release files in dist, found $($assets.Count)" }
           gh release create $env:GITHUB_REF_NAME @assets --title "RENotepad $v" --notes-file "$env:RUNNER_TEMP/notes.md" --generate-notes
