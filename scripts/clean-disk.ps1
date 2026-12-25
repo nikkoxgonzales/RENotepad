@@ -1,12 +1,14 @@
 # Disk use of this project: the build folders and dist of each worktree, and what
-# the tests left in %TEMP%. It only lists. -Apply removes what it lists as "remove".
+# the tests and cargo-mutants left in %TEMP%. It only lists. -Apply removes what it
+# lists as "remove".
 #
 # It keeps, with the reason in the list: a folder with a file that git tracks or
 # does not ignore, a build folder that cargo uses, a folder with a running program
 # in it, a leftover newer than -MinAgeHours, one of a live process, and each
 # renotepad* name that the tests do not make. Drafts of the app
 # (%LOCALAPPDATA%\RENotepad, renotepad_session_p*) and its updater files
-# (renotepad-update-*, renotepad-install-*) have such names.
+# (renotepad-update-*, renotepad-install-*) have such names. Of cargo-mutants it takes
+# only the copies of this project: named after one of its worktrees, with its Cargo.toml.
 #
 # Usage: pwsh scripts/clean-disk.ps1 [-Apply] [-MinAgeHours 2] [-SkipBuild] [-SkipTemp]
 param([switch]$Apply, [double]$MinAgeHours = 2, [switch]$SkipBuild, [switch]$SkipTemp, [string]$TempDir = [IO.Path]::GetTempPath())
@@ -16,6 +18,11 @@ $ErrorActionPreference = 'Stop'
 $unit = 'test|session_test|pdf_edit|pdf_view|explorer|imgedit|exif|ec|files|perf_files|same-file|flush|drafts|jl-unit|qo|ini|test_sheets'
 $ui = 'ui|perf|probe|readme-shots|install-scripts|setup|arrows|autocomplete|bingate|bookmarks|bm|cmdsearch|drag-panes|editing|ecws|enc-switch|filter|folderpane|gate|gateqa|helix-mode|img|json|languages|layers|org|outline|pdfribbon|pins|preview|recent|reopen-tab|repaint|save-guard|scroll-pacing|scroll-pixels|smoke|smooth|smooth-scroll|split-view|split-viewers|status|syntax|tab-menu|tabwidth|toolbar|ux|v18|viewer|vim|vim-mode|wordkeys'
 $known = "^(renotepad[-_]($unit|$ui)([-_.].*)?|renotepad\.test\.scripts\..+)$"
+
+$trees = @(git -C $PSScriptRoot worktree list --porcelain | Where-Object { $_ -like 'worktree *' } | ForEach-Object { [IO.Path]::GetFullPath($_.Substring(9)) })
+if ($LASTEXITCODE) { throw 'git worktree list failed' }
+# cargo-mutants-<folder>-<random letters and digits>.tmp
+$mutants = "^cargo-mutants-($(($trees | ForEach-Object { [regex]::Escape((Split-Path $_ -Leaf)) }) -join '|'))-[a-z0-9]+(\.tmp)?$"
 
 $running = @(Get-CimInstance Win32_Process | Where-Object ProcessId -ne $PID | Select-Object ProcessId, ExecutablePath, CommandLine)
 $rows = [Collections.Generic.List[object]]::new()
@@ -43,7 +50,7 @@ function Is-Link($item) { [bool]($item.Attributes -band [IO.FileAttributes]::Rep
 
 # Cargo holds an open handle on .cargo-lock (or .cargo-build-lock) for the whole build.
 function Cargo-Uses($target) {
-  foreach ($lock in Get-ChildItem -LiteralPath $target -Recurse -Depth 2 -Force -File -Filter '.cargo*lock' -ErrorAction SilentlyContinue) {
+  foreach ($lock in Get-ChildItem -LiteralPath $target -Recurse -Depth 3 -Force -File -Filter '.cargo*lock' -ErrorAction SilentlyContinue) {
     try { [IO.File]::Open($lock.FullName, 'Open', 'ReadWrite', 'None').Close() } catch { return 'cargo builds in it now' }
   }
 }
@@ -61,7 +68,12 @@ function Why-Keep-Build($tree, $dir) {
 
 function Why-Keep-Temp($item) {
   if (Is-Link $item) { return 'a link' }
-  if ($item.Name -notmatch $known) { return 'not a name of the tests' }
+  if ($item.Name -match $mutants) {
+    $toml = Join-Path $item.FullName 'Cargo.toml'
+    if (-not (Test-Path -LiteralPath $toml) -or -not (Select-String -LiteralPath $toml -Pattern '^name = "renotepad"$' -Quiet)) { return 'not a copy of this project' }
+    $use = Cargo-Uses $item.FullName
+    if ($use) { return $use }
+  } elseif ($item.Name -notmatch $known) { return 'not a name of the tests' }
   $use = User-Of $item.FullName
   if ($use) { return $use }
   foreach ($n in [regex]::Matches($item.Name, '(?<![0-9a-f])\d{3,}(?![0-9a-f])')) {
@@ -73,8 +85,6 @@ function Why-Keep-Temp($item) {
 }
 
 if (-not $SkipBuild) {
-  $trees = git -C $PSScriptRoot worktree list --porcelain | Where-Object { $_ -like 'worktree *' } | ForEach-Object { [IO.Path]::GetFullPath($_.Substring(9)) }
-  if ($LASTEXITCODE) { throw 'git worktree list failed' }
   foreach ($tree in $trees | Where-Object { Test-Path -LiteralPath $_ }) {
     foreach ($dir in Get-ChildItem -LiteralPath $tree -Directory -Force | Where-Object Name -match '^(target([-_.].*)?|dist)$') {
       Add-Row 'build' $dir (Why-Keep-Build $tree $dir)
@@ -82,7 +92,7 @@ if (-not $SkipBuild) {
   }
 }
 if (-not $SkipTemp) {
-  foreach ($item in Get-ChildItem -LiteralPath $TempDir -Force | Where-Object Name -match '^\.?renotepad') { Add-Row 'temp' $item (Why-Keep-Temp $item) }
+  foreach ($item in Get-ChildItem -LiteralPath $TempDir -Force | Where-Object { $_.Name -match '^\.?renotepad' -or $_.Name -match $mutants }) { Add-Row 'temp' $item (Why-Keep-Temp $item) }
 }
 
 $rows | Sort-Object Kind, @{ Expression = 'MB'; Descending = $true } | Format-Table Kind, MB, Action, Path -AutoSize | Out-String -Width 220 | Write-Host
@@ -90,14 +100,15 @@ $out = @($rows | Where-Object Action -eq 'remove')
 $mb = [math]::Round(($out | Measure-Object MB -Sum).Sum, 1)
 if (-not $Apply) { Write-Host "$($out.Count) of $($rows.Count) can go, $mb MB. Run again with -Apply to remove them."; exit 0 }
 
-$failed = 0
+$removed = $kept = $failed = 0
+$freed = 0.0
 foreach ($row in $out) {
   # The state can change while the list runs: ask again just before the removal.
   $item = Get-Item -LiteralPath $row.Path -Force -ErrorAction SilentlyContinue
-  if (-not $item) { continue }
+  if (-not $item) { $kept++; Write-Host "gone already $($row.Path)"; continue }
   $why = if ($row.Kind -eq 'build') { Why-Keep-Build (Split-Path $row.Path) $item } else { Why-Keep-Temp $item }
-  if ($why) { Write-Host "kept $($row.Path): $why"; continue }
-  try { Remove-Item -LiteralPath $row.Path -Recurse -Force } catch { $failed++; Write-Host "FAILED $($row.Path): $($_.Exception.Message)" }
+  if ($why) { $kept++; Write-Host "kept $($row.Path): $why"; continue }
+  try { Remove-Item -LiteralPath $row.Path -Recurse -Force; $removed++; $freed += $row.MB } catch { $failed++; Write-Host "FAILED $($row.Path): $($_.Exception.Message)" }
 }
-Write-Host "Removed $($out.Count - $failed) of $($out.Count), $mb MB listed, $failed failed."
+Write-Host "Removed $removed of $($out.Count), $([math]::Round($freed, 1)) MB. $kept kept or gone already, $failed failed."
 exit [int]($failed -gt 0)
