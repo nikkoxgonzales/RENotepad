@@ -5,27 +5,74 @@ on:
     branches: [main, 'test/**']
   pull_request:
 
+# A new push to a pull request stops the run of the push before it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0' # No debug info: nobody opens a debugger here.
     steps:
       - uses: actions/checkout@v5
-      - name: Rust toolchain
-        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: ./.github/actions/rust
+        id: rust
+        with:
+          cache: test
       - name: Unit tests
         run: cargo test --locked
+      - uses: ./.github/actions/save-deps
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.key }}
+
+  clippy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/rust
+        id: rust
+        with:
+          cache: clippy
+          components: -c clippy
       - name: Clippy
         run: cargo clippy --release --locked --all-targets -- -D warnings
+      - uses: ./.github/actions/save-deps
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.key }}
+          profile: --release
 
   # Install, update and uninstall as a user does them, on a Windows that never had the app.
+  # A pull request tests an exe that builds quickly. Main tests the exe that ships.
   clean-windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - name: Rust toolchain
-        run: rustup update stable --no-self-update && rustup default stable
+      - uses: ./.github/actions/rust
+        id: rust
+        with:
+          cache: exe
+      - name: Files of this commit, not optimized
+        if: github.ref != 'refs/heads/main' || steps.rust.outputs.hit != 'true'
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+        run: pwsh scripts/package.ps1
+      - uses: ./.github/actions/save-deps
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.key }}
+          profile: --release
       - name: Release files of this commit
+        if: github.ref == 'refs/heads/main'
         run: pwsh scripts/package.ps1
       - name: Install, update and uninstall
         run: pwsh tests/ui/clean_windows.ps1

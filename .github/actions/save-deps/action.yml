@@ -1,0 +1,25 @@
+name: Save the built dependencies
+description: Saves the cache of the rust action, without the files of the app itself.
+inputs:
+  key:
+    description: The key output of the rust action
+    required: true
+  profile:
+    description: --release for the release profile
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $release = @(-split $env:PROFILE | Where-Object { $_ })
+        cargo clean -p renotepad @release
+    - uses: actions/cache/save@v4
+      with:
+        path: |
+          target
+          ${{ runner.temp }}/cargo/registry
+        key: ${{ inputs.key }}

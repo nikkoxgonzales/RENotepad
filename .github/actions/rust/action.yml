@@ -1,0 +1,45 @@
+name: Rust and the built dependencies
+description: The stable Rust of today, and the dependencies that main built. Only main saves them (save-deps).
+inputs:
+  cache:
+    description: The name of the cache
+    required: true
+  components:
+    description: More arguments for rustup, for example -c clippy
+    default: ''
+outputs:
+  key:
+    description: The key of the cache
+    value: ${{ steps.rust.outputs.key }}
+  hit:
+    description: true when the cache has this exact key
+    value: ${{ steps.deps.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # A new toolchain folder on the work drive. An update of the one in the image
+    # also gets the targets of the image that nothing here uses.
+    - id: rust
+      shell: pwsh
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        CACHE: ${{ inputs.cache }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $env:RUSTUP_HOME = "$env:RUNNER_TEMP\rustup"; $env:CARGO_HOME = "$env:RUNNER_TEMP\cargo"
+        "RUSTUP_HOME=$env:RUSTUP_HOME", "CARGO_HOME=$env:CARGO_HOME", 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+        $more = @(-split $env:COMPONENTS | Where-Object { $_ })
+        rustup toolchain install stable --profile minimal --no-self-update @more
+        rustup default stable
+        rustc -V
+        "key=deps-v1-$env:CACHE-$(./.github/scripts/deps-key.ps1)" | Tee-Object $env:GITHUB_OUTPUT -Append
+    - id: deps
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          target
+          ${{ runner.temp }}/cargo/registry
+        key: ${{ steps.rust.outputs.key }}
+        # A pull request with new dependencies takes the rest from an older cache.
+        # Main builds all of them again, so that no old file goes from cache to cache.
+        restore-keys: ${{ github.ref != 'refs/heads/main' && format('deps-v1-{0}-', inputs.cache) || '' }}
