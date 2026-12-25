@@ -19,7 +19,7 @@ or a script gives fewer checks than `gate.csv` says. 2: all checks pass, but the
 off, so run the timing scripts that it names again with the display on. `gate.csv` has one line for each script: how many checks it gives,
 its seconds (the longest start first), in how many parts it runs, and `alone` when it
 measures time, or compares text pixels that Windows draws wrong while many windows draw at
-the same time (`scroll_pixels.ps1`). **A new script, or a script with more or fewer checks, needs its line
+the same time (`scroll_pixels.ps1`, `syntax.ps1`, `arrows.ps1`). **A new script, or a script with more or fewer checks, needs its line
 changed there.** Use `$env:RENOTEPAD_TEST_KEY` and `$env:TEMP` in a script and no fixed key
 or folder, so that it can run beside the others.
 
