@@ -66,7 +66,11 @@ function Repaint { [void][Sp]::RedrawWindow($main, [IntPtr]::Zero, [IntPtr]::Zer
 function Wrong {
   Settle; $wins = @($e) + @($gutter | Where-Object { $_ -ne [IntPtr]::Zero })
   $a = @($wins | ForEach-Object { , [Sp]::Grab($_) }); Repaint; $n = 0
-  for ($i = 0; $i -lt $wins.Count; $i++) { $n += [Sp]::Diff($a[$i], [Sp]::Grab($wins[$i])) }
+  # The caret can be on in one picture and off in the other: look again for one blink.
+  for ($try = 0; $try -lt 15; $try++) {
+    $n = 0; for ($i = 0; $i -lt $wins.Count; $i++) { $n += [Sp]::Diff($a[$i], [Sp]::Grab($wins[$i])) }
+    if ($n -eq 0) { break }; Start-Sleep -Milliseconds 90
+  }
   $n
 }
 function Notch($down, $n) {
