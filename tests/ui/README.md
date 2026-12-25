@@ -14,8 +14,9 @@ every monitor doesn't work: DWM skips it and the capture comes out blank.
 Run them all with the gate: `pwsh scripts/ui-gate.ps1 -Exe target\release\RENotepad.exe`.
 It runs the scripts side by side, each on a hidden desktop with a test key, session folder
 and temp folder of its own, at low priority. It prints one table, shows the log of a failed
-script, and exits 1 when a check fails, a script is missing or a script gives fewer checks
-than `gate.csv` says. `gate.csv` has one line for each script: how many checks it gives,
+script. Exit code 0: all checks pass. 1: a check fails, a script is missing or ends early,
+or a script gives fewer checks than `gate.csv` says. 2: all checks pass, but the display was
+off, so run the timing scripts that it names again with the display on. `gate.csv` has one line for each script: how many checks it gives,
 its seconds (the longest start first), in how many parts it runs, and `alone` when it
 measures time. **A new script, or a script with more or fewer checks, needs its line
 changed there.** Use `$env:RENOTEPAD_TEST_KEY` and `$env:TEMP` in a script and no fixed key
