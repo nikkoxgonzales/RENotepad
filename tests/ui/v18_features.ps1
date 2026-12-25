@@ -385,6 +385,6 @@ try {
   foreach ($pr in $procs) { Stop-Tracked $pr }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
   Remove-Item $SessionDir -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }

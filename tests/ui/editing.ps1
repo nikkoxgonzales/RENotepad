@@ -71,7 +71,7 @@ try {
     [void][Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $p.WaitForExit(5000)) { Stop-Process -Id $p.Id -Force }
   }
-  Remove-Item $Dir -Recurse -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

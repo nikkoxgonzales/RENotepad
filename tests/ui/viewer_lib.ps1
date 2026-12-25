@@ -53,6 +53,6 @@ function Open($file, [string[]]$switch) {
 function Close-App { if ($script:p -and -not $script:p.HasExited) { Stop-Process -Id $script:p.Id -Force; $script:p.WaitForExit() } }
 function Clean-Up {
   Close-App
-  Remove-Item $Dir, $SessionRoot -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir $SessionRoot
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }

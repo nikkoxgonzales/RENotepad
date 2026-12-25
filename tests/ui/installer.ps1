@@ -140,6 +140,6 @@ Check "it takes the user's file types too" ((Test-Path "$reg\Classes\RENotepad.t
 Check "and leaves another app's entry" ((Get-Item "$reg\Classes\.txt\OpenWithProgids").Property -join ',') 'Other.txt'
 Remove-Item "HKCU:\$root" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
-Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Dir $work
 $env:RENOTEPAD_SETUP_ROOT = $null; $env:RENOTEPAD_SETUP_LINKS = $null; $env:RENOTEPAD_ASSOC_ROOT = $null
 if ($script:failed) { exit 1 }

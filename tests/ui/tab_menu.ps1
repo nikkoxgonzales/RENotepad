@@ -155,7 +155,7 @@ try {
   Stop-App
 } finally {
   Stop-App
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

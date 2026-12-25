@@ -94,7 +94,7 @@ function Stop-App([switch]$Kill) {
 # For the finally block: windows, settings, session and files of this run.
 function Clean-Up {
   $script:apps | Where-Object { -not $_.HasExited } | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(5000) | Out-Null }
-  Remove-Item $TestKey, $SessionRoot, $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $SessionRoot $Dir; Remove-Item $TestKey -Recurse -Force -ErrorAction SilentlyContinue
 }
 function File($name, $text) { $f = Join-Path $Dir $name; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; [IO.File]::WriteAllText($f, $text); $f }
 function Status { Text ([W]::Kids($main, 'RENotepadStatus', $false)[0]) }

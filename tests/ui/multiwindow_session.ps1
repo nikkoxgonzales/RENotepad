@@ -44,7 +44,7 @@ try {
   $bufB = Get-Content (Join-Path $dirB 'tab_1.utf8') -Raw -ErrorAction SilentlyContinue
   Check 'A buffer holds A draft' ($bufA -like '*window A draft*') $true
   Check 'B buffer holds B draft' ($bufB -like '*window B draft*') $true
-  $shotDir = Join-Path $PSScriptRoot '..\..\.claude_temp\fix-session-iso'
+  $shotDir = Join-Path $env:TEMP 'renotepad-multiwindow-shots'
   New-Item $shotDir -ItemType Directory -Force | Out-Null
   Show-Ghost $ha; Show-Ghost $hb
   Snap $ha (Join-Path $shotDir 'window-a-dark.png')

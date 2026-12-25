@@ -197,7 +197,7 @@ try {
   Check 'split off: no headers' (Hdr $main 0 0) 0
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

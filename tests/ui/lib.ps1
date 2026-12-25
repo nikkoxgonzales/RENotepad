@@ -132,3 +132,6 @@ function Snap($h, $out) {
   [Q]::PrintWindow($h, $dc, 2) | Out-Null # PW_RENDERFULLCONTENT
   $g.ReleaseHdc($dc); $bmp.Save($out); $g.Dispose(); $bmp.Dispose()
 }
+# Delete a folder of a script. An app that just ended can hold its folder for a moment,
+# and then the folder stayed in %TEMP%: try for up to 3 s.
+function Remove-Dir { foreach ($d in $args) { for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $d); $i++) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $d) { Start-Sleep -Milliseconds 100 } } } }

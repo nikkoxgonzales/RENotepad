@@ -355,7 +355,7 @@ try {
   [Pins.L]::Clear($jlTo); [Pins.L]::ClearRecent($jlTo)
   $ad = Join-Path $env:APPDATA 'Microsoft\Windows\Recent\AutomaticDestinations'
   Remove-Item (Join-Path $ad "$([Pins.L]::FileName($jlTo)).automaticDestinations-ms") -ErrorAction SilentlyContinue
-  Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

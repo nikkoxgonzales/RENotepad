@@ -198,7 +198,7 @@ try {
     }
   }
 } finally {
-  Remove-Item -Recurse -Force $fixtureDir -ErrorAction SilentlyContinue
+  Remove-Dir $fixtureDir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }
