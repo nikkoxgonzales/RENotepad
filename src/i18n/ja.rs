@@ -254,6 +254,7 @@ pub const JA: Strings = Strings {
     find_match_case: "大文字と小文字を区別する(&C)",
     find_wrap_around: "折り返しあり(&G)",
     find_direction: "検索する方向",
+    find_all: "すべて(&L)",
     find_up: "上へ(&U)",
     find_down: "下へ(&D)",
     find_next_btn: "次を検索(&F)",

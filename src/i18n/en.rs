@@ -254,6 +254,7 @@ pub const EN: Strings = Strings {
     find_match_case: "Match &case",
     find_wrap_around: "W&rap around",
     find_direction: "Direction",
+    find_all: "A&ll",
     find_up: "&Up",
     find_down: "&Down",
     find_next_btn: "&Find Next",

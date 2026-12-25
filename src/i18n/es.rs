@@ -254,6 +254,7 @@ pub const ES: Strings = Strings {
     find_match_case: "&Coincidir mayúsculas y minúsculas",
     find_wrap_around: "Continuar &desde el inicio",
     find_direction: "Dirección",
+    find_all: "&Ambas",
     find_up: "Arr&iba",
     find_down: "A&bajo",
     find_next_btn: "Buscar si&guiente",

@@ -156,7 +156,7 @@ pub struct Settings {
     /// Find's Search mode, and ". matches newline" of its Regex mode.
     pub search_mode: crate::text::SearchMode,
     pub dot_newline: bool,
-    pub search_up: bool,
+    pub search_direction: crate::text::Direction,
     pub search: String,
     pub replace: String,
     /// The lists of Find what and Replace with, newest first.
@@ -259,7 +259,7 @@ impl Default for Settings {
             wrap_around: false,
             search_mode: crate::text::SearchMode::Normal,
             dot_newline: false,
-            search_up: false,
+            search_direction: crate::text::Direction::All,
             search: String::new(),
             replace: String::new(),
             find_history: Vec::new(),
@@ -461,7 +461,12 @@ impl Settings {
             _ => crate::text::SearchMode::Normal,
         };
         s.dot_newline = flag("fDotNewline", s.dot_newline);
-        s.search_up = flag("fReverse", s.search_up);
+        // Not "fReverse" of the older versions: each user starts with All.
+        s.search_direction = match k.dword("iFindDirection") {
+            Some(1) => crate::text::Direction::Up,
+            Some(2) => crate::text::Direction::Down,
+            _ => crate::text::Direction::All,
+        };
         s.search = k.string("searchString").unwrap_or_default();
         s.replace = k.string("replaceString").unwrap_or_default();
         if let (Some(x), Some(y), Some(dx), Some(dy)) =
@@ -574,7 +579,7 @@ impl Settings {
         num("fWrapAround", self.wrap_around as i32);
         num("iSearchMode", self.search_mode as i32);
         num("fDotNewline", self.dot_newline as i32);
-        num("fReverse", self.search_up as i32);
+        num("iFindDirection", self.search_direction as i32);
         text("searchString", &self.search);
         text("replaceString", &self.replace);
         if let Some((x, y, dx, dy)) = self.window {
@@ -895,6 +900,22 @@ mod tests {
         for want in [(SearchMode::Extended, true, false), (SearchMode::Regex, false, true), (SearchMode::Normal, false, false)] {
             Settings { search_mode: want.0, dot_newline: want.1, layers_panel: want.2, ..Default::default() }.save_to(&subkey);
             assert_eq!(get(Settings::load_from(&subkey)), want);
+        }
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
+    }
+
+    /// The old "fReverse" does not count: who searched up or down before gets All.
+    #[test]
+    fn the_search_direction_starts_with_all_and_roundtrips() {
+        use crate::text::Direction;
+        let subkey = format!(r"Software\RENotepad.Test.FindDirection.{}", std::process::id());
+        if let Some(k) = Key::open_at(&subkey, true) {
+            k.set_dword("fReverse", 1);
+        }
+        assert_eq!(Settings::load_from(&subkey).search_direction, Direction::All);
+        for want in [Direction::Up, Direction::Down, Direction::All] {
+            Settings { search_direction: want, ..Default::default() }.save_to(&subkey);
+            assert_eq!(Settings::load_from(&subkey).search_direction, want);
         }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }

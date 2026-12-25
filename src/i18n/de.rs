@@ -254,6 +254,7 @@ pub const DE: Strings = Strings {
     find_match_case: "&Groß-/Kleinschreibung beachten",
     find_wrap_around: "Am Ende &von vorn beginnen",
     find_direction: "Suchrichtung",
+    find_all: "A&lle",
     find_up: "Nach &oben",
     find_down: "Nach &unten",
     find_next_btn: "&Weitersuchen",

@@ -53,6 +53,15 @@ pub enum SearchMode {
     Regex,
 }
 
+/// Where Find next goes. All searches down and goes on at the top, so it always wraps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    #[default]
+    All,
+    Up,
+    Down,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchOpts {
     pub match_case: bool,

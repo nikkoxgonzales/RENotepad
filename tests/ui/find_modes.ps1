@@ -4,6 +4,7 @@
 # - Count button & In-Selection bounds for Count and Replace All
 # - Search history ComboBox persistence
 # - zh-CN localization of Find/Replace dialog controls
+# - What people know from other editors, one part for each letter (steps A to I)
 # Usage: pwsh tests/ui/find_modes.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -25,7 +26,11 @@ $IDC_MODE_REGEX = 1062
 $IDC_FIND_STATUS = 1063
 $IDC_REPLACE_ALL = 1025
 $IDC_COUNT = 1026
+$IDC_ALL = 1055
 $IDC_UP = 1056
+$IDC_DOWN = 1057
+$IDC_WRAP = 1042
+$IDC_REPLACE_ONE = 1024
 $IDCANCEL = 2
 $LABEL_OFFSET = 100
 
@@ -51,6 +56,10 @@ function Ctrl-Text($dlg, $id) {
   $h = [Q]::GetDlgItem($dlg, $id)
   Title $h
 }
+function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
+function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
+function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
+function Open-Dlg($cmd) { Cmd $main $cmd; Wait-Top $p.Id '#32770' $(if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }) }
 
 $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru
 try {
@@ -169,7 +178,6 @@ try {
   Start-Sleep -Milliseconds 200
 
   # 6. Regression (#57): upward empty-match regex advances instead of sticking.
-  # Upward search lives in the Find dialog (Replace always searches down).
   Click-Ctrl $dlg $IDCANCEL
   Start-Sleep -Milliseconds 200
   [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]0, [IntPtr]-1) | Out-Null
@@ -220,6 +228,41 @@ try {
   [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 500
   Check 'Extended \0 Replace All keeps tail' (Text $e) '0Zne tw0Z'
+
+  # ---- The second part: a new app with the settings of an older version.
+  Stop-Process -Id $p.Id -Force; $p.WaitForExit()
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
+  New-Item $TestKey -Force | Out-Null
+  Set-ItemProperty $TestKey fReverse 1 -Type DWord # an older version searched up
+  $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru
+  $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
+  $e = [Q]::VisibleEdit($main)
+
+  # Searches go by Cmd, which posts: an exe with a "Cannot find" box fails here and does not hang.
+  # A. Direction: All, Up, Down in both dialogs.
+  Set-Doc 'beta one beta two'; Set-Sel 6
+  $dlg = Open-Dlg $IDM_FIND
+  Check 'A: All is the default, not the old fReverse' (Checked $dlg $IDC_ALL) $true
+  Check 'A: All shows Wrap around ticked and gray' "$(Checked $dlg $IDC_WRAP) $([Q]::IsWindowEnabled([Q]::GetDlgItem($dlg, $IDC_WRAP)))" 'True False'
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'
+  Cmd $dlg 1; $first = Sel $e; Cmd $dlg 1
+  Check 'A: All goes down, then on from the top' "$first $(Sel $e)" '9-13 0-4'
+  Click-Ctrl $dlg $IDC_DOWN
+  Check 'A: Down gives the own choice of Wrap around back' "$(Checked $dlg $IDC_WRAP) $([Q]::IsWindowEnabled([Q]::GetDlgItem($dlg, $IDC_WRAP)))" 'False True'
+  Click-Ctrl $dlg $IDC_ALL
+  Click-Ctrl $dlg $IDCANCEL
+  Set-Sel 9 13; Cmd $main 22; $next = Sel $e; Cmd $main 23
+  Check 'A: F3 and Shift+F3 wrap, also with the dialog closed' "$next $(Sel $e)" '0-4 9-13'
+  Set-Doc 'a b a'; Set-Sel 5
+  $dlg = Open-Dlg $IDM_REPLACE
+  Check 'A: Replace has the three directions' "$(Checked $dlg $IDC_ALL) $(Checked $dlg $IDC_UP) $(Checked $dlg $IDC_DOWN)" 'True False False'
+  Click-Ctrl $dlg $IDC_UP
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'a'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'aa'
+  Cmd $dlg 1; Cmd $dlg $IDC_REPLACE_ONE
+  Check 'A: Replace goes up, and not into its own new text' "$(Text $e) $(Sel $e)" 'a b aa 0-1'
+  Click-Ctrl $dlg $IDC_ALL
+  Click-Ctrl $dlg $IDCANCEL
+  # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200

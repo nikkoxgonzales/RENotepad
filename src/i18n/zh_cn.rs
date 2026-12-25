@@ -256,6 +256,7 @@ pub const ZH_CN: Strings = Strings {
     find_match_case: "区分大小写(&C)",
     find_wrap_around: "循环(&G)",
     find_direction: "方向",
+    find_all: "全部(&L)",
     find_up: "向上(&U)",
     find_down: "向下(&D)",
     find_next_btn: "查找下一个(&F)",

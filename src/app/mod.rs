@@ -290,6 +290,8 @@ const IDC_FIND_TEXT: u16 = 1152;
 const IDC_REPLACE_TEXT: u16 = 1153;
 const IDC_MATCH_CASE: u16 = 1041;
 const IDC_WRAP_AROUND: u16 = 1042;
+/// All, Up and Down: one row of radio buttons, so the numbers follow each other.
+const IDC_ALL: u16 = 1055;
 const IDC_UP: u16 = 1056;
 const IDC_DOWN: u16 = 1057;
 const IDC_REPLACE_ONE: u16 = 1024;

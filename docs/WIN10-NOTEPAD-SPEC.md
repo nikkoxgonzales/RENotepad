@@ -92,6 +92,9 @@ In this order:
   Replace All goes start to end (here it's a single undo step).
 - Settings persisted: `fMatchCase`, `fWrapAround`, `fReverse`, `searchString`,
   `replaceString`.
+  *RENotepad:* the direction is All, Up or Down in both dialogs, and All is the
+  default: down, then on from the top. It is saved as `iFindDirection`, and
+  `fReverse` is not read.
 
 ## Files, title and prompts
 
