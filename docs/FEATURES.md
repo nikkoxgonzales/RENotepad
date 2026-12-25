@@ -2,7 +2,7 @@
 
 [English](FEATURES.md) · [简体中文](FEATURES.zh-CN.md) · [Back to the README](../README.md)
 
-The full list for version 0.29.0. *Settings* is the gear at the right of the menu bar.
+The full list for version 0.30.0. *Settings* is the gear at the right of the menu bar.
 
 - [Window and tabs](#window-and-tabs)
 - [Split view](#split-view)

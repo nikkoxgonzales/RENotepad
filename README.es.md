@@ -13,7 +13,7 @@
 [![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#install)
 [![Hecho con Rust](https://img.shields.io/badge/hecho%20con-Rust-B7410E?style=flat)](README.md#build-from-source)
 
-**3 MB** · un solo archivo · **sin IA** · **sin cuenta** · **sin telemetría**
+**6 MB** · un solo archivo · **sin IA** · **sin cuenta** · **sin telemetría**
 
 [**Descargar**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Funciones](#features) ·

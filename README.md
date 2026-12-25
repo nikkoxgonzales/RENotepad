@@ -13,7 +13,7 @@
 [![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#download)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat)](#build-from-source)
 
-**3 MB** · one file · **no AI** · **no account** · **no telemetry**
+**6 MB** · one file · **no AI** · **no account** · **no telemetry**
 
 [**Download**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [Features](#features) ·
@@ -80,7 +80,7 @@ Or get the installer or the portable zip from the [latest release](https://githu
 | Languages of the interface | English, 简体中文, 日本語, Deutsch, Español, Português (Brasil) | Many | Many |
 | AI writing tools | None | | ✓ ([with an account](https://support.microsoft.com/en-us/windows/enhance-your-writing-with-ai-in-notepad-4088b954-c97b-46dc-813f-959be01746d5)) |
 | Updates | In the app, or by hand | Windows | Microsoft Store |
-| Size | One exe, about 3 MB | Part of Windows | Store app |
+| Size | One exe, about 6 MB | Part of Windows | Store app |
 
 Windows 11 Notepad changes often. This table shows what we know of it in December 2026.
 
@@ -89,7 +89,8 @@ Windows 11 Notepad changes often. This table shows what we know of it in Decembe
 The full list, with every setting and file type, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 **Editing**
-- Undo and redo in many steps, find and replace with regular expressions, bookmarks, and line tools (sort, remove duplicates, trim).
+- Undo and redo in many steps, find and replace, bookmarks, and line tools (sort, remove duplicates, trim).
+- Find marks every match, and searches with regular expressions.
 - Syntax colors for more than 20 config and code languages, in dark and light.
 - Tab width of 2, 4 or 8, indentation with spaces or tabs, and [`.editorconfig`](docs/FEATURES.md#editorconfig) support.
 - Show whitespace, trim it on save, and format JSON.
