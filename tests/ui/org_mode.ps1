@@ -154,6 +154,10 @@ try {
     @{ Name = 'org_preview_light.png'; Dark = $false; Preview = $true }
   )
 
+  # The window of shot.ps1 (952x607 at 100 %) at the scale of the display, without its invisible borders: 938x600 at 100 %.
+  Add-Type -Name Frame -Namespace Org -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetricsForDpi(int i, uint dpi);'
+  $dpi = [Lib.Dpi]::GetDpiForSystem(); $edge = [Org.Frame]::GetSystemMetricsForDpi(32, $dpi) + [Org.Frame]::GetSystemMetricsForDpi(92, $dpi) - 1 # SM_CXSIZEFRAME, SM_CXPADDEDBORDER, the line that shows
+  $dims = "$([int](952 * $dpi / 96) - 2 * $edge)x$([int](607 * $dpi / 96) - $edge)"
   foreach ($s in $shots) {
     $outPath = Join-Path $ShotDir $s.Name
     $shotArgs = @{ Exe = $Exe; Out = $outPath; File = $orgFile; Tabs = 1; Height = 607 }
@@ -164,7 +168,7 @@ try {
 
     $bmp = [System.Drawing.Bitmap]::new($outPath)
     try {
-      Check "dims 938x600 ($($s.Name))" ($bmp.Width -eq 938 -and $bmp.Height -eq 600) $true
+      Check "dims $dims ($($s.Name))" "$($bmp.Width)x$($bmp.Height)" $dims
       $bg = $bmp.GetPixel(20, 90)
       if ($s.Dark) {
         Check "dark bg ($($s.Name))" ($bg.R -lt 60 -and $bg.G -lt 60 -and $bg.B -lt 60) $true
