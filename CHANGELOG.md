@@ -2,6 +2,10 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-25 — 0.29.1:
+  - **Fixes**:
+    - **Doubled window buttons**: with the Mica or Acrylic backdrop, the minimize, maximize and close buttons no longer look doubled. Thanks @z836454898 (#149).
+    - **Code copied from the Markdown preview** is now exactly the code in the file: no extra spaces or lines, no line break at the end, and long lines stay whole. A one-line command that you paste in a command window no longer runs by itself. Code with several lines keeps its own line breaks. Thanks @sonichy (#147, #146).
 - 2026-12-23 — 0.29.0:
   - **New features since v0.28.0**:
     - **Find in files** (#108 — idea by @dareps): `Ctrl+Shift+F` searches the text of all files in the folder of the folder pane. The results show in the pane, grouped by file with the line number, and a click opens the file with the match selected. It can match case, take a regular expression and limit the files, for example `*.md;*.txt`. Unsaved text in open tabs is searched too. It searches only. It does not replace.
