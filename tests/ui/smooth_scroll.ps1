@@ -70,20 +70,34 @@ try {
   $startLine = [int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero)
   Check 'Reset to top line 0' $startLine 0
 
-  # Send 5 downward notches (15 lines target) and sample progressively
-  for ($i = 0; $i -lt 5; $i++) {
-    [Q]::PostMessageW($edit, $WM_MOUSEWHEEL, $wheelDown, [IntPtr]::Zero) | Out-Null
-  }
-  $samples = New-Object System.Collections.Generic.List[int]
-  for ($s = 0; $s -lt 22; $s++) {
-    Start-Sleep -Milliseconds 12
-    $samples.Add([int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero))
+  $samples = New-Object System.Collections.Generic.List[int]; $jumped = 0
+  $clock = [Diagnostics.Stopwatch]::StartNew(); Frames 4
+  if ($clock.ElapsedMilliseconds -gt 200) {
+    # The display is off: a frame takes longer than the glide of a notch (140 ms). So
+    # notches come without a pause. Without smooth scrolling the view is at the last
+    # notch at each of the 24 looks; with it, only when a frame came just now.
+    for ($s = 1; $s -le 24; $s++) {
+      [Q]::PostMessageW($edit, $WM_MOUSEWHEEL, $wheelDown, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 40
+      $samples.Add([int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero))
+      if ($samples[-1] -ge 3 * $s) { $jumped++ }
+    }
+    Frames 4; $samples.Add([int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero))
+  } else {
+    # Send 5 downward notches (15 lines target) and sample progressively
+    for ($i = 0; $i -lt 5; $i++) {
+      [Q]::PostMessageW($edit, $WM_MOUSEWHEEL, $wheelDown, [IntPtr]::Zero) | Out-Null
+    }
+    for ($s = 0; $s -lt 22; $s++) {
+      Start-Sleep -Milliseconds 12
+      $samples.Add([int][Q]::SendMessageW($edit, $EM_GETFIRSTVISIBLELINE, [IntPtr]::Zero, [IntPtr]::Zero))
+    }
   }
   $finalLine = $samples[$samples.Count - 1]
   $distinct = ($samples | Select-Object -Unique).Count
-  Write-Host "  smooth_samples=$($samples -join ',') distinct=$distinct final=$finalLine"
+  Write-Host "  smooth_samples=$($samples -join ',') distinct=$distinct jumped=$jumped final=$finalLine"
   Check 'Enabled smooth scroll reaches target (>= 12 lines)' ($finalLine -ge 12) $true
-  Check 'Enabled smooth scroll produces progressive intermediate positions (>= 3 distinct)' ($distinct -ge 3) $true
+  Check 'Enabled smooth scroll produces progressive intermediate positions (>= 3 distinct)' ($distinct -ge 3 -and $jumped -lt 12) $true
 
   # (c) Capture screenshot of scrolled long file and validate pixels
   Snap $main $shotOut

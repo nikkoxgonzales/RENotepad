@@ -72,7 +72,7 @@ function Wrong {
 function Notch($down, $n) {
   $w = if ($down) { (-120 -band 0xFFFF) -shl 16 } else { 120 -shl 16 }
   foreach ($k in 1..$n) { [void](S 0x20A $w $at); [void][Sp]::UpdateWindow($e) }
-  if ($smooth) { Start-Sleep -Milliseconds 500 }
+  if ($smooth) { Start-Sleep -Milliseconds 500; Frames 4 }
 }
 function First { [int](S 0xCE 0) } # EM_GETFIRSTVISIBLELINE
 function Line-Of($i) { [int](S 0xC9 $i) } # EM_LINEFROMCHAR

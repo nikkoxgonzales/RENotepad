@@ -25,7 +25,7 @@ $Fix = Join-Path $Dir 'fixtures'
 $New = Join-Path $Dir 'new'
 # A key and a session folder of its own: these scripts run for minutes, and another
 # UI script on this PC deletes the shared test key when it starts.
-$env:RENOTEPAD_KEY = "Software\RENotepad.Test.Viewer$PID"
+if (-not $env:RENOTEPAD_TEST_KEY) { $env:RENOTEPAD_KEY = "Software\RENotepad.Test.Viewer$PID" }
 $TestKey = "HKCU:\$env:RENOTEPAD_KEY"
 $SessionRoot = Join-Path $env:LOCALAPPDATA ('RENotepad\session_' + ($env:RENOTEPAD_KEY -replace '[\\.]', '_'))
 $Gen = Join-Path $PSScriptRoot '..\..\scripts\gen-viewer-fixtures.ps1'

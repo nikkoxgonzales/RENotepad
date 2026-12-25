@@ -102,6 +102,10 @@ function Button-At($main, $k) {
   [Lib.Atoms]::GlobalDeleteAtom([uint16]($r -band 0xFFFF)) | Out-Null # the tooltip text
   [IntPtr]((($r -shr 32) -band 0xFFFF) -shl 16 -bor (($r -shr 16) -band 0xFFFF))
 }
+# Wait for the next frames of the desktop. A glide of the app takes one step at each
+# frame: about 8 ms, and about 260 ms while the display is off.
+Add-Type -Name Dwm -Namespace Lib -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmFlush();'
+function Frames($n) { for ($i = 0; $i -lt $n; $i++) { [Lib.Dwm]::DwmFlush() | Out-Null } }
 # Type as if by keyboard: replaces the selection and marks the document modified.
 function Type-Text($e, $s) { [Q]::SendMessageW($e, 0xC2, [IntPtr]1, $s) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Check($name, $got, $want) {

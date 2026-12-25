@@ -11,7 +11,7 @@ if (-not $env:RENOTEPAD_HIDDEN) {
   $more = @(); if ($ShotDir) { $more = '-ShotDir', $ShotDir }
   & "$PSScriptRoot\hidden.ps1" $PSCommandPath -Exe (Resolve-Path $Exe).Path @more; exit $LASTEXITCODE
 }
-$env:RENOTEPAD_TEST_KEY = "Software\RENotepad.Test.Caption$PID"
+if (-not $env:RENOTEPAD_TEST_KEY) { $env:RENOTEPAD_TEST_KEY = "Software\RENotepad.Test.Caption$PID" }
 . "$PSScriptRoot\app_lib.ps1"
 Add-Type -Name Cap -Namespace Z -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
@@ -84,8 +84,8 @@ try {
   }
   # Turning the backdrop off gives the window its style back.
   Set-Setting 'iBackdrop' 1; Start-App @() 900 600
-  Cmd $main 68; Check 'backdrop off: WS_SYSMENU is back' (((Style) -band $SysMenu) -ne 0) $true
-  Cmd $main 70; Check 'the menu item for Acrylic takes it away' (((Style) -band $SysMenu) -eq 0) $true
+  Cmd $main 68; Check-Soon 'backdrop off: WS_SYSMENU is back' { ((Style) -band $SysMenu) -ne 0 } $true
+  Cmd $main 70; Check-Soon 'the menu item for Acrylic takes it away' { ((Style) -band $SysMenu) -eq 0 } $true
   Stop-App
 } finally { Clean-Up }
 if ($script:failed) { exit 1 }

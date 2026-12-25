@@ -110,7 +110,7 @@ function Type-Keys($h, $s) { foreach ($c in $s.ToCharArray()) { [Q]::PostMessage
 function Wheel($h, $delta, $times = 1, $keys = 0) { for ($i = 0; $i -lt $times; $i++) { Msg $h 0x20A (([int64]($delta -band 0xFFFF) -shl 16) -bor $keys) | Out-Null } }
 function Top-Line($e) { Msg $e 0xCE }
 # Wait until a value stands still, for a glide.
-function Settled([scriptblock]$get) { $old = $null; for ($i = 0; $i -lt 60; $i++) { $v = & $get; if ($v -eq $old) { return $v }; $old = $v; Start-Sleep -Milliseconds 120 }; $old }
+function Settled([scriptblock]$get) { $old = $null; for ($i = 0; $i -lt 60; $i++) { $v = & $get; if ($v -eq $old) { return $v }; $old = $v; Start-Sleep -Milliseconds 120; Frames 3 }; $old }
 # The height of a text line of an Edit in px (EM_POSFROMCHAR), so its real zoom.
 function Line-Height($e) { $y = { param($l) $r = Msg $e 0xD6 (Msg $e 0xBB $l); [int][int16](($r -shr 16) -band 0xFFFF) }; $t = Top-Line $e; (& $y ($t + 1)) - (& $y $t) }
 function Items($tree, $of = [IntPtr]::Zero) { $c = [W]::Next($tree, $of, $(if ($of -eq [IntPtr]::Zero) { 0 } else { 4 })); while ($c -ne [IntPtr]::Zero) { $c; $c = [W]::Next($tree, $c, 1) } }

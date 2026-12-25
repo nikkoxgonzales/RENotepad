@@ -6,41 +6,7 @@
 # Usage: pwsh tests/ui/copy_code.ps1 [-Exe target\release\RENotepad.exe]
 # -Show prints what each copy gives and checks nothing.
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [switch]$Show)
-if (-not $env:RENOTEPAD_STATION) {
-  Add-Type @'
-using System; using System.Diagnostics; using System.Runtime.InteropServices;
-public static class Station {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct SI { public int cb; public string r, desktop, title; public int x, y, cx, cy, xc, yc, fill, flags; public short show, r2; public IntPtr r3, i, o, e; }
-  [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
-  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateWindowStationW(string n, uint f, uint a, IntPtr s);
-  [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
-  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool GetUserObjectInformationW(IntPtr h, int i, System.Text.StringBuilder s, int n, out int need);
-  [DllImport("user32.dll", SetLastError=true)] static extern bool SetProcessWindowStation(IntPtr h);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateDesktopW(string n, IntPtr d, IntPtr m, uint f, uint a, IntPtr s);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CreateProcessW(string a, string c, IntPtr p, IntPtr t, bool i, uint f, IntPtr e, string d, ref SI s, out PI o);
-  public static int Start(string desk, string cmd) {
-    // Without a name: a name of its own needs an administrator.
-    IntPtr old = GetProcessWindowStation(), st = CreateWindowStationW(null, 0, 0x37F, IntPtr.Zero); int need;
-    var name = new System.Text.StringBuilder(256);
-    if (st == IntPtr.Zero || !GetUserObjectInformationW(st, 2, name, 512, out need)) throw new System.ComponentModel.Win32Exception();
-    if (st == IntPtr.Zero || !SetProcessWindowStation(st)) throw new System.ComponentModel.Win32Exception();
-    try { if (CreateDesktopW(desk, IntPtr.Zero, IntPtr.Zero, 0, 0x1FF, IntPtr.Zero) == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(); }
-    finally { SetProcessWindowStation(old); }
-    var si = new SI { desktop = name + "\\" + desk }; si.cb = Marshal.SizeOf(si); PI pi;
-    if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref si, out pi)) throw new System.ComponentModel.Win32Exception();
-    return pi.pid;
-  }
-}
-'@
-  $log = [IO.Path]::GetTempFileName(); $env:RENOTEPAD_STATION = 1
-  $line = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; `$PSStyle.OutputRendering = 'PlainText'; & '$PSCommandPath' -Exe '$((Resolve-Path $Exe).Path)' $(if ($Show) { '-Show' }) *> '$log'; exit `$LASTEXITCODE"
-  try {
-    $child = Get-Process -Id ([Station]::Start("RENotepadCopy$PID", "$([char]34)$((Get-Process -Id $PID).Path)$([char]34) -NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($line)))"))
-    $null = $child.Handle; $child.WaitForExit(); Get-Content $log
-  } finally { Remove-Item Env:RENOTEPAD_STATION; Remove-Item $log -ErrorAction SilentlyContinue }
-  exit $child.ExitCode
-}
-$env:RENOTEPAD_TEST_KEY = "Software\RENotepad.Test.Copy$PID"
+if (-not $env:RENOTEPAD_STATION) { $more = @(); if ($Show) { $more = '-Show' }; & "$PSScriptRoot\station.ps1" $PSCommandPath -Exe (Resolve-Path $Exe).Path @more; exit $LASTEXITCODE }
 . "$PSScriptRoot\app_lib.ps1"
 Add-Type @'
 using System; using System.Runtime.InteropServices;

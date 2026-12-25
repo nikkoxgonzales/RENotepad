@@ -4,8 +4,8 @@
 # and scrolling leave the same pixels as a full repaint; --> stays typed in .md and
 # .html; syntax colors, light mode, zoom, word wrap, a tab before the arrow and
 # split view; the saved bytes and the copied text do not change; zh-CN label; fShowArrows.
-# The window is a ghost: 1/255 opaque, click-through, never activated. The
-# clipboard gets its text, files or picture back after the copy check.
+# The window is a ghost: 1/255 opaque, click-through, never activated. The copy
+# check runs on another window station (station.ps1): the clipboard of the user stays.
 # Usage: pwsh tests/ui/arrows.ps1 [-Exe target\release\RENotepad.exe] [-Shots <folder>]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$Shots = '')
 . "$PSScriptRoot\lib.ps1"
@@ -125,6 +125,16 @@ $cells = foreach ($x in $All) { , @($Text.IndexOf(" $x ") + 1; $x.Length) }
 $cells += , @($Text.LastIndexOf('->'); 2)
 $one = $Text.IndexOf('->')
 try {
+  if ($env:RENOTEPAD_STATION) { # section 2, started by station.ps1
+    Start-App (File 'plain.txt' $Text)
+    [void](OnOff $e); [Windows.Forms.Clipboard]::Clear()
+    Caret 0 -1; Send 0x301 0 0; Start-Sleep -Milliseconds 200 # WM_COPY
+    Check 'the copied text has the typed characters' ([Windows.Forms.Clipboard]::GetText()) $Text
+    Caret 0
+    Check 'the editor text is unchanged' (Text $e) $Text
+    Check 'the tab is not modified' ([int][Ar]::SendMessageW($e, 0xB8, [IntPtr]0, [IntPtr]0)) 0
+    Stop-App; exit [int]$script:failed
+  }
   # ---- 1. A plain .txt, dark.
   Start-App (File 'plain.txt' $Text)
   Check-Drawn 'dark' $e $cells
@@ -141,15 +151,9 @@ try {
   Same 'a selection over half the arrow'; Caret 0; Same 'the selection gone'
 
   # ---- 2. Copy, and the text.
-  $had = [Windows.Forms.Clipboard]::GetDataObject(); $back = $null
-  if ($had) { foreach ($f in 'UnicodeText', 'FileDrop', 'Bitmap', 'HTML Format', 'Rich Text Format') { if ($had.GetDataPresent($f)) { if (-not $back) { $back = New-Object Windows.Forms.DataObject }; $back.SetData($f, $had.GetData($f)) } } }
-  Caret 0 -1; Send 0x301 0 0; Start-Sleep -Milliseconds 200 # WM_COPY
-  $got = [Windows.Forms.Clipboard]::GetText()
-  if ($back) { [Windows.Forms.Clipboard]::SetDataObject($back, $true) } else { [Windows.Forms.Clipboard]::Clear() }
-  Check 'the copied text has the typed characters' $got $Text
+  & "$PSScriptRoot\station.ps1" $PSCommandPath -Exe $Exe
+  if ($LASTEXITCODE) { $script:failed = $true }
   Caret 0
-  Check 'the editor text is unchanged' (Text $e) $Text
-  Check 'the tab is not modified' ([int][Ar]::SendMessageW($e, 0xB8, [IntPtr]0, [IntPtr]0)) 0
 
   # ---- 3. Light, zoom, wrap.
   SendCmd $DARK; Check-Drawn 'light' $e $cells; Shot-Main 'arrows-light.png'; SendCmd $DARK

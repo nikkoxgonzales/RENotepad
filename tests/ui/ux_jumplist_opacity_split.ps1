@@ -4,6 +4,8 @@
 #    removed outside the app shows after the window becomes active again.
 # 2) Opacity slider dialog (live preview, Reset 100%, OK persistence, Cancel revert, zh-CN).
 # 3) Split-screen right-click context menu ("Close this pane" / zh-CN) without losing unsaved tab text.
+# 4) Paste, cut, delete and undo from that menu, on another window station (station.ps1):
+#    the clipboard of the user stays.
 # Usage: pwsh tests/ui/ux_jumplist_opacity_split.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -77,6 +79,7 @@ $ID_SLIDER_RESET = 1001
 $WS_EX_LAYERED = 0x00080000
 
 try {
+  if (-not $env:RENOTEPAD_STATION) {
   # ------------------------------------------------------------------
   # 1. Opacity slider dialog: live preview, Reset (100%), OK, Cancel
   # ------------------------------------------------------------------
@@ -267,6 +270,10 @@ try {
   }
   Check 'closing split pane preserves unsaved tab content' $foundUnsaved $true
 
+  & "$PSScriptRoot\station.ps1" $PSCommandPath -Exe (Resolve-Path $Exe).Path
+  if ($LASTEXITCODE) { $script:failed = $true }
+  } else {
+
   # ------------------------------------------------------------------
   # 4. Split pane context menu edits stay in sync with shadow/undo (#58/#63).
   # Paste/Cut/Delete/Undo from a pane's context menu must go through App
@@ -347,6 +354,7 @@ try {
   Check 'clone undo removes paste from clone' ((Text $rp4) -notmatch 'CLONE_SYNC_9') $true
   Check 'clone undo removes paste from left viewport' ((Text $lp) -notmatch 'CLONE_SYNC_9') $true
   Cmd $main4 82; Start-Sleep -Milliseconds 150 # IDM_SPLIT_OFF
+  }
 } finally {
   $env:RENOTEPAD_PINS_TO = $null
   foreach ($proc in $tracked) {

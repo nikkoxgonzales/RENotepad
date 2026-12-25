@@ -242,7 +242,7 @@ try {
   Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 300
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
-  $sessDir = Join-Path $env:LOCALAPPDATA 'RENotepad\session_Software_RENotepad_Test'
+  $sessDir = Join-Path $env:LOCALAPPDATA "RENotepad\session_$($env:RENOTEPAD_KEY -replace '[^A-Za-z0-9_-]', '_')"
   Remove-Item $sessDir -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }
