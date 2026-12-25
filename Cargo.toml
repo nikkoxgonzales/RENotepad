@@ -93,6 +93,16 @@ lopdf = { version = "0.48", default-features = false }
 # Compiles the generated .rc (icon + version info) with the Windows SDK's rc.exe.
 embed-resource = "3"
 
+# Line tables only, none for dependencies: target is 27 % smaller, and a backtrace still has our lines.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+debug = false
+
 [profile.release]
 opt-level = "z"
 lto = true
