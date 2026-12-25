@@ -18,12 +18,13 @@
 # so nothing shows and nothing takes the focus.
 #
 # Usage: pwsh tests/ui/install_scripts.ps1 [-Exe path] [-Only name] [-Shell 5.1|7]
-#          [-Old folder with the v0.28.0 release files] [-LogDir dir] [-Dump dir]
+#          [-Old folder with the v0.28.0 release files] [-LogDir dir] [-Dump dir] [-Shard 2/8]
+# -Shard k/n: part k of n of the cases, for parts that run side by side.
 # -Dump: the scripts that the app wrote (cargo test dump_updater), to compare with the
 # ones made here. Exits 1 on any FAIL. Without -Old it downloads v0.28.0.
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.exe'),
-  [string]$Old, [string]$Only = '*', [string]$Shell = '*', [string]$LogDir, [string]$Dump, [switch]$Inner
+  [string]$Old, [string]$Only = '*', [string]$Shell = '*', [string]$LogDir, [string]$Dump, [string]$Shard = '1/1', [switch]$Inner
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Run this with pwsh.' }
@@ -34,7 +35,7 @@ New-Item -ItemType Directory $LogDir -Force | Out-Null
 if (-not $Inner) {
   $log = Join-Path $LogDir 'run.log'
   Remove-Item $log -ErrorAction SilentlyContinue
-  $line = "& '$PSCommandPath' -Inner -Exe '$((Resolve-Path $Exe).Path)' -Only '$Only' -Shell '$Shell' -LogDir '$LogDir'"
+  $line = "& '$PSCommandPath' -Inner -Exe '$((Resolve-Path $Exe).Path)' -Only '$Only' -Shell '$Shell' -LogDir '$LogDir' -Shard '$Shard'"
   if ($Old) { $line += " -Old '$((Resolve-Path $Old).Path)'" }
   if ($Dump) { $line += " -Dump '$((Resolve-Path $Dump).Path)'" }
   $line += " *> '$log'; exit " + '$LASTEXITCODE'
@@ -537,8 +538,10 @@ try {
     T '.ps1 is the one tested here' ((& $lf $ps) -ceq (& $lf ([IO.File]::ReadAllText("$Dump\updater.ps1")))) $true
     T '.cmd is the one tested here' ((& $lf $cm) -ceq (& $lf ([IO.File]::ReadAllText("$Dump\updater.cmd")))) $true
   }
+  $at, $of = $Shard -split '/' | ForEach-Object { [int]$_ }; $i = 0
   foreach ($case in @($cases.Keys | Where-Object { $_ -like $Only })) {
     foreach ($sh in @($shells.Keys | Where-Object { $_ -like $Shell })) {
+      if ($i++ % $of -ne $at - 1) { continue }
       $f = $cases[$case].Data
       try { & $cases[$case].Run } catch { "FAIL [$sh] $($case): $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"; $script:failed = $true }
       Stop-Apps

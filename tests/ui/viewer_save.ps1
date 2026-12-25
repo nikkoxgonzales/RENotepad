@@ -9,11 +9,13 @@
 # search, Reopen closed tab, trim on save with .editorconfig, Convert indentation
 # and Tab, the pane headers, a tab or a file shown in a split pane.
 # (PDF and image edits: pdf_ribbon.ps1 and image_edit.ps1. Reload: viewer_reload.ps1.)
-# Usage: pwsh tests/ui/viewer_save.ps1 [-Exe target\release\RENotepad.exe] [-Only XLSX]
-param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$Only = '*')
+# Usage: pwsh tests/ui/viewer_save.ps1 [-Exe target\release\RENotepad.exe] [-Only XLSX] [-Shard 2/10]
+# -Shard k/n: part k of n of the kinds of files, for parts that run side by side.
+param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$Only = '*', [string]$Shard = '1/1')
 . "$PSScriptRoot\lib.ps1"
 . "$PSScriptRoot\viewer_lib.ps1"
 $script:failed = $false
+$at, $of = $Shard -split '/' | ForEach-Object { [int]$_ }
 
 # Small real files of formats that PowerShell cannot write (raw deflate, base64).
 $Packed = @{
@@ -159,7 +161,8 @@ try {
     @{ N = 'broken image'; F = 'broken.png'; V = 'image' }
     @{ N = 'binary'; F = 'data.bin'; V = 'gate'; Bin = 1 }
   )
-  foreach ($k in $kinds | ? { $_.N -like $Only }) {
+  $mine = @($kinds) + @{ N = 'edits' } | ? { $_.N -like $Only }; $i = 0; $mine = @($mine | ? { $i++ % $of -eq $at - 1 })
+  foreach ($k in $mine | ? { $_.N -ne 'edits' }) {
     $script:kind = $k.N; $script:src = Join-Path $Fix $k.F
     $script:file = Join-Path $Dir "t$([IO.Path]::GetExtension($k.F))"; Copy-Item $src $file -Force
     $ownsText = $k.N -in 'CSV', 'RTF' -or $k.Text # the editor behind the viewer holds the file's text
@@ -238,7 +241,7 @@ try {
   }
 
   # What must still work.
-  if ($Only -eq '*') {
+  if ($mine.N -contains 'edits') {
     Settings 0
     foreach ($t in @(@{ N = 'text'; F = 'note.txt'; T = "one`r`ntwo`r`n" }, @{ N = 'CSV'; F = 'edit.csv'; T = "a,b`r`n1,2`r`n"; Raw = 1 }, @{ N = 'RTF'; F = 'edit.rtf'; T = '{\rtf1\ansi hello}'; Raw = 1 }, @{ N = 'SVG'; F = 'edit.svg'; T = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'; Raw = 1 })) {
       $f = Join-Path $Dir $t.F; [IO.File]::WriteAllText($f, $t.T)

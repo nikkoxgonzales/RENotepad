@@ -1,6 +1,6 @@
 script,checks,seconds,parts,run
-viewer_save,827,1193,1,
-install_scripts,673,721,1,
+viewer_save,827,1193,10,
+install_scripts,673,721,8,
 languages,629,101,1,
 viewer_edits,90,108,1,
 viewer_reload,62,79,1,
