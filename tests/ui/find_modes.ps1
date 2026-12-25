@@ -79,6 +79,7 @@ function Key($h, $vk, [int[]]$held = @()) {
   try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $h } finally { [Fk]::Release($main) }
 }
 $SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
+Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);'
 function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
 function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
 function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
@@ -187,21 +188,10 @@ try {
   Click-Ctrl $dlg $IDC_IN_SELECTION
   Click-Ctrl $dlg $IDC_COUNT
   Check 'In-Selection ^wo mid-line counts 0' ((Ctrl-Text $dlg $IDC_FIND_STATUS) -match '^0\s') $true
-  # Post (not Send): 0 matches pops a modal box, so a synchronous click would deadlock.
   [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 400
   Check 'In-Selection ^wo Replace All changes nothing' (Text $e) "one`r`ntwox`r`nthree"
-  # Dismiss the modal "Cannot find" box.
-  for ($i = 0; $i -lt 30; $i++) {
-    $mb = [Q]::Owned($p.Id, '#32770', $dlg)
-    if ($mb -ne [IntPtr]::Zero) {
-      $ok = [Q]::GetDlgItem($mb, 1)
-      if ($ok -ne [IntPtr]::Zero) { [Q]::SendMessageW($ok, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-      break
-    }
-    Start-Sleep -Milliseconds 100
-  }
-  Start-Sleep -Milliseconds 200
+  Check 'and the dialog says so, with no box' "$(Ctrl-Text $dlg $IDC_FIND_STATUS) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero)" '找不到 "^wo" True'
 
   # 6. Regression (#57): upward empty-match regex advances instead of sticking.
   Click-Ctrl $dlg $IDCANCEL
@@ -250,7 +240,6 @@ try {
   Set-Ctrl $dlg $IDC_REPLACE_TEXT '0\0Z'
   Click-Ctrl $dlg $IDC_COUNT
   Check 'Extended o count is 2' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
-  # Post (not Send): a not-found modal would deadlock a synchronous click.
   [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 500
   Check 'Extended \0 Replace All keeps tail' (Text $e) '0Zne tw0Z'
@@ -361,6 +350,27 @@ try {
   Start-Sleep -Milliseconds 400
   Check 'E: the answer of Count stays' (Ctrl-Text $dlg $IDC_FIND_STATUS) '300000 matches'
   Click-Ctrl $dlg $IDCANCEL
+
+  # F. "Cannot find" is no box that must be closed.
+  function Boxes { [Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) }
+  Set-Doc 'cat dog'; Set-Sel 0
+  foreach ($cmd in $IDM_FIND, $IDM_REPLACE) {
+    $name = if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }
+    $dlg = Open-Dlg $cmd
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'R&D'; Set-BoxSel $dlg 1 1
+    if ($cmd -eq $IDM_FIND) { Cmd $dlg 1 } else { Cmd $dlg $IDC_REPLACE_ALL }
+    Start-Sleep -Milliseconds 400
+    Check "F: $name says so in its line, with no box, and the text is highlighted" "$(Ctrl-Text $dlg $IDC_FIND_STATUS) $((Boxes) -eq [IntPtr]::Zero) $(Box-Sel $dlg)" 'Cannot find "R&D" True R&D 0-3'
+    [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int][char]'x', [IntPtr]1) | Out-Null; Quiet $dlg
+    Check "F: a letter typed after it in $name goes into the box" (Text (Box $dlg)) 'x'
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'R&D'; Click-Ctrl $dlg $IDCANCEL
+  }
+  $status = [Lib.Child]::FindWindowExW($main, [IntPtr]::Zero, 'RENotepadStatus', [NullString]::Value)
+  Set-Sel 2; Cmd $main 22
+  Check 'F: with the dialog closed the status bar says so' "$((Text $status) -like '*Cannot find "R&D"*') $((Boxes) -eq [IntPtr]::Zero) $(Sel $e)" 'True True 2-2'
+  Cmd $main 43; Cmd $main 22; $box = Boxes
+  Check 'F: with no status bar a box says so' ($box -ne [IntPtr]::Zero) $true
+  Cmd $box 1; Cmd $main 43
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

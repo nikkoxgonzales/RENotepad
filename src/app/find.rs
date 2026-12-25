@@ -2,6 +2,8 @@ use super::*;
 use crate::dialogs::{COMBOBOX, STATIC};
 
 use crate::settings::FIND_HISTORY_MAX;
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const CB_ADDSTRING: u32 = 0x0143;
@@ -12,6 +14,8 @@ const CB_RESETCONTENT: u32 = 0x014B;
 const CB_SETEDITSEL: u32 = 0x0142;
 const CBS_DROPDOWN: u32 = 0x0002;
 const CBS_AUTOHSCROLL: u32 = 0x0040;
+const SS_NOPREFIX: u32 = 0x80;
+const SS_ENDELLIPSIS: u32 = 0x4000;
 const CBN_SELCHANGE: u32 = 1;
 const CBN_EDITCHANGE: u32 = 5;
 
@@ -198,10 +202,28 @@ impl App {
         }
     }
 
-    pub(super) fn not_found(&self) {
-        let owner = if self.find_dlg.is_null() { self.hwnd } else { self.find_dlg };
+    /// "Cannot find": no box to close when a line can say it.
+    fn not_found(&mut self) {
         let tr = crate::i18n::tr();
-        dialogs::message_box(owner, APP_NAME, &tr.find_cannot_find.replace("{text}", &self.settings.search), &[(tr.dlg_ok, IDOK)]);
+        let msg = tr.find_cannot_find.replace("{text}", &self.settings.search);
+        if !self.find_dlg.is_null() {
+            self.set_find_status(&msg);
+            unsafe {
+                // F3 in the editor leaves the focus there.
+                if GetActiveWindow() == self.find_dlg {
+                    let combo = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
+                    SetFocus(combo);
+                    highlight(combo);
+                }
+            }
+        } else if self.settings.status_bar {
+            self.set_message(&msg);
+            if !crate::settings::is_test_mode() {
+                unsafe { MessageBeep(MB_ICONWARNING) };
+            }
+        } else {
+            dialogs::message_box(self.hwnd, APP_NAME, &msg, &[(tr.dlg_ok, IDOK)]);
+        }
     }
 
     /// F3 / Shift+F3 / Find Next button.
@@ -233,7 +255,6 @@ impl App {
                 true
             }
             Ok(None) => {
-                self.set_find_status("");
                 self.not_found();
                 false
             }
@@ -306,7 +327,6 @@ impl App {
             }
         };
         if n == 0 {
-            self.set_find_status(&format_match_count(0));
             self.not_found();
             return;
         }
@@ -425,7 +445,8 @@ pub(super) fn find_template(replace: bool) -> Template {
     for (i, (text, id)) in captions.into_iter().enumerate() {
         t.button_sized(text, id, i == 0, edge + 6, 6 + i as i16 * 18, button);
     }
-    t.item(STATIC, "", IDC_FIND_STATUS, 0, 6, height - 15, width - 12, 10);
+    // The line shows the text of the user: a "&" stays, and a long text ends with "...".
+    t.item(STATIC, "", IDC_FIND_STATUS, SS_NOPREFIX | SS_ENDELLIPSIS, 6, height - 15, width - 12, 10);
     t
 }
 

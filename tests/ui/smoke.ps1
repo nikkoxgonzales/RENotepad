@@ -41,12 +41,12 @@ Check 'Alt+R ticks Wrap around' $([Q]::SendMessageW([Q]::GetDlgItem($find, 1042)
 Cmd $find 1; Check 'find 1' (Sel $edit) '6-10'
 Cmd $find 1; Check 'find 2' (Sel $edit) '18-22'
 Cmd $find 1; Check 'find 3 wraps' (Sel $edit) '6-10'
-# Closing Find while its "Cannot find" box is up must end that box too.
+# "Cannot find" stands in the dialog, with no box to close, and closing Find leaves nothing behind.
 [Q]::SendMessageW([Q]::GetDlgItem($find, 1152), 0x0C, [IntPtr]::Zero, 'zzz') | Out-Null
 Cmd $find 1
-Check 'not found opens a box over Find' ([Q]::Owned($p.Id, 'RENotepadDialog', $find) -ne [IntPtr]::Zero) $true
+Check 'not found says so in Find, with no box' "$(Title ([Q]::GetDlgItem($find, 1063))) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($find))" 'Cannot find "zzz" True True'
 Cmd $find 2
-Check 'closing Find ends the box' ("$([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($main))") 'True True'
+Check 'closing Find leaves the main window ready' ("$([Q]::Top($p.Id, '#32770', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($main))") 'True True True'
 
 # Replace All.
 Cmd $main 24
