@@ -551,6 +551,8 @@ pub struct App {
     pub find_dlg: HWND,
     find_is_replace: bool,
     in_selection: bool,
+    /// The part of the text that "In selection" searches.
+    find_range: Option<find::FindRange>,
     /// What the last search said ("Found next from the top"), for the line of the dialog.
     find_note: &'static str,
     font: HFONT,
@@ -699,6 +701,7 @@ impl App {
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_range: None,
             font: std::ptr::null_mut(),
             dpi: 96,
             settings: Settings::default(),
@@ -822,6 +825,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_range: None,
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,

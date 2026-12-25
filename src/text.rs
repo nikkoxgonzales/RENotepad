@@ -347,31 +347,33 @@ fn last_plain(text: &[u16], pat: &[u16], lo: usize, mut hi: usize, opts: SearchO
 }
 
 /// Find next (down) or Find previous, from the selection. Down starts at the end of the
-/// selection, up before its start, as in Windows 10.
+/// selection, up before its start, as in Windows 10. With a range, nothing outside it counts.
 pub fn find_with_mode(
     text: &[u16],
     pat: &str,
     sel: (usize, usize),
     down: bool,
     opts: SearchOpts,
+    range: Option<(usize, usize)>,
 ) -> Result<Option<Hit>, String> {
-    if pat.is_empty() || text.is_empty() {
+    let (lo, hi) = part(text, range);
+    if pat.is_empty() || lo == hi {
         return Ok(None);
     }
-    let len = text.len();
-    let (from, to) = (sel.1.min(len), sel.0.min(len));
+    let (from, to) = (sel.1.clamp(lo, hi), sel.0.clamp(lo, hi));
     if opts.mode != SearchMode::Regex {
         let pat = &plain_pattern(pat, opts.mode);
         let find = |lo, hi| if down { Plain { text, pat, pos: lo, hi, opts }.next() } else { last_plain(text, pat, lo, hi, opts) };
         // The other part of the text goes a bit over the start, for a match that lies across it.
-        let (here, there) = if down { ((from, len), (0, (from + pat.len()).min(len))) } else { ((0, to), (to.saturating_sub(pat.len()), len)) };
+        let (here, there) = if down { ((from, hi), (lo, (from + pat.len()).min(hi))) } else { ((lo, to), (to.saturating_sub(pat.len()).max(lo), hi)) };
         let hit = |(s, e): (usize, usize), wrapped| Hit { start: s, len: e - s, wrapped };
         return Ok(find(here.0, here.1).map(|m| hit(m, false)).or_else(|| if opts.wrap { find(there.0, there.1).map(|m| hit(m, true)) } else { None }));
     }
     let re = build_regex(pat, opts)?;
     // The whole text, so that ^ and $ keep their true meaning.
     let hay = String::from_utf16_lossy(text);
-    let all = |pos| Inside::new(&re, &hay, pos, hay.len(), opts.whole_word);
+    let (lo, hi) = (utf16_to_utf8_offset(&hay, lo), utf16_to_utf8_offset(&hay, hi));
+    let all = |pos| Inside::new(&re, cut_after(&hay, hi), pos, hi, opts.whole_word);
     let here = if down {
         let from = utf16_to_utf8_offset(&hay, from);
         let mut it = all(from);
@@ -384,15 +386,15 @@ pub fn find_with_mode(
         // An empty match at the start of the selection does not count: the caret would
         // stay where it is.
         let to = utf16_to_utf8_offset(&hay, to);
-        all(0).take_while(|m| m.0 < to).filter(|m| m.1 <= to).last()
+        all(lo).take_while(|m| m.0 < to).filter(|m| m.1 <= to).last()
     };
     let there = || {
         if down {
-            return all(0).next();
+            return all(lo).next();
         }
         // An empty match right behind another match is not the last one.
         let (mut last, mut end) = (None, None);
-        for (s, e) in all(0) {
+        for (s, e) in all(lo) {
             if e > s || end != Some(s) {
                 last = Some((s, e));
             }
@@ -442,7 +444,16 @@ pub struct Place {
 
 /// The place of the selected match. When the selection is no match, the place of the match
 /// that Find next would take. None: go_on said no.
-pub fn place(text: &[u16], pat: &str, sel: (usize, usize), down: bool, opts: SearchOpts, go_on: &dyn Fn() -> bool) -> Result<Option<Place>, String> {
+pub fn place(
+    text: &[u16],
+    pat: &str,
+    sel: (usize, usize),
+    down: bool,
+    opts: SearchOpts,
+    range: Option<(usize, usize)>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<Option<Place>, String> {
+    let (lo, hi) = part(text, range);
     let (mut count, mut here, mut next) = (0, None, None);
     let mut each = |(s, e): (usize, usize)| {
         count += 1;
@@ -454,20 +465,21 @@ pub fn place(text: &[u16], pat: &str, sel: (usize, usize), down: bool, opts: Sea
         }
         go_on()
     };
-    let done = if pat.is_empty() {
+    let done = if pat.is_empty() || lo == hi {
         true
     } else if opts.mode != SearchMode::Regex {
-        Plain { text, pat: &plain_pattern(pat, opts.mode), pos: 0, hi: text.len(), opts }.all(&mut each)
+        Plain { text, pat: &plain_pattern(pat, opts.mode), pos: lo, hi, opts }.all(&mut each)
     } else {
         let re = build_regex(pat, opts)?;
         let hay = String::from_utf16_lossy(text);
-        let (mut byte, mut unit) = (0, 0);
+        let (from, to) = (utf16_to_utf8_offset(&hay, lo), utf16_to_utf8_offset(&hay, hi));
+        let (mut byte, mut unit) = (from, lo);
         let mut units = |to: usize| {
             unit += hay[byte..to].encode_utf16().count();
             byte = to;
             unit
         };
-        Inside::new(&re, &hay, 0, hay.len(), opts.whole_word).all(|(s, e)| each((units(s), units(e))))
+        Inside::new(&re, cut_after(&hay, to), from, to, opts.whole_word).all(|(s, e)| each((units(s), units(e))))
     };
     let first = (opts.wrap && count > 0).then_some(if down { 1 } else { count });
     Ok(done.then_some(Place { at: here.or(next).or(first), count }))
@@ -705,7 +717,7 @@ mod tests {
     }
 
     fn find(text: &[u16], pat: &[u16], sel: (usize, usize), down: bool, match_case: bool, wrap: bool) -> Option<Hit> {
-        find_with_mode(text, &s(pat), sel, down, SearchOpts { match_case, wrap, ..Default::default() }).unwrap()
+        find_with_mode(text, &s(pat), sel, down, SearchOpts { match_case, wrap, ..Default::default() }, None).unwrap()
     }
 
     fn replace_all(text: &[u16], pat: &[u16], with: &[u16], match_case: bool) -> (Vec<u16>, usize) {
@@ -872,7 +884,7 @@ mod tests {
         assert_eq!(n, 2);
         assert_eq!(String::from_utf16(&out).unwrap(), "alpha\r\n\tbeta\r\n\tgamma");
         assert_eq!(count_matches(&out, r"\r\n\t", opts, None).unwrap(), 2);
-        let hit = find_with_mode(&out, r"\t", (0, 0), true, opts).unwrap().unwrap();
+        let hit = find_with_mode(&out, r"\t", (0, 0), true, opts, None).unwrap().unwrap();
         assert_eq!(hit.start, 7);
         assert_eq!(hit.len, 1);
     }
@@ -890,9 +902,9 @@ mod tests {
         assert_eq!(String::from_utf16(&rep.unwrap()).unwrap(), "[42]");
 
         let multi = w("start\r\nmiddle\r\nend");
-        assert!(find_with_mode(&multi, "start.*end", (0, 0), true, opts).unwrap().is_none());
+        assert!(find_with_mode(&multi, "start.*end", (0, 0), true, opts, None).unwrap().is_none());
         let opts_dot = SearchOpts { dot_matches_newline: true, ..opts };
-        let hit = find_with_mode(&multi, "start.*end", (0, 0), true, opts_dot).unwrap().unwrap();
+        let hit = find_with_mode(&multi, "start.*end", (0, 0), true, opts_dot, None).unwrap().unwrap();
         assert_eq!((hit.start, hit.len), (0, multi.len()));
     }
 
@@ -900,7 +912,7 @@ mod tests {
     fn regex_invalid_pattern_returns_err_instead_of_panicking() {
         let doc = w("hello world");
         let opts = SearchOpts { match_case: false, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
-        assert!(find_with_mode(&doc, "[unclosed", (0, 0), true, opts).is_err());
+        assert!(find_with_mode(&doc, "[unclosed", (0, 0), true, opts, None).is_err());
         assert!(count_matches(&doc, "(abc", opts, None).is_err());
         assert!(replace_all_with_mode(&doc, "*bad", "x", opts, None).is_err());
     }
@@ -920,9 +932,9 @@ mod tests {
     fn regex_find_up_and_wrap() {
         let doc = w("cat 1 dog 2 cat 3");
         let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
-        let h1 = find_with_mode(&doc, r"cat \d", (12, 17), false, opts).unwrap().unwrap();
+        let h1 = find_with_mode(&doc, r"cat \d", (12, 17), false, opts, None).unwrap().unwrap();
         assert_eq!((h1.start, h1.len, h1.wrapped), (0, 5, false));
-        let h2 = find_with_mode(&doc, r"cat \d", (0, 5), false, opts).unwrap().unwrap();
+        let h2 = find_with_mode(&doc, r"cat \d", (0, 5), false, opts, None).unwrap().unwrap();
         assert_eq!((h2.start, h2.len, h2.wrapped), (12, 5, true));
     }
 
@@ -930,20 +942,20 @@ mod tests {
     fn regex_upward_empty_match_advances_past_caret() {
         let doc = w("abx");
         let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
-        let h1 = find_with_mode(&doc, "x*", (3, 3), false, opts).unwrap().unwrap();
+        let h1 = find_with_mode(&doc, "x*", (3, 3), false, opts, None).unwrap().unwrap();
         assert_eq!((h1.start, h1.len, h1.wrapped), (2, 1, false));
-        let h2 = find_with_mode(&doc, "x*", (h1.start, h1.start + h1.len), false, opts).unwrap().unwrap();
+        let h2 = find_with_mode(&doc, "x*", (h1.start, h1.start + h1.len), false, opts, None).unwrap().unwrap();
         assert_eq!((h2.start, h2.len, h2.wrapped), (1, 0, false));
-        let h3 = find_with_mode(&doc, "x*", (h2.start, h2.start + h2.len), false, opts).unwrap().unwrap();
+        let h3 = find_with_mode(&doc, "x*", (h2.start, h2.start + h2.len), false, opts, None).unwrap().unwrap();
         assert_eq!((h3.start, h3.len, h3.wrapped), (0, 0, false));
-        let h4 = find_with_mode(&doc, "x*", (0, 0), false, opts).unwrap().unwrap();
+        let h4 = find_with_mode(&doc, "x*", (0, 0), false, opts, None).unwrap().unwrap();
         assert_eq!((h4.start, h4.len, h4.wrapped), (2, 1, true));
         let opts_nowrap = SearchOpts { wrap: false, ..opts };
-        assert_eq!(find_with_mode(&doc, "x*", (0, 0), false, opts_nowrap).unwrap(), None);
+        assert_eq!(find_with_mode(&doc, "x*", (0, 0), false, opts_nowrap, None).unwrap(), None);
         let doc2 = w("bb");
-        let g1 = find_with_mode(&doc2, "a?", (2, 2), false, opts).unwrap().unwrap();
+        let g1 = find_with_mode(&doc2, "a?", (2, 2), false, opts, None).unwrap().unwrap();
         assert_eq!((g1.start, g1.len), (1, 0));
-        let g2 = find_with_mode(&doc2, "a?", (g1.start, g1.start + g1.len), false, opts).unwrap().unwrap();
+        let g2 = find_with_mode(&doc2, "a?", (g1.start, g1.start + g1.len), false, opts, None).unwrap().unwrap();
         assert_eq!((g2.start, g2.len), (0, 0));
     }
 

@@ -371,6 +371,32 @@ try {
   Cmd $main 43; Cmd $main 22; $box = Boxes
   Check 'F: with no status bar a box says so' ($box -ne [IntPtr]::Zero) $true
   Cmd $box 1; Cmd $main 43
+
+  # G. In selection keeps its range, and Find next stays in it.
+  Set-Doc 'cat cat cat cat'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_REPLACE
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'tiger'
+  Set-Sel 4 11; Click-Ctrl $dlg $IDC_IN_SELECTION
+  $went = foreach ($i in 1..3) { Cmd $dlg 1; Sel $e }
+  Check 'G: Find next goes round in the selection' "$went" '4-7 8-11 4-7'
+  Check 'G: the count is the one of the selection' (Status-Soon "1 of 2 $([char]0xB7) Found next from the top") "1 of 2 $([char]0xB7) Found next from the top"
+  Cmd $dlg $IDC_REPLACE_ONE
+  Check 'G: Replace lets the range grow' "$(Text $e) $(Sel $e)" 'cat tiger cat cat 10-13'
+  Cmd $dlg $IDC_REPLACE_ALL
+  Check 'G: Replace all takes the rest of the range only' "$(Text $e) $(Sel $e)" 'cat tiger tiger cat 4-15'
+  Cmd $main 16
+  Check 'G: and is one step of undo' (Text $e) 'cat tiger cat cat'
+  Set-Sel 17; Type-Text $e '!'; Set-Sel 14 17; Cmd $dlg $IDC_COUNT
+  $now = Ctrl-Text $dlg $IDC_FIND_STATUS
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'tiger'; Cmd $dlg $IDC_COUNT
+  Check 'G: another change drops the range, the selection of now counts' "$now, $(Ctrl-Text $dlg $IDC_FIND_STATUS)" '1 match, 0 matches'
+  Click-Ctrl $dlg $IDCANCEL
+  Cmd $main 22
+  Check 'G: with the dialog closed F3 searches everywhere' (Sel $e) '4-9'
+  $dlg = Open-Dlg $IDM_REPLACE
+  Click-Ctrl $dlg $IDCANCEL; Set-Doc 'cat cat'; $dlg = Open-Dlg $IDM_REPLACE
+  Check 'G: a dialog that opens with nothing selected searches everywhere' (Checked $dlg $IDC_IN_SELECTION) $false
+  Click-Ctrl $dlg $IDCANCEL
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

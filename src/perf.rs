@@ -130,7 +130,7 @@ mod tests {
             for whole_word in [false, true] {
                 let o = SearchOpts { mode, whole_word, wrap: true, ..Default::default() };
                 let mut count = 0;
-                let ms = min_ms(3, || count = place(&t, pat, (0, 0), true, o, &|| true).unwrap().unwrap().count);
+                let ms = min_ms(3, || count = place(&t, pat, (0, 0), true, o, None, &|| true).unwrap().unwrap().count);
                 println!("{mode:?} {pat:<8} whole word {whole_word:<5} {count:>8} matches {:>8.1} ms for 1 MB of characters", ms * (1 << 20) as f64 / t.len() as f64);
             }
         }

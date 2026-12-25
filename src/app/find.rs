@@ -103,9 +103,23 @@ unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
     }
 }
 
-/// The selection to search from. With everything selected the search starts at the top.
-fn whole_from_top(sel: (usize, usize), len: usize) -> (usize, usize) {
-    if sel == (0, len) { (0, 0) } else { sel }
+/// What was selected when the user ticked "In selection" or opened the dialog. It holds
+/// for one text: another change than a Replace makes another rev.
+#[derive(Clone, Copy)]
+pub(super) struct FindRange {
+    tab: u64,
+    rev: u64,
+    at: (usize, usize),
+}
+
+/// The selection to search from. With everything selected the search starts at the top,
+/// and with the whole range selected at its first end.
+fn search_from(sel: (usize, usize), len: usize, range: Option<(usize, usize)>, down: bool) -> (usize, usize) {
+    match range {
+        Some((lo, hi)) if sel == (lo, hi) => if down { (lo, lo) } else { (hi, hi) },
+        None if sel == (0, len) => (0, 0),
+        _ => sel,
+    }
 }
 
 impl App {
@@ -119,6 +133,62 @@ impl App {
             dot_matches_newline: self.settings.dot_newline,
             whole_word: self.settings.whole_word,
         }
+    }
+
+    /// The range of "In selection", while it still fits the text.
+    fn kept_range(&self) -> Option<(usize, usize)> {
+        let d = self.doc();
+        self.find_range.filter(|r| (r.tab, r.rev) == (d.session_id, d.rev)).map(|r| r.at)
+    }
+
+    /// Keep what is selected now as the range. An empty selection is none.
+    fn keep_range(&mut self) {
+        let at = dialogs::edit_sel(self.pane_edit());
+        let d = self.doc();
+        self.find_range = (at.0 < at.1).then_some(FindRange { tab: d.session_id, rev: d.rev, at });
+    }
+
+    /// The dialog opens, or its key comes again: a new selection is a new range. The
+    /// match of the last search lies in the old range, and does not make it smaller.
+    fn keep_range_on_open(&mut self) {
+        let (s, e) = dialogs::edit_sel(self.pane_edit());
+        if self.in_selection && !self.kept_range().is_some_and(|r| r.0 <= s && e <= r.1) {
+            self.keep_range();
+            // Opened with nothing selected: a tick from the last time would find nothing.
+            if self.find_dlg.is_null() {
+                self.in_selection = self.find_range.is_some();
+            }
+        }
+    }
+
+    /// The part to search: None is all of the text. With "In selection" and no kept range it
+    /// is the selection of now, also an empty one: never more than the user can expect. With
+    /// the dialog closed nobody sees the tick, so F3 searches everywhere.
+    fn search_range(&mut self) -> Option<(usize, usize)> {
+        if !self.in_selection || self.find_dlg.is_null() {
+            return None;
+        }
+        if self.kept_range().is_none() {
+            self.keep_range();
+        }
+        Some(self.kept_range().unwrap_or_else(|| dialogs::edit_sel(self.pane_edit())))
+    }
+
+    /// Replace at..e with text, and let the range grow or shrink with it. Returns the new end.
+    fn replace_in_range(&mut self, at: (usize, usize), with: &[u16]) -> usize {
+        let kept = self.kept_range();
+        let len = |a: &App| unsafe { GetWindowTextLengthW(a.edit()) } as usize;
+        let before = len(self);
+        unsafe { SendMessageW(self.edit(), EM_SETSEL, at.0, at.1 as isize) };
+        self.replace_sel(&text::sanitize_for_edit(with));
+        // Counted, not with.len(): the control can write a line break as CR LF.
+        let after = len(self);
+        let moved = |i: usize| i + after - before;
+        if let Some(r) = kept {
+            let d = self.doc();
+            self.find_range = Some(FindRange { tab: d.session_id, rev: d.rev, at: (r.0, moved(r.1)) });
+        }
+        moved(at.1)
     }
 
     /// The way of Find next and Replace in the dialogs. F3 and Shift+F3 have their own.
@@ -152,13 +222,14 @@ impl App {
             return self.set_dialog_line(self.find_note);
         }
         let content = with_edit_text(edit, <[u16]>::to_vec);
-        let sel = whole_from_top(dialogs::edit_sel(edit), content.len());
-        let (pat, down, opts) = (self.settings.search.clone(), self.search_down(), self.search_opts());
+        let (range, down) = (self.search_range(), self.search_down());
+        let sel = search_from(dialogs::edit_sel(edit), content.len(), range, down);
+        let (pat, opts) = (self.settings.search.clone(), self.search_opts());
         let (id, dlg) = (COUNTING.load(Relaxed), dlg as usize);
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             // A regex can take much longer than the measured ones: then the line says nothing.
-            let place = text::place(&content, &pat, sel, down, opts, &|| COUNTING.load(Relaxed) == id && start.elapsed().as_secs() < 2);
+            let place = text::place(&content, &pat, sel, down, opts, range, &|| COUNTING.load(Relaxed) == id && start.elapsed().as_secs() < 2);
             let p = Box::into_raw(Box::new(Counted { id, place }));
             unsafe {
                 if PostMessageW(dlg as HWND, WM_FIND_PLACE, 0, p as isize) == 0 {
@@ -234,9 +305,10 @@ impl App {
         }
         self.record_search_history(false);
         let content = get_edit_text(self.edit());
-        let sel = whole_from_top(self.sel(), content.len());
+        let range = self.search_range();
+        let sel = search_from(self.sel(), content.len(), range, down);
         let opts = self.search_opts();
-        match text::find_with_mode(&content, &self.settings.search, sel, down, opts) {
+        match text::find_with_mode(&content, &self.settings.search, sel, down, opts, range) {
             Ok(Some(hit)) => {
                 unsafe {
                     SendMessageW(self.edit(), EM_SETSEL, hit.start, (hit.start + hit.len) as isize);
@@ -272,7 +344,7 @@ impl App {
         }
         self.record_search_history(false);
         let content = get_edit_text(self.edit());
-        let range = if self.in_selection { Some(self.sel()) } else { None };
+        let range = self.search_range();
         let opts = self.search_opts();
         match text::count_matches(&content, &self.settings.search, opts, range) {
             Ok(n) => {
@@ -293,16 +365,17 @@ impl App {
         let (s, e) = self.sel();
         let content = get_edit_text(self.edit());
         let (opts, down) = (self.search_opts(), self.search_down());
+        let outside = self.search_range().is_some_and(|r| s < r.0 || r.1 < e);
         match text::replace_selection_with_mode(&content, (s, e), &self.settings.search, &self.settings.replace, opts) {
-            Ok(Some(with)) => {
-                self.replace_sel(&text::sanitize_for_edit(&with));
+            Ok(Some(with)) if !outside => {
+                self.replace_in_range((s, e), &with);
                 if !down {
                     // The way up starts before the new text, or it finds a match in it.
                     unsafe { SendMessageW(self.edit(), EM_SETSEL, s, s as isize) };
                 }
                 self.find_next(down);
             }
-            Ok(None) => {
+            Ok(_) => {
                 self.find_next(down);
             }
             Err(err) => {
@@ -315,8 +388,7 @@ impl App {
     pub(super) fn replace_all(&mut self) {
         self.record_search_history(true);
         let content = get_edit_text(self.edit());
-        let sel = self.sel();
-        let range = if self.in_selection { Some(sel) } else { None };
+        let range = self.search_range();
         let opts = self.search_opts();
         let (out, n) = match text::replace_all_with_mode(&content, &self.settings.search, &self.settings.replace, opts, range) {
             Ok(res) => res,
@@ -333,15 +405,9 @@ impl App {
         let e = self.edit();
         unsafe {
             SendMessageW(e, WM_SETREDRAW, 0, 0);
-            if let Some((s, end)) = range {
-                SendMessageW(e, EM_SETSEL, s, end as isize);
-                self.replace_sel(&text::sanitize_for_edit(&out));
-                SendMessageW(e, EM_SETSEL, s, (s + out.len()) as isize);
-            } else {
-                SendMessageW(e, EM_SETSEL, 0, -1);
-                self.replace_sel(&text::sanitize_for_edit(&out));
-                SendMessageW(e, EM_SETSEL, 0, 0);
-            }
+            let end = self.replace_in_range(range.unwrap_or((0, content.len())), &out);
+            let (s, end) = range.map_or((0, 0), |r| (r.0, end));
+            SendMessageW(e, EM_SETSEL, s, end as isize);
             SendMessageW(e, EM_SCROLLCARET, 0, 0);
             SendMessageW(e, WM_SETREDRAW, 1, 0);
             InvalidateRect(e, std::ptr::null(), 1);
@@ -361,6 +427,7 @@ impl App {
                     self.settings.search = String::from_utf16_lossy(picked);
                 }
             }
+            self.keep_range_on_open();
             if !self.find_dlg.is_null() {
                 if self.find_is_replace == replace {
                     let edit = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
@@ -598,6 +665,11 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
                     let idx = SendMessageW(combo, CB_GETCURSEL, 0, 0);
                     let has = idx >= 0 && SendMessageW(combo, CB_GETLBTEXTLEN, idx as usize, 0) > 0;
                     enable_find_buttons_with(dlg, has);
+                }
+                IDC_IN_SELECTION => {
+                    let a = app();
+                    a.in_selection = IsDlgButtonChecked(dlg, IDC_IN_SELECTION as i32) == BST_CHECKED;
+                    a.keep_range();
                 }
                 IDC_ALL | IDC_UP | IDC_DOWN => update_wrap_around(dlg),
                 // Kept at the click: All ticks the box itself, and that is not the user's choice.
