@@ -926,12 +926,18 @@ fn find_install(scope: Option<Scope>, me_dir: &Path) -> Option<(Scope, PathBuf)>
 
 fn uninstall(scope: Scope, dir: &Path) -> Result<(), String> {
     remove_registry(&Reg::new(scope));
-    let (programs, desktop) = link_paths(scope);
-    remove_file_any(&programs);
-    remove_file_any(&desktop);
-    notify_assoc();
     // Not the folder that is being removed.
     let _ = std::env::set_current_dir(std::env::temp_dir());
+    let (programs, desktop) = link_paths(scope);
+    let removed = uninstall_files(dir, &programs, &desktop);
+    notify_assoc();
+    removed
+}
+
+/// The shortcuts and the app folder. Err: what stays.
+fn uninstall_files(dir: &Path, programs: &Path, desktop: &Path) -> Result<(), String> {
+    remove_file_any(programs);
+    remove_file_any(desktop);
     for f in ["LICENSE.txt"].into_iter().chain(INNO_FILES) {
         remove_file_any(&dir.join(f));
     }
@@ -1571,6 +1577,48 @@ mod tests {
         assert_eq!(id, "NikkoGonzales.RENotepad");
         assert!(remove_file_any(&lnk));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An installed app with its shortcuts, in a temp folder: no registry, no real shortcut.
+    fn installed(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("renotepad-setup-{name}-{}", std::process::id()));
+        let (dir, programs, desktop) = (base.join("app"), base.join("Programs").join("RENotepad.lnk"), base.join("Desktop").join("RENotepad.lnk"));
+        for f in [&dir.join(EXE), &dir.join("LICENSE.txt"), &programs, &desktop] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        (base, dir, programs, desktop)
+    }
+
+    /// Opens a file as a program that does not let others delete it.
+    fn hold(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path).unwrap()
+    }
+
+    #[test]
+    fn uninstall_waits_for_a_shortcut_that_is_open_for_a_moment() {
+        let (base, dir, programs, desktop) = installed("wait");
+        let file = hold(&programs);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(file);
+        });
+        let removed = uninstall_files(&dir, &programs, &desktop);
+        holder.join().unwrap();
+        assert_eq!((removed, programs.exists()), (Ok(()), false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn uninstall_names_a_shortcut_that_stays_and_removes_the_rest() {
+        let (base, dir, programs, desktop) = installed("stays");
+        let file = hold(&programs);
+        let removed = uninstall_files(&dir, &programs, &desktop);
+        assert_eq!(removed, Err(programs.display().to_string()));
+        assert_eq!((programs.exists(), desktop.exists(), dir.exists()), (true, false, false));
+        drop(file);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
