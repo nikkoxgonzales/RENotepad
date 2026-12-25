@@ -253,11 +253,14 @@ struct Inside<'a> {
     whole_word: bool,
     /// What the matches that are no whole word can cost, in bytes.
     refused: usize,
+    /// Asked at each match that does not count: false ends the search, and stopped says so.
+    go_on: &'a dyn Fn() -> bool,
+    stopped: bool,
 }
 
 impl<'a> Inside<'a> {
     fn new(re: &'a regex_lite::Regex, hay: &'a str, lo: usize, hi: usize, whole_word: bool) -> Self {
-        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET, whole_word, refused: hay.len() + CROSS_BUDGET }
+        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET, whole_word, refused: hay.len() + CROSS_BUDGET, go_on: &|| true, stopped: false }
     }
 }
 
@@ -266,6 +269,9 @@ impl Iterator for Inside<'_> {
 
     fn next(&mut self) -> Option<(usize, usize)> {
         while self.pos <= self.hi && self.budget > 0 {
+            if self.stopped {
+                return None;
+            }
             let m = find_from(self.re, self.hay, self.pos)?;
             let (start, end) = (m.start(), m.end());
             if start > self.hi || (start == self.hi && self.hi < self.hay.len()) {
@@ -274,6 +280,7 @@ impl Iterator for Inside<'_> {
             if self.whole_word && !whole_word_in(self.hay, start, end) {
                 self.refused = self.refused.checked_sub(end - start)?;
                 self.pos = after_match(self.hay, start, start);
+                self.stopped = !(self.go_on)();
                 continue;
             }
             if end <= self.hi {
@@ -282,6 +289,7 @@ impl Iterator for Inside<'_> {
             }
             self.budget = self.budget.saturating_sub(self.hay.len() - self.pos);
             self.pos = after_match(self.hay, start, start);
+            self.stopped = !(self.go_on)();
         }
         None
     }
@@ -442,9 +450,18 @@ pub struct Place {
     pub count: usize,
 }
 
-/// The place of the selected match. When the selection is no match, the place of the match
-/// that Find next would take. None: go_on said no.
-pub fn place(
+/// All matches of a text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    pub place: Place,
+    /// Where each match starts and ends, from the top. An empty match (x*) is only in the count.
+    pub hits: Vec<(u32, u32)>,
+}
+
+/// The matches that Count and Find next see, and the place of the selected one. When the
+/// selection is no match, the place of the match that Find next would take. None: go_on
+/// said no.
+pub fn find_all(
     text: &[u16],
     pat: &str,
     sel: (usize, usize),
@@ -452,11 +469,14 @@ pub fn place(
     opts: SearchOpts,
     range: Option<(usize, usize)>,
     go_on: &dyn Fn() -> bool,
-) -> Result<Option<Place>, String> {
+) -> Result<Option<Found>, String> {
     let (lo, hi) = part(text, range);
-    let (mut count, mut here, mut next) = (0, None, None);
+    let (mut count, mut here, mut next, mut hits) = (0, None, None, Vec::new());
     let mut each = |(s, e): (usize, usize)| {
         count += 1;
+        if s < e {
+            hits.push((s as u32, e as u32));
+        }
         if (s, e) == sel {
             here = Some(count);
         }
@@ -479,10 +499,16 @@ pub fn place(
             byte = to;
             unit
         };
-        Inside::new(&re, cut_after(&hay, to), from, to, opts.whole_word).all(|(s, e)| each((units(s), units(e))))
+        let mut it = Inside { go_on, ..Inside::new(&re, cut_after(&hay, to), from, to, opts.whole_word) };
+        it.all(|(s, e)| each((units(s), units(e)))) && !it.stopped
     };
     let first = (opts.wrap && count > 0).then_some(if down { 1 } else { count });
-    Ok(done.then_some(Place { at: here.or(next).or(first), count }))
+    Ok(done.then_some(Found { place: Place { at: here.or(next).or(first), count }, hits }))
+}
+
+#[cfg(test)]
+pub fn place(text: &[u16], pat: &str, sel: (usize, usize), down: bool, opts: SearchOpts, range: Option<(usize, usize)>, go_on: &dyn Fn() -> bool) -> Result<Option<Place>, String> {
+    Ok(find_all(text, pat, sel, down, opts, range, go_on)?.map(|f| f.place))
 }
 
 /// If the selection of the text is a match, return the replacement text (expanding

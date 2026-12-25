@@ -178,6 +178,24 @@ impl WordHlSurface {
     }
 }
 
+impl Default for WordHlSurface {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl WordHlSurface {
+    /// The pixel of `ensure` over `r`.
+    pub(super) unsafe fn blend(&self, dc: HDC, r: &RECT) {
+        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        GdiAlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, self.mem_dc, 0, 0, 1, 1, bf);
+    }
+
+    pub(super) fn border(&self) -> HBRUSH {
+        self.border
+    }
+}
+
 impl Drop for WordHlSurface {
     fn drop(&mut self) {
         unsafe { self.release() };
@@ -212,6 +230,7 @@ impl App {
     /// Outline the bracket at the caret and its partner. Invalidates the old
     /// and new outlines; `paint_brackets` draws them after the control paints.
     pub(super) fn update_brackets(&mut self) {
+        self.sync_marks();
         let e = self.edit();
         if e.is_null() || !self.preview().is_null() {
             return;
@@ -352,7 +371,9 @@ impl App {
         }
         let (s, end) = self.sel();
         let shadow = &self.doc().shadow;
-        let word = lines::selected_smart_word(shadow, s, end);
+        // The marks of Find show the matches: not two kinds of marks at once.
+        let marks = self.marks_on(e);
+        let word = if marks { None } else { lines::selected_smart_word(shadow, s, end) };
         let key = self.word_hl_key(e, (s, end));
         if word.is_none() {
             let had_rects = !self.word_hl_rects.is_empty();
@@ -365,7 +386,7 @@ impl App {
                 self.word_hl_rects.clear();
                 self.word_hl_hits.clear();
             }
-            self.word_hl_key = Some(key);
+            self.word_hl_key = (!marks).then_some(key);
             self.word_hl_count = 0;
             if self.word_hl_msg_active {
                 self.word_hl_msg_active = false;
@@ -477,6 +498,9 @@ impl App {
     }
 
     unsafe fn paint_word_highlights(&mut self, e: HWND, dc: HDC, view: &RECT) {
+        if self.marks_on(e) {
+            return;
+        }
         let (s, end) = self.sel();
         if self.word_hl_key != Some(self.word_hl_key(e, (s, end))) {
             self.compute_visible_word_rects(e, s, end);
@@ -498,15 +522,9 @@ impl App {
         if !self.word_hl_surf.ensure(dc, pixel, border_col) {
             return;
         }
-        let bf = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
         for r in &self.word_hl_rects {
             if r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom {
-                GdiAlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, self.word_hl_surf.mem_dc, 0, 0, 1, 1, bf);
+                self.word_hl_surf.blend(dc, r);
                 FrameRect(dc, r, self.word_hl_surf.border);
             }
         }
@@ -585,10 +603,10 @@ impl App {
             }
     }
 
-    /// The active editor has a layer over its text that stays: colors, whitespace marks
-    /// or arrows. The gray hint is not one: it comes and goes with the keys.
+    /// The active editor has a layer over its text that stays: colors, whitespace marks,
+    /// arrows or the marks of Find. The gray hint is not one: it comes and goes with the keys.
     pub(super) fn layers_on(&self) -> bool {
-        self.colors_on() || self.whitespace_for(self.edit()) || self.arrows_for(self.edit())
+        self.colors_on() || self.marks_on(self.edit()) || self.whitespace_for(self.edit()) || self.arrows_for(self.edit())
     }
 
     /// The control must not draw the active editor's text by itself (`quiet`).
@@ -596,10 +614,10 @@ impl App {
         hint::shown(self.edit()) || self.layers_on()
     }
 
-    /// Editor `e` has whitespace marks, arrows or a gray hint to paint. This can read the
+    /// Editor `e` has whitespace marks, arrows, marks of Find or a gray hint to paint. This can read the
     /// visible text: ask only for a message that paints.
     pub(super) fn marks_for(&self, e: HWND) -> bool {
-        hint::shown(e) || self.whitespace_for(e) || self.arrows_for(e)
+        hint::shown(e) || self.marks_on(e) || self.whitespace_for(e) || self.arrows_for(e)
     }
 
     /// View › Show arrows is on and the visible text of editor `e` has a typed
@@ -655,7 +673,7 @@ impl App {
     /// can move other rows.
     pub(super) fn types_beside_arrows(&self, e: HWND) -> bool {
         let (s, end) = self.sel();
-        if s != end || self.settings.wrap || self.colors_on() || self.whitespace_for(e) {
+        if s != end || self.settings.wrap || self.marks_on(e) || self.colors_on() || self.whitespace_for(e) {
             return false;
         }
         let Some(d) = self.marked_doc(e) else { return false };
@@ -764,13 +782,14 @@ impl App {
             if arrows {
                 self.paint_arrows(e, mdc, &p);
             }
+            self.paint_marks(e, mdc, &p);
             self.paint_hint(e, mdc);
             RestoreDC(mdc, saved);
             self.paint_brackets(e, mdc);
             BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mdc, p.left, p.top, SRCCOPY);
             EndPaint(e, &ps);
             if active {
-                self.colored_painted = colors || marks || arrows;
+                self.colored_painted = colors || marks || arrows || self.marks_on(e);
             }
         }
         0

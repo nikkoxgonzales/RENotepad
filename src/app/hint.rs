@@ -292,7 +292,7 @@ impl App {
 
     /// No other layer paints over editor `e`, and nothing waits for a paint.
     pub(super) fn hint_alone(&self, e: HWND) -> bool {
-        !self.colors_on() && !self.whitespace_for(e) && !self.arrows_for(e) && unsafe { GetUpdateRect(e, std::ptr::null_mut(), 0) } == 0
+        !self.colors_on() && !self.marks_on(e) && !self.whitespace_for(e) && !self.arrows_for(e) && unsafe { GetUpdateRect(e, std::ptr::null_mut(), 0) } == 0
     }
 
     /// A character typed while the gray text shows (`hint_alone`). `quiet` and a paint

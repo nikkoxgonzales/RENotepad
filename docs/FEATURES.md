@@ -54,8 +54,8 @@ The full list for version 0.29.0. *Settings* is the gear at the right of the men
 ## Editing
 
 - **Undo and redo** in many steps, kept when you turn word wrap on or off.
-- **Find and Replace** in three modes: normal, extended (`\n`, `\r`, `\t`, `\0`, `\x..`) and regular expression. While you type, the dialog shows the place and the number of the matches, for example "3 of 12". Both can match case, find whole words only, count the matches and search only the selection. The direction *All* goes down and then on from the top; *Up* and *Down* stop at the end of the file or wrap around. The dialogs move out of the way of a match, open where you last dragged them, and remember what you searched for, the last 10 texts and the choices, also after a restart. To search all files of a folder, see [Find in files](#find-in-files).
-- **Same words:** select a whole word, and the other places on the screen that have it are marked.
+- **Find and Replace** in three modes: normal, extended (`\n`, `\r`, `\t`, `\0`, `\x..`) and regular expression. While you type, the dialog shows the place and the number of the matches, for example "3 of 12", and the editor marks each match that shows on the screen. Both can match case, find whole words only, count the matches and search only the selection. The direction *All* goes down and then on from the top; *Up* and *Down* stop at the end of the file or wrap around. When the text is not in the file, the dialog says so in its own line, with no message box. The dialogs move out of the way of a match, open where you last dragged them, and remember what you searched for, the last 10 texts and the choices, also after a restart. To search all files of a folder, see [Find in files](#find-in-files).
+- **Same words:** select a whole word, and the other places on the screen that have it are marked. While *Find* or *Replace* is open, the matches of the search are marked instead.
 - **Brackets:** the pair of `()`, `[]` or `{}` at the caret is marked.
 - **Line operations** (*Edit › Line operations*): remove empty, blank or duplicate lines, sort up or down, and trim trailing whitespace. `Ctrl+D` duplicates the line.
 - **Bookmarks:** `Ctrl+F2` sets one, and `F2` and `Shift+F2` go to the next and the previous one. *Edit › Bookmarks* can delete the bookmarked lines, or all other lines. That is a fast way to filter a log, and undo brings the lines back.
@@ -309,7 +309,7 @@ If the folder cannot be written, the app says so once and keeps the settings onl
 ## Known limits
 
 - **Left out on purpose:** a formatting toolbar, AI features and spell check.
-- **Find and Replace** are separate windows, as in Windows 10, not a bar in the editor. In a Markdown preview they search the text of the editor, not the page. "3 of 12" does not show while you type in a text over 16 million characters, or 2 million for a regular expression; *Count* works there. If your regular expression has a choice where one word starts another, such as `a|aé`, *Whole word* can miss the longer one.
+- **Find and Replace** are separate windows, as in Windows 10, not a bar in the editor. In a Markdown preview they search the text of the editor, not the page. "3 of 12" and the marks of the matches do not show in a text over 16 million characters, or 2 million for a regular expression; *Count* and *Find next* work there. If your regular expression has a choice where one word starts another, such as `a|aé`, *Whole word* can miss the longer one.
 - **Dialogs of Windows:** the Font, Open and Save dialogs come from Windows. Open and Save follow the theme of Windows. The Font dialog is only partly dark.
 - **Page setup:** the header is always the file name, and the footer is always `Page N`.
 - **Character count:** in a file with mixed line endings, it can be off by the number of the mixed line breaks.

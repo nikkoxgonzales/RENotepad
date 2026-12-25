@@ -9,6 +9,7 @@ pub use find::find_key;
 mod folder;
 mod hint;
 mod keep;
+pub(crate) mod marks;
 use hint::{HINT_RETRY_TIMER, HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
@@ -557,6 +558,12 @@ pub struct App {
     find_pos: Option<(i32, i32)>,
     /// What the last search said ("Found next from the top"), for the line of the dialog.
     find_note: &'static str,
+    /// The line of the dialog has an answer ("5 matches") that no count writes over.
+    find_line_done: bool,
+    /// The next count is for an action in the dialog, not for a change in the editor.
+    find_asked: bool,
+    /// The matches that the editor marks while Find or Replace is open.
+    marks: marks::Marks,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -702,6 +709,9 @@ impl App {
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_line_done: false,
+            find_asked: false,
+            marks: marks::Marks::default(),
             find_range: None,
             find_pos: None,
             font: std::ptr::null_mut(),
@@ -826,6 +836,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_line_done: false,
+            find_asked: false,
+            marks: marks::Marks::default(),
             find_range: None,
             find_pos: None,
             font: std::ptr::null_mut(),
@@ -2968,11 +2981,11 @@ impl App {
         }
     }
 
-    /// (Ln, Col) of the caret, 1-based. Col counts a tab to the next tab
+    /// (Ln, Col) of the caret in the pane that has the focus, 1-based. Col counts a tab to the next tab
     /// stop, as the editor draws it (Settings › Tab width).
     fn caret(&self) -> (usize, usize) {
         unsafe {
-            let e = self.edit();
+            let e = self.pane_edit();
             let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
             let line = SendMessageW(e, EM_FILELINEFROMCHAR, idx, 0) as usize;
             let start = SendMessageW(e, EM_FILELINEINDEX, line, 0) as usize;
@@ -3117,11 +3130,11 @@ impl App {
     /// (selected, total) characters, a CRLF line break counting as one.
     fn char_counts(&self) -> (usize, usize) {
         unsafe {
-            let e = self.edit();
+            let e = self.pane_edit();
             let len = GetWindowTextLengthW(e).max(0) as usize;
             let crlf = SendMessageW(e, EM_GETENDOFLINE, 0, 0) as usize == EC_ENDOFLINE_CRLF;
             let line_of = |i: usize| SendMessageW(e, EM_FILELINEFROMCHAR, i, 0).max(0) as usize;
-            let (s, end) = self.sel();
+            let (s, end) = dialogs::edit_sel(e);
             if !crlf {
                 return (end - s, len);
             }
@@ -3131,6 +3144,7 @@ impl App {
     }
 
     pub fn update_status(&mut self) {
+        self.sync_marks();
         if !self.settings.status_bar || self.docs.is_empty() {
             return;
         }
@@ -3540,8 +3554,10 @@ impl App {
             }
             undo::diff(&d.shadow, t)
         }) else {
+            self.marks.edited(d.session_id, d.rev, None);
             return;
         };
+        self.marks.edited(d.session_id, d.rev, Some(&c));
         // Adjust against the old text, then apply. With no bookmarks the
         // adjustment returns at once and no newline scan runs.
         d.bookmarks.adjust_for_edit_at(&d.shadow, c.pos, &c.removed, &c.inserted);
@@ -7071,7 +7087,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
-            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { if code == EN_SETFOCUS { SECOND_PANE.with(|s| s.set(true)); } a.invalidate_split_panes(); } return 0; }
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { if code == EN_SETFOCUS { SECOND_PANE.with(|s| s.set(true)); a.update_status(); } a.invalidate_split_panes(); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if code == EN_SETFOCUS && a.view_split.is_multi() {
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
@@ -7084,6 +7100,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 if code == EN_SETFOCUS && a.view_split.is_same_doc() {
                     SECOND_PANE.with(|s| s.set(false));
+                    a.update_status();
                     a.invalidate_split_panes();
                 }
                 if lparam as HWND == a.edit() {
@@ -7476,6 +7493,8 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
                 a.doc_mut().hist.caret_moved(caret);
                 a.update_brackets();
                 a.fit_scrollbars(); // typing past the edge scrolls sideways
+            } else if !hwnd.is_null() && hwnd == a.split_clone_edit {
+                a.update_status();
             }
         }
     }
@@ -7783,6 +7802,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                     if a.arrows_for(hwnd) {
                         a.paint_arrows(hwnd, wparam as HDC, &rc);
                     }
+                    a.paint_marks(hwnd, wparam as HDC, &rc);
                     a.paint_hint(hwnd, wparam as HDC);
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
@@ -7817,6 +7837,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 if a.arrows_for(hwnd) {
                     a.paint_arrows(hwnd, wparam as HDC, &rc);
                 }
+                a.paint_marks(hwnd, wparam as HDC, &rc);
                 a.paint_hint(hwnd, wparam as HDC);
                 return r;
             }

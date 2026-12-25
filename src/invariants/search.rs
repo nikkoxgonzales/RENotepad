@@ -404,6 +404,77 @@ fn prop_the_place_is_the_match_that_find_next_takes() {
     });
 }
 
+/// The marks in the editor are the matches of Count, at the places where Find next goes.
+/// Judge: Find next, step by step from the start of the range.
+#[test]
+fn prop_the_marks_are_the_matches_of_count_and_find_next() {
+    const PATS: [&str; 7] = ["a", "ab", "AB", "\\n", "a+b?", "^a|b$", "a.b"];
+    check(0x2014_0000, 1500, &["a", "b", "ab", "AB", " ", "_", "\r\n", "\n", "\u{E9}", "\u{1F600}"], 14, 4, |c| {
+        let (t, pat) = (c.units(), PATS[c.n(2) % PATS.len()]);
+        let range = c.sel(&t);
+        for mode in [SearchMode::Normal, SearchMode::Extended, SearchMode::Regex] {
+            for whole_word in [false, true] {
+                for range in [None, Some(range)] {
+                    if range.is_some_and(|r| r.0 == r.1) {
+                        continue; // no selection
+                    }
+                    let o = SearchOpts { match_case: c.n(3) % 2 == 0, whole_word, ..opts(mode) };
+                    let what = format!("{pat} {mode:?} word {whole_word} in {range:?}");
+                    let found = text::find_all(&t, pat, (0, 0), true, o, range, &|| true)?.ok_or("stopped")?;
+                    let lo = range.map_or(0, |r| r.0);
+                    let (mut at, mut want) = ((lo, lo), Vec::new());
+                    while let Some(h) = text::find_with_mode(&t, pat, at, true, o, range)? {
+                        at = (h.start, h.start + h.len);
+                        want.push((at.0 as u32, at.1 as u32));
+                    }
+                    same(&what, &found.hits, &want)?;
+                    same(&what, &text::count_matches(&t, pat, o, range)?, &want.len())?;
+                    same(&what, &found.place.count, &want.len())?;
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// A match of no characters (x*) has no place to mark. It is in the count only.
+#[test]
+fn prop_an_empty_match_has_no_mark() {
+    check(0x2015_0000, 500, &["a", "x", "\r\n"], 10, 0, |c| {
+        let (t, o) = (c.units(), opts(SearchMode::Regex));
+        if t.is_empty() {
+            return Ok(()); // Find next has nowhere to go in it, and the line says so
+        }
+        let found = text::find_all(&t, "x*", (0, 0), true, o, None, &|| true)?.ok_or("stopped")?;
+        same("count", &found.place.count, &text::count_matches(&t, "x*", o, None)?)?;
+        let runs: Vec<(u32, u32)> = regex_lite::Regex::new("x+").unwrap().find_iter(&c.text()).map(|m| (m.start() as u32, m.end() as u32)).collect();
+        same("marks", &found.hits, &runs)
+    });
+}
+
+/// Between an edit and the next search the marks stay on the same words. Judge: look for
+/// each match that the edit did not touch in the new text.
+#[test]
+fn prop_an_edit_moves_the_marks_with_their_text() {
+    check(0x2016_0000, 3000, &["a", "b", "ab", " ", "\r\n"], 16, 3, |c| {
+        let t = c.units();
+        let ((s, e), put) = (c.sel(&t), w(["", "x", "ab", "\r\n\r\n"][c.n(2) % 4]));
+        let hits = text::find_all(&t, "ab", (0, 0), true, opts(SearchMode::Normal), None, &|| true)?.ok_or("stopped")?.hits;
+        let new = [&t[..s], &put[..], &t[e..]].concat();
+        let mut moved = hits.clone();
+        crate::app::marks::shift(&mut moved, s, e - s, put.len());
+        let want: Vec<(u32, u32)> = hits.iter().filter(|h| h.1 as usize <= s || h.0 as usize >= e).map(|h| {
+            let by = if h.1 as usize <= s { 0 } else { put.len() as i64 - (e - s) as i64 };
+            ((i64::from(h.0) + by) as u32, (i64::from(h.1) + by) as u32)
+        }).collect();
+        same("marks", &moved, &want)?;
+        for h in moved {
+            same("text of a mark", &new[h.0 as usize..h.1 as usize], &w("ab")[..])?;
+        }
+        Ok(())
+    });
+}
+
 #[test]
 fn prop_an_escaped_search_text_decodes_to_itself() {
     check(0x2004_0000, 1500, &["a", "\\", "n", "x", "4", "1", "0", "\n", "\r", "\t", "\u{E9}", "\u{1F600}"], 16, 0, |c| {
