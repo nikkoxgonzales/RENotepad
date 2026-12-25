@@ -102,6 +102,7 @@ function Run-All($list, $lanes) {
   }
 }
 try {
+  [GateJob]::Awake($true) # the display does not go off in the middle of a run
   if ('installer' -in $jobs.Script) { $setup = Join-Path $work "RENotepad-$((Get-Item $app).VersionInfo.ProductVersion)-setup.exe"; Copy-Item $app $setup }
   if ('install_scripts' -in $jobs.Script -and -not $Old) {
     $Old = (New-Item -ItemType Directory (Join-Path $work 'old')).FullName
@@ -130,6 +131,7 @@ try {
   "$(@($table).Count) scripts, $(($table | Measure-Object checks -Sum).Sum) checks pass, $(($table | Measure-Object fails -Sum).Sum) fail, $([int]$clock.Elapsed.TotalSeconds) s with $Lanes lanes"
 } finally {
   foreach ($j in $running) { $j.Process.Dispose() }
+  [GateJob]::Awake($false)
   Remove-Run $PID
 }
 if ($bad) { ''; $bad | ForEach-Object { "GATE FAIL $_" }; exit 1 }
