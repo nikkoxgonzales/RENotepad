@@ -9,9 +9,9 @@
 #   -Old dir      the release files of v0.28.0 for install_scripts, else it downloads them
 #   -LogDir dir   keeps the log of each script and results.csv there
 # Each script has a hidden desktop, a test key (so also a session folder) and a temp folder
-# of its own. The column run of gate.csv: "alone" measures time and runs at the end, with
-# nothing beside it. The column parts: the script takes -Shard k/n and runs in n parts
-# side by side. A script that uses the clipboard goes to station.ps1 by itself.
+# of its own. The column run of gate.csv: "alone" measures time, or compares
+# text pixels that Windows itself draws wrong under load. It runs at the end, with nothing
+# beside it. The column parts: the script takes -Shard k/n and runs in n parts side by side. A script that uses the clipboard goes to station.ps1 by itself.
 # A new script in tests/ui needs a line in gate.csv.
 param(
   [Parameter(Mandatory)][string]$Exe, [int]$Lanes = [Math]::Max(2, [Math]::Min(12, [Environment]::ProcessorCount - 4)),
