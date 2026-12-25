@@ -59,6 +59,9 @@ function Ctrl-Text($dlg, $id) {
 function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
 function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
 function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
+function Box($dlg, $id = $IDC_FIND_TEXT) { [Q]::GetWindow([Q]::GetDlgItem($dlg, $id), 5) } # the text box of a combo box
+function Box-Sel($dlg, $id = $IDC_FIND_TEXT) { $s = [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x0140, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64(); "$(Text ([Q]::GetDlgItem($dlg, $id))) $($s -band 0xFFFF)-$(($s -shr 16) -band 0xFFFF)" } # CB_GETEDITSEL
+function Set-BoxSel($dlg, $s, $t, $id = $IDC_FIND_TEXT) { [Q]::SendMessageW((Box $dlg $id), $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
 function Open-Dlg($cmd) { Cmd $main $cmd; Wait-Top $p.Id '#32770' $(if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }) }
 
 $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru
@@ -262,6 +265,23 @@ try {
   Check 'A: Replace goes up, and not into its own new text' "$(Text $e) $(Sel $e)" 'a b aa 0-1'
   Click-Ctrl $dlg $IDC_ALL
   Click-Ctrl $dlg $IDCANCEL
+
+  # B. The text of the box is highlighted: typing replaces it.
+  Set-Doc 'beta one beta two'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'; Click-Ctrl $dlg $IDCANCEL
+  foreach ($cmd in $IDM_FIND, $IDM_REPLACE) {
+    $name = if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }
+    $dlg = Open-Dlg $cmd
+    Check "B: $name opens with the old text highlighted" (Box-Sel $dlg) 'beta 0-4'
+    Set-BoxSel $dlg 2 2; Cmd $main $cmd
+    Check "B: the key of $name highlights the text of the open dialog" (Box-Sel $dlg) 'beta 0-4'
+    Set-BoxSel $dlg 2 2; Cmd $dlg 1
+    Check "B: $name highlights the text after a search" (Box-Sel $dlg) 'beta 0-4'
+    [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int][char]'x', [IntPtr]1) | Out-Null; Quiet $dlg
+    Check "B: a letter typed in $name replaces the text" (Text (Box $dlg)) 'x'
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'; Click-Ctrl $dlg $IDCANCEL
+  }
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

@@ -42,6 +42,12 @@ fn format_replaced_count(n: usize) -> String {
     }
 }
 
+/// Highlight the text of a box, so that typing replaces it. The start is in the low word
+/// and the end in the high word: a plain -1 has -1 as the start, and removes the selection.
+unsafe fn highlight(combo: HWND) {
+    SendMessageW(combo, CB_SETEDITSEL, 0, 0xFFFF_0000u32 as isize);
+}
+
 unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
     if combo.is_null() {
         return;
@@ -52,6 +58,10 @@ unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
         SendMessageW(combo, CB_ADDSTRING, 0, w.as_ptr() as isize);
     }
     dialogs::set_text(combo, current);
+    // The new list took the selection away. Only the box with the focus shows one.
+    if GetFocus() == GetWindow(combo, GW_CHILD) {
+        highlight(combo);
+    }
 }
 
 impl App {
@@ -250,7 +260,7 @@ impl App {
                     let edit = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
                     dialogs::set_text(edit, &self.settings.search);
                     SetFocus(edit);
-                    SendMessageW(edit, CB_SETEDITSEL, 0, -1);
+                    highlight(edit);
                     return;
                 }
                 DestroyWindow(self.find_dlg);
@@ -435,7 +445,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             theme::apply_dialog(dlg);
             dialogs::center_on_owner(dlg);
             SetFocus(find_ctrl);
-            SendMessageW(find_ctrl, CB_SETEDITSEL, 0, -1);
+            highlight(find_ctrl);
             0 // focus set by hand
         }
         WM_COMMAND => {
