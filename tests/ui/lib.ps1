@@ -68,16 +68,43 @@ public static class Q {
   }
 }
 '@
+Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public static class Quiet {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr p, out ulong c);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  static bool Still(IntPtr p, int ms) { ulong a, b; QueryProcessCycleTime(p, out a); Thread.Sleep(ms); QueryProcessCycleTime(p, out b); return a == b; }
+  /// Until the app of a window did what it got: no thread of it runs, its message loop
+  /// answers, and again no thread runs. At most "most" ms.
+  public static void Wait(IntPtr h, int most) {
+    uint pid; GetWindowThreadProcessId(h, out pid); IntPtr p = pid == 0 ? IntPtr.Zero : OpenProcess(0x1000, false, pid), r;
+    if (p == IntPtr.Zero) { Thread.Sleep(50); return; } // the window is gone
+    var t = Stopwatch.StartNew();
+    while (t.ElapsedMilliseconds < most) if (Still(p, 25)) {
+      SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r);
+      Thread.Sleep(10); // the thread goes back to sleep after its answer
+      if (Still(p, 20)) break;
+    }
+    CloseHandle(p);
+  }
+}
+'@
+# Wait until the app did all that it got, and not for a fixed time. It does not wait for
+# a timer of the app (autosave, a preview that follows the typing): sleep for those.
+function Quiet($h, $most = 3000) { [Quiet]::Wait($h, $most) }
 # Settings > Language: the menu command of each language.
 $Langs = [ordered]@{ 'en' = 78; 'zh-cn' = 79; 'ja' = 172; 'de' = 173; 'es' = 174; 'pt-br' = 175 }
 $WM_COMMAND = 0x111
 $WM_CLOSE = 0x10
 
 function Wait-Top($pid_, $cls, $title) {
-  for ($i = 0; $i -lt 100; $i++) {
+  for ($i = 0; $i -lt 500; $i++) {
     $h = [Q]::Top($pid_, $cls, $(if ($title) { $title } else { [NullString]::Value }))
     if ($h -ne [IntPtr]::Zero) { return $h }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 20
   }
   [IntPtr]::Zero
 }
@@ -91,7 +118,7 @@ function Text($e) {
   [Q]::SendMessageW($e, 0x0D, [IntPtr]($n + 1), $sb) | Out-Null; $sb.ToString()
 }
 function Title($h) { $sb = New-Object Text.StringBuilder 256; [Q]::GetWindowTextW($h, $sb, 256) | Out-Null; $sb.ToString() }
-function Cmd($h, $id) { [Q]::PostMessageW($h, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 400 }
+function Cmd($h, $id) { [Q]::PostMessageW($h, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Quiet $h }
 # The middle of a toolbar button as a mouse lParam, asked from the app (WM_CHROME_TIP),
 # so a new button does not move the click. 0: it does not show. $k is its place in
 # TIP_BUTTONS (src/app/mod.rs), for example 4 Preview, 7 Pin.
@@ -119,7 +146,7 @@ function Show-Ghost($h, $w = 952, $hgt = 607) {
   [Q]::SetWindowLongPtrW($h, -20, [IntPtr]$ex) | Out-Null
   [Q]::SetLayeredWindowAttributes($h, 0, 1, 2) | Out-Null # LWA_ALPHA
   [Q]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $w, $hgt, 0x0040 -bor 0x0010 -bor 0x0004) | Out-Null # SHOWWINDOW|NOACTIVATE|NOZORDER
-  Start-Sleep -Milliseconds 700
+  Quiet $h; Frames 2
 }
 # Crop a Snap of $h to what's visible on screen (drops the invisible resize borders).
 function Crop-ToFrame($h, $png) {

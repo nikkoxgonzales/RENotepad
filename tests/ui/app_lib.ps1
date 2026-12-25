@@ -85,7 +85,7 @@ function Start-App([string[]]$files = @(), $w = 1000, $h = 700, $from = $Exe) {
   $script:p = Start-Process @a; $script:apps += $p; $null = $p.Handle
   $script:main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value)
   if ($main -eq [IntPtr]::Zero) { throw "No window of $from" }
-  Start-Sleep -Milliseconds 500; Show-Ghost $main $w $h
+  Quiet $main; Show-Ghost $main $w $h
 }
 function Stop-App([switch]$Kill) {
   if ($Kill) { Stop-Process -Id $p.Id -Force } else { [Q]::PostMessageW($main, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }

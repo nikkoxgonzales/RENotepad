@@ -49,9 +49,9 @@ function Feature($name, $do) {
   [T.VR]::Modified($m, $true); Send $m 4; Same "$name, then Save" $script:switches
   Close-App
 }
-function Tab-Hook($what, $tab = 0) { [Q]::PostMessageW($m, 0x8000 + 71, [IntPtr]$what, [IntPtr]$tab) | Out-Null; Start-Sleep -Milliseconds 500 }
+function Tab-Hook($what, $tab = 0) { [Q]::PostMessageW($m, 0x8000 + 71, [IntPtr]$what, [IntPtr]$tab) | Out-Null; Quiet $m }
 function Header($pane, $op) { [int64][Q]::SendMessageW($m, 0x8000 + 64, [IntPtr]$pane, [IntPtr]$op) }
-function Click($at) { foreach ($msg in 0x201, 0x202) { [Q]::PostMessageW($m, $msg, [IntPtr]0, [IntPtr]$at) | Out-Null }; Start-Sleep -Milliseconds 400 }
+function Click($at) { foreach ($msg in 0x201, 0x202) { [Q]::PostMessageW($m, $msg, [IntPtr]0, [IntPtr]$at) | Out-Null }; Quiet $m }
 # View > Command search, the query, Enter on the first row.
 function Search-Run($query) {
   [Q]::PostMessageW($m, $WM_COMMAND, [IntPtr]168, [IntPtr]::Zero) | Out-Null
@@ -83,7 +83,7 @@ function Features {
   }
   Feature 'a tab dropped on a pane' {
     Cmd $m 1; Cmd $m 83; $h = Header 1 5; $x = $h -band 0xFFFF; $y = ($h -shr 16) + 80
-    [Q]::SendMessageW($m, 0x8000 + 63, [IntPtr](($y -shl 16) -bor $x), [IntPtr]0x100) | Out-Null; Start-Sleep -Milliseconds 400
+    [Q]::SendMessageW($m, 0x8000 + 63, [IntPtr](($y -shl 16) -bor $x), [IntPtr]0x100) | Out-Null; Quiet $m
     Cmd $m 82
   }
   if (-not $script:switches -and -not $script:hex) {
@@ -203,7 +203,7 @@ try {
     $env:RENOTEPAD_LARGE_FILE_BYTES = '1'
     $m = Open $file; Send $m 4; Same 'Save on the large file card'
     $g = [T.VR]::Find($m, 'RENotepadGate', $true)
-    if ($g -ne [IntPtr]::Zero) { [Q]::PostMessageW($m, 0x8008, $g, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 700; Send $m 4; Same 'Save after Open anyway' }
+    if ($g -ne [IntPtr]::Zero) { [Q]::PostMessageW($m, 0x8008, $g, [IntPtr]::Zero) | Out-Null; Quiet $m; Send $m 4; Same 'Save after Open anyway' }
     Close-App
 
     if ($k.Bin) {
@@ -212,7 +212,7 @@ try {
       [IO.File]::WriteAllBytes($src, $bytes[0..([int]($bytes.Length / 2))]); Copy-Item $src $file -Force
       $m = Open $file; Cancel-All; Send $m 4; Same 'Save on the broken card'
       $g = [T.VR]::Find($m, 'RENotepadGate', $true)
-      if ($g -ne [IntPtr]::Zero) { [Q]::PostMessageW($m, 0x8008, $g, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 700; Cancel-All; Send $m 4; Same 'Save after the viewer failed' }
+      if ($g -ne [IntPtr]::Zero) { [Q]::PostMessageW($m, 0x8008, $g, [IntPtr]::Zero) | Out-Null; Quiet $m; Cancel-All; Send $m 4; Same 'Save after the viewer failed' }
       Close-App
       $env:RENOTEPAD_LARGE_FILE_BYTES = $null
       $m = Open $file; Cancel-All; Send $m 4; Same 'Save on a broken file'; Close-App
@@ -231,7 +231,7 @@ try {
     if ($k.N -eq 'GIF') { $script:kind = 'GIF hex'; $script:hex = $true; $script:view = 'text'; Features; $script:kind = $k.N; $script:hex = $false }
     if ($k.N -eq 'binary') {
       $m = Open $file; $g = [T.VR]::Find($m, 'RENotepadGate', $true)
-      [Q]::PostMessageW($m, 0x800B, $g, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 700
+      [Q]::PostMessageW($m, 0x800B, $g, [IntPtr]::Zero) | Out-Null; Quiet $m
       Check 'hex: shown' ((Text ([Q]::VisibleEdit($m))).StartsWith('00000000  00 01 02')) $true
       Send $m 27; Send $m 4; Same 'Save in the hex view'
       [T.VR]::Modified($m, $true); Send $m 9; Same 'Save all in the hex view'
