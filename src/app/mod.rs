@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_INSERT, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -6440,6 +6440,33 @@ fn hit_from_ht(ht: u32) -> Hit {
     }
 }
 
+/// Undocumented: the taskbar asks a window for its system menu (lParam: the place).
+const WM_POPUPSYSTEMMENU: u32 = 0x0313;
+
+/// With a backdrop the window has no WS_SYSMENU (theme::set_windows_buttons), and
+/// Windows opens no system menu for it.
+unsafe fn lacks_system_menu(hwnd: HWND) -> bool {
+    GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU == 0
+}
+
+/// Open the window's own system menu at a screen point, with the items that
+/// Windows would enable.
+unsafe fn system_menu(hwnd: HWND, x: i32, y: i32) {
+    let menu = GetSystemMenu(hwnd, 0);
+    if menu.is_null() {
+        return;
+    }
+    let (max, min) = (IsZoomed(hwnd) != 0, IsIconic(hwnd) != 0);
+    for (cmd, on) in [(SC_RESTORE, max || min), (SC_MOVE, !max && !min), (SC_SIZE, !max && !min), (SC_MINIMIZE, !min), (SC_MAXIMIZE, !max)] {
+        EnableMenuItem(menu, cmd, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
+    }
+    SetMenuDefaultItem(menu, SC_CLOSE, 0);
+    let cmd = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, x, y, hwnd, std::ptr::null());
+    if cmd != 0 {
+        PostMessageW(hwnd, WM_SYSCOMMAND, cmd as usize, 0);
+    }
+}
+
 /// Resize border plus padding: how far a maximized window hangs off the screen.
 unsafe fn frame_thickness(hwnd: HWND) -> i32 {
     let dpi = GetDpiForWindow(hwnd);
@@ -6512,6 +6539,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             a.chrome.pressed = Hit::Nothing;
             a.invalidate_chrome();
+            0
+        }
+        // The system menu of a window without WS_SYSMENU (theme::set_windows_buttons):
+        // a right click on the title bar, and Shift + right click on the taskbar button.
+        WM_NCRBUTTONDOWN if wparam == HTCAPTION as usize && lacks_system_menu(hwnd) => 0,
+        WM_NCRBUTTONUP | WM_POPUPSYSTEMMENU if (msg == WM_POPUPSYSTEMMENU || wparam == HTCAPTION as usize) && lacks_system_menu(hwnd) => {
+            let (x, y) = point(lparam);
+            system_menu(hwnd, x, y);
             0
         }
         WM_MOUSEMOVE => {
@@ -6826,7 +6861,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             // Alt+letter / F10 with no real menu bar: open ours. Alt+Space stays the system menu.
             let key = char::from_u32(lparam as u32).map(|c| c.to_ascii_uppercase());
             if key == Some(' ') {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
+                if !lacks_system_menu(hwnd) {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                let mut pt = POINT { x: 0, y: a.chrome_layout().new_tab.bottom };
+                ClientToScreen(hwnd, &mut pt);
+                system_menu(hwnd, pt.x, pt.y);
+                return 0;
             }
             let menu = if key == Some('\0') { Some(0) } else { (0..chrome::SETTINGS_MENU).find(|&i| chrome::menu_key(i18n::tr(), i) == key) };
             if let Some(i) = menu {
@@ -7998,6 +8039,12 @@ fn preview_text_rect(mut rc: RECT, pad: i32, max_w: i32) -> RECT {
 unsafe extern "system" fn preview_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
         PostMessageW(GetParent(hwnd), WM_COMMAND, IDM_PREVIEW as usize, 0);
+        return 0;
+    }
+    // The control copies on Ctrl+C and Ctrl+Insert by itself, without WM_COPY.
+    let down = |k: u16| GetKeyState(k as i32) < 0;
+    let copy_key = msg == WM_KEYDOWN && matches!(wparam as u16, VK_C | VK_INSERT) && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU);
+    if (msg == WM_COPY || copy_key) && preview::copy_code(hwnd) {
         return 0;
     }
     if msg == WM_NCDESTROY {

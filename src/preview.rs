@@ -3,6 +3,9 @@
 //! tab while that tab previews. windows-sys 0.61 has no RichEdit module, so the
 //! few messages and structs it needs are declared here.
 
+mod copy;
+pub use copy::copy_code;
+
 use crate::markdown::{self, Colors};
 use crate::encoding::{self, Encoding};
 use crate::{dialogs, theme, wide};
@@ -749,14 +752,14 @@ pub(crate) fn to_hex(b: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::LRESULT;
 
     /// RichEdit controls made on 2 test threads at once lose link clicks and
     /// sometimes crash. The app makes them on its UI thread only. Each test
     /// that makes one holds this lock.
-    static RICHEDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static RICHEDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn render_md(h: HWND, md: &str) {
         render(h, md, None, &[]);

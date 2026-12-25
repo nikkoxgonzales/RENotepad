@@ -18,8 +18,9 @@ use windows_sys::Win32::UI::Controls::{
     CloseThemeData, DrawThemeTextEx, OpenThemeData, SetWindowTheme, DTTOPTS, DTT_COMPOSITED, DTT_TEXTCOLOR, MARGINS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, EnumChildWindows, GetClassNameW, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW,
-    DI_NORMAL, GWL_EXSTYLE, GWL_STYLE, HICON, LWA_ALPHA, WS_EX_LAYERED,
+    DrawIconEx, EnumChildWindows, GetClassNameW, GetSystemMenu, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos,
+    DI_NORMAL, GWL_EXSTYLE, GWL_STYLE, HICON, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    WS_EX_LAYERED, WS_SYSMENU,
 };
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -889,7 +890,27 @@ pub fn apply_backdrop(hwnd: HWND, backdrop: crate::settings::Backdrop, top: i32,
         } else {
             BACKDROP.store(0, Ordering::Relaxed);
         }
+        set_windows_buttons(hwnd, !has_backdrop());
         ok
+    }
+}
+
+/// Let Windows draw its own caption buttons, or not. In the extended frame of a
+/// backdrop DWM draws its minimize, maximize and close buttons, and the tab strip
+/// over them is see-through: they showed beside ours (issue #149). DWM draws them
+/// only for a window with WS_SYSMENU. The styles for snapping (WS_THICKFRAME,
+/// WS_MAXIMIZEBOX) stay. Without WS_SYSMENU, Windows does not open the system
+/// menu, so `app::system_menu` does.
+fn set_windows_buttons(hwnd: HWND, on: bool) {
+    unsafe {
+        let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let new = if on { old | WS_SYSMENU } else { old & !WS_SYSMENU };
+        if new != old {
+            // Windows makes the menu at the first call, and only while the style is on.
+            GetSystemMenu(hwnd, 0);
+            SetWindowLongW(hwnd, GWL_STYLE, new as i32);
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
     }
 }
 
