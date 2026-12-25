@@ -77,14 +77,31 @@ public static class Quiet {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
   static bool Still(IntPtr p, int ms) { ulong a, b; QueryProcessCycleTime(p, out a); Thread.Sleep(ms); QueryProcessCycleTime(p, out b); return a == b; }
-  /// Until the app of a window did what it got: no thread of it runs, its message loop
-  /// answers, and again no thread runs. At most "most" ms.
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  /// Until the thread of the window took each message that was posted before this call. A
+  /// sent message overtakes the posted ones, so this posts one with an effect that shows:
+  /// WM_SETHOTKEY with a key that no keyboard has (0xE8). An app that gets no CPU does not
+  /// look idle here.
+  static void Took(IntPtr h) {
+    h = GetAncestor(h, 2); IntPtr r; var t = Stopwatch.StartNew();
+    PostMessageW(h, 0x32, (IntPtr)0xE8, IntPtr.Zero);
+    while (IsWindow(h)) {
+      if (SendMessageTimeoutW(h, 0x33, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r) != IntPtr.Zero && ((long)r & 0xFF) == 0xE8) { SendMessageTimeoutW(h, 0x32, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r); return; }
+      if (t.ElapsedMilliseconds > 20000) throw new Exception("The app takes no message for 20 s.");
+      Thread.Sleep(5);
+    }
+  }
+  /// Until the app of a window did what it got: it took all posted messages, no thread of
+  /// it runs, and the same once more, for what the first messages posted. The rest at most
+  /// "most" ms.
   public static void Wait(IntPtr h, int most) {
-    uint pid; GetWindowThreadProcessId(h, out pid); IntPtr p = pid == 0 ? IntPtr.Zero : OpenProcess(0x1000, false, pid), r;
+    uint pid; GetWindowThreadProcessId(h, out pid); IntPtr p = pid == 0 ? IntPtr.Zero : OpenProcess(0x1000, false, pid);
     if (p == IntPtr.Zero) { Thread.Sleep(50); return; } // the window is gone
-    var t = Stopwatch.StartNew();
+    Took(h); var t = Stopwatch.StartNew();
     while (t.ElapsedMilliseconds < most) if (Still(p, 25)) {
-      SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r);
+      Took(h);
       Thread.Sleep(10); // the thread goes back to sleep after its answer
       if (Still(p, 20)) break;
     }
