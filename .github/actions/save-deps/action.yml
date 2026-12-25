@@ -15,7 +15,7 @@ runs:
         PROFILE: ${{ inputs.profile }}
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-        $release = @(-split $env:PROFILE)
+        $release = @(-split $env:PROFILE | Where-Object { $_ })
         cargo clean -p renotepad @release
     - uses: actions/cache/save@v4
       with:

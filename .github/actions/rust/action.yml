@@ -28,7 +28,7 @@ runs:
         $PSNativeCommandUseErrorActionPreference = $true
         $env:RUSTUP_HOME = "$env:RUNNER_TEMP\rustup"; $env:CARGO_HOME = "$env:RUNNER_TEMP\cargo"
         "RUSTUP_HOME=$env:RUSTUP_HOME", "CARGO_HOME=$env:CARGO_HOME", 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
-        $more = @(-split $env:COMPONENTS)
+        $more = @(-split $env:COMPONENTS | Where-Object { $_ })
         rustup toolchain install stable --profile minimal --no-self-update @more
         rustup default stable
         rustc -V
