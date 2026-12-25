@@ -270,6 +270,7 @@ pub const EN: Strings = Strings {
     find_dot_newline: ". matches ne&wline",
     find_matches_one: "1 match",
     find_matches_many_suffix: "matches",
+    find_place: "{n} of {count}",
     find_replaced_one: "Replaced 1 occurrence",
     find_replaced_many: "Replaced {n} occurrences",
     find_invalid_regex_prefix: "Invalid regex:",

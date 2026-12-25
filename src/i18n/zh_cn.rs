@@ -272,6 +272,7 @@ pub const ZH_CN: Strings = Strings {
     find_dot_newline: ". 匹配换行符(&W)",
     find_matches_one: "1 个匹配",
     find_matches_many_suffix: "个匹配",
+    find_place: "第 {n} 个，共 {count} 个",
     find_replaced_one: "已替换 1 处",
     find_replaced_many: "已替换 {n} 处",
     find_invalid_regex_prefix: "无效的正则表达式:",

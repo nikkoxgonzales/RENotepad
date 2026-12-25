@@ -270,6 +270,7 @@ pub const ES: Strings = Strings {
     find_dot_newline: ". coincide con salto de &línea",
     find_matches_one: "1 coincidencia",
     find_matches_many_suffix: "coincidencias",
+    find_place: "{n} de {count}",
     find_replaced_one: "Se reemplazó 1 coincidencia",
     find_replaced_many: "Se reemplazaron {n} coincidencias",
     find_invalid_regex_prefix: "Expresión regular no válida:",

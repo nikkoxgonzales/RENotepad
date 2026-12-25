@@ -491,6 +491,7 @@ strings! {
     find_dot_newline,
     find_matches_one,
     find_matches_many_suffix,
+    find_place,
     find_replaced_one,
     find_replaced_many,
     find_invalid_regex_prefix,

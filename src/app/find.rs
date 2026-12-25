@@ -2,6 +2,7 @@ use super::*;
 use crate::dialogs::{COMBOBOX, STATIC};
 
 use crate::settings::FIND_HISTORY_MAX;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -13,6 +14,39 @@ const CBS_DROPDOWN: u32 = 0x0002;
 const CBS_AUTOHSCROLL: u32 = 0x0040;
 const CBN_SELCHANGE: u32 = 1;
 const CBN_EDITCHANGE: u32 = 5;
+
+/// The line of the dialog says "3 of 12" while the user types. A worker counts, so that the
+/// keys never wait, and only after a pause. This number belongs to the last thing that the
+/// user did: a worker with an older one ends, and its answer does not count.
+static COUNTING: AtomicU64 = AtomicU64::new(0);
+const PLACE_TIMER: usize = 1;
+const PLACE_PAUSE_MS: u32 = 150;
+/// To the dialog: LPARAM = Box<Counted>.
+const WM_FIND_PLACE: u32 = WM_APP + 1;
+
+struct Counted {
+    id: u64,
+    place: Result<Option<text::Place>, String>,
+}
+
+/// The longest text, in characters, that is counted while the user types. Measured on
+/// predator for one million characters: 6 to 13 ms for a plain text, 120 to 450 ms for a
+/// regex (perf.rs search_cost). So a count takes 0.2 s, or 0.9 s for a slow regex.
+fn place_limit(mode: text::SearchMode) -> usize {
+    if mode == text::SearchMode::Regex { 2 << 20 } else { 16 << 20 }
+}
+
+/// Count again after a pause. A count that runs ends.
+unsafe fn count_soon(dlg: HWND) {
+    COUNTING.fetch_add(1, Relaxed);
+    SetTimer(dlg, PLACE_TIMER, PLACE_PAUSE_MS, None);
+}
+
+/// The line of the dialog says something final: no count writes over it.
+unsafe fn stop_counting(dlg: HWND) {
+    COUNTING.fetch_add(1, Relaxed);
+    KillTimer(dlg, PLACE_TIMER);
+}
 
 fn push_history(list: &mut Vec<String>, item: &str) {
     if item.is_empty() {
@@ -65,6 +99,11 @@ unsafe fn populate_combo(combo: HWND, items: &[String], current: &str) {
     }
 }
 
+/// The selection to search from. With everything selected the search starts at the top.
+fn whole_from_top(sel: (usize, usize), len: usize) -> (usize, usize) {
+    if sel == (0, len) { (0, 0) } else { sel }
+}
+
 impl App {
     // ------------------------------------------------------------ search
 
@@ -85,14 +124,59 @@ impl App {
 
     pub(super) fn set_find_status(&mut self, msg: &str) {
         if !self.find_dlg.is_null() {
-            unsafe {
-                let st = GetDlgItem(self.find_dlg, IDC_FIND_STATUS as i32);
-                if !st.is_null() {
-                    dialogs::set_text(st, msg);
-                }
-            }
+            unsafe { stop_counting(self.find_dlg) };
+            self.set_dialog_line(msg);
         }
         self.set_message(msg);
+    }
+
+    fn set_dialog_line(&self, msg: &str) {
+        dialogs::set_text(unsafe { GetDlgItem(self.find_dlg, IDC_FIND_STATUS as i32) }, msg);
+    }
+
+    /// PLACE_TIMER: give the text to a worker, which counts the matches.
+    fn count_place(&mut self) {
+        let dlg = self.find_dlg;
+        unsafe {
+            stop_counting(dlg);
+            read_find_dialog(dlg);
+        }
+        let edit = self.pane_edit();
+        let limit = place_limit(self.settings.search_mode);
+        let shown = self.preview().is_null() && self.table_view().is_null() && self.gate().is_null();
+        if self.settings.search.is_empty() || !shown || unsafe { GetWindowTextLengthW(edit) } as usize > limit {
+            return self.set_dialog_line(self.find_note);
+        }
+        let content = with_edit_text(edit, <[u16]>::to_vec);
+        let sel = whole_from_top(dialogs::edit_sel(edit), content.len());
+        let (pat, down, opts) = (self.settings.search.clone(), self.search_down(), self.search_opts());
+        let (id, dlg) = (COUNTING.load(Relaxed), dlg as usize);
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            // A regex can take much longer than the measured ones: then the line says nothing.
+            let place = text::place(&content, &pat, sel, down, opts, &|| COUNTING.load(Relaxed) == id && start.elapsed().as_secs() < 2);
+            let p = Box::into_raw(Box::new(Counted { id, place }));
+            unsafe {
+                if PostMessageW(dlg as HWND, WM_FIND_PLACE, 0, p as isize) == 0 {
+                    drop(Box::from_raw(p));
+                }
+            }
+        });
+    }
+
+    /// WM_FIND_PLACE: "3 of 12", and what the search said.
+    fn show_place(&self, counted: Counted) {
+        if counted.id != COUNTING.load(Relaxed) {
+            return;
+        }
+        let line = match counted.place {
+            Ok(None) => String::new(),
+            Ok(Some(text::Place { at: Some(n), count })) => crate::i18n::tr().find_place.replace("{n}", &n.to_string()).replace("{count}", &count.to_string()),
+            Ok(Some(text::Place { at: None, count })) => format_match_count(count),
+            Err(err) => text::regex_error(&err),
+        };
+        let gap = if line.is_empty() || self.find_note.is_empty() { "" } else { " \u{b7} " };
+        self.set_dialog_line(&format!("{line}{gap}{}", self.find_note));
     }
 
     pub(super) fn record_search_history(&mut self, include_replace: bool) {
@@ -128,10 +212,7 @@ impl App {
         }
         self.record_search_history(false);
         let content = get_edit_text(self.edit());
-        let mut sel = self.sel();
-        if sel == (0, content.len()) {
-            sel = (0, 0); // everything selected: start from the top
-        }
+        let sel = whole_from_top(self.sel(), content.len());
         let opts = self.search_opts();
         match text::find_with_mode(&content, &self.settings.search, sel, down, opts) {
             Ok(Some(hit)) => {
@@ -144,7 +225,11 @@ impl App {
                     (true, false) => crate::i18n::tr().find_wrapped_bottom,
                     _ => "",
                 };
-                self.set_find_status(msg);
+                self.set_message(msg);
+                if !self.find_dlg.is_null() {
+                    self.find_note = msg;
+                    unsafe { count_soon(self.find_dlg) };
+                }
                 true
             }
             Ok(None) => {
@@ -480,6 +565,11 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             if searches && !app().preview().is_null() {
                 return 1;
             }
+            let options = [IDC_MATCH_CASE, IDC_WHOLE_WORD, IDC_WRAP_AROUND, IDC_IN_SELECTION, IDC_ALL, IDC_UP, IDC_DOWN, IDC_MODE_NORMAL, IDC_MODE_EXTENDED, IDC_MODE_REGEX, IDC_DOT_NEWLINE];
+            if id == IDC_FIND_TEXT && matches!(code, CBN_EDITCHANGE | CBN_SELCHANGE) || code == BN_CLICKED && options.contains(&id) {
+                app().find_note = "";
+                count_soon(dlg);
+            }
             match id {
                 IDC_FIND_TEXT if code == CBN_EDITCHANGE => enable_find_buttons(dlg),
                 IDC_FIND_TEXT if code == CBN_SELCHANGE => {
@@ -523,12 +613,29 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             }
             1
         }
+        // The text or the caret can be another one since the dialog had the focus.
+        WM_ACTIVATE => {
+            if wparam & 0xFFFF != 0 {
+                count_soon(dlg);
+            }
+            0
+        }
+        WM_TIMER if wparam == PLACE_TIMER => {
+            app().count_place();
+            1
+        }
+        WM_FIND_PLACE => {
+            app().show_place(*Box::from_raw(lparam as *mut Counted));
+            1
+        }
         WM_CLOSE => {
             read_find_dialog(dlg);
             DestroyWindow(dlg);
             1
         }
         WM_DESTROY => {
+            stop_counting(dlg);
+            app().find_note = "";
             app().find_dlg = std::ptr::null_mut();
             0
         }

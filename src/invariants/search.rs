@@ -346,6 +346,32 @@ fn a_whole_word_regex_tries_each_choice() {
     assert_eq!(count("cat cats", "(?x) cat # c"), Ok(1));
 }
 
+/// Judge: the list of the matches. The place is the match that is selected, or else the one
+/// that Find next takes, and the count is the one of Count.
+#[test]
+fn prop_the_place_is_the_match_that_find_next_takes() {
+    check(0x2013_0000, 2000, &["a", "b", "ab", " ", "\u{1F600}", "\r\n"], 14, 3, |c| {
+        let t = c.units();
+        let pat = ["a", "ab", "b"][c.n(0) % 3];
+        for mode in [SearchMode::Normal, SearchMode::Regex] {
+            for (down, wrap) in [(true, true), (true, false), (false, true), (false, false)] {
+                let o = SearchOpts { wrap, ..opts(mode) };
+                let (mut all, mut from) = (Vec::new(), (0, 0));
+                while let Some(h) = text::find_with_mode(&t, pat, from, true, opts(mode))? {
+                    from = (h.start, h.start + h.len);
+                    all.push(from);
+                }
+                let sel = c.sel(&t);
+                let next = text::find_with_mode(&t, pat, sel, down, o)?.map(|h| (h.start, h.start + h.len));
+                let want = all.iter().position(|&m| m == sel).or(all.iter().position(|&m| Some(m) == next)).map(|i| i + 1);
+                same("place", &text::place(&t, pat, sel, down, o, &|| true)?, &Some(text::Place { at: want, count: all.len() }))?;
+                same("stopped", &text::place(&t, pat, sel, down, o, &|| false)?.is_none(), &!all.is_empty())?;
+            }
+        }
+        Ok(())
+    });
+}
+
 #[test]
 fn prop_an_escaped_search_text_decodes_to_itself() {
     check(0x2004_0000, 1500, &["a", "\\", "n", "x", "4", "1", "0", "\n", "\r", "\t", "\u{E9}", "\u{1F600}"], 16, 0, |c| {

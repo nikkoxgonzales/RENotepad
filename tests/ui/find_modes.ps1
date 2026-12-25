@@ -332,6 +332,35 @@ try {
     Check "D: $($way[1]): Enter, then Shift+Enter goes back" "$go $(Sel $e)" $way[2]
   }
   Click-Ctrl $dlg $IDC_ALL; Click-Ctrl $dlg $IDCANCEL
+
+  # E. "3 of 12" while the user types, and the editor stays where it is.
+  function Status-Soon($want) { for ($i = 0; $i -lt 60 -and (Ctrl-Text $dlg $IDC_FIND_STATUS) -ne $want; $i++) { Start-Sleep -Milliseconds 50 }; Ctrl-Text $dlg $IDC_FIND_STATUS }
+  Set-Doc 'cat dog cat dog cat cow'; Set-Sel 5
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT ''
+  foreach ($c in 'cat'.ToCharArray()) { [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int]$c, [IntPtr]1) | Out-Null }
+  Check 'E: the line shows the next match and the count while typing' "$(Status-Soon '2 of 3') $(Sel $e)" '2 of 3 5-5'
+  Cmd $dlg 1; Cmd $dlg 1
+  Check 'E: after a search it shows the place of the match' "$(Status-Soon '3 of 3') $(Sel $e)" '3 of 3 16-19'
+  Cmd $dlg 1
+  Check 'E: and that the search went on from the top' (Status-Soon "1 of 3 $([char]0xB7) Found next from the top") "1 of 3 $([char]0xB7) Found next from the top"
+  Click-Ctrl $dlg $IDC_UP
+  Check 'E: another direction counts again' (Status-Soon '1 of 3') '1 of 3'
+  Click-Ctrl $dlg $IDC_ALL
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dogs'
+  Check 'E: no match' (Status-Soon '0 matches') '0 matches'
+  Click-Ctrl $dlg $IDC_MODE_REGEX; Set-Ctrl $dlg $IDC_FIND_TEXT 'c(at'
+  Status-Soon 'x' | Out-Null
+  Check 'E: a pattern that is not ready says so' ((Ctrl-Text $dlg $IDC_FIND_STATUS).StartsWith('Invalid regex:')) $true
+  Set-Sel 0 -1; [Q]::SendMessageW($e, 0xC2, [IntPtr]1, 'cat dog ' * 300000) | Out-Null # 2.4 million characters
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Start-Sleep -Milliseconds 1500
+  $regex = Ctrl-Text $dlg $IDC_FIND_STATUS
+  Click-Ctrl $dlg $IDC_MODE_NORMAL
+  Check 'E: a long text has no count for a regex, and one for a plain text' "[$regex] $(Status-Soon '1 of 300000')" '[] 1 of 300000'
+  Click-Ctrl $dlg $IDC_COUNT
+  Start-Sleep -Milliseconds 400
+  Check 'E: the answer of Count stays' (Ctrl-Text $dlg $IDC_FIND_STATUS) '300000 matches'
+  Click-Ctrl $dlg $IDCANCEL
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

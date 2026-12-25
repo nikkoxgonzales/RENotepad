@@ -270,6 +270,7 @@ pub const PT_BR: Strings = Strings {
     find_dot_newline: ". corresponde a &quebra de linha",
     find_matches_one: "1 correspondência",
     find_matches_many_suffix: "correspondências",
+    find_place: "{n} de {count}",
     find_replaced_one: "1 ocorrência substituída",
     find_replaced_many: "{n} ocorrências substituídas",
     find_invalid_regex_prefix: "Expressão regular inválida:",

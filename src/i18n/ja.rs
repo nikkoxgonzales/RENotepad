@@ -270,6 +270,7 @@ pub const JA: Strings = Strings {
     find_dot_newline: ". を改行にも一致させる(&W)",
     find_matches_one: "1 件一致",
     find_matches_many_suffix: "件一致",
+    find_place: "{count} 件中 {n} 件目",
     find_replaced_one: "1 件を置換しました",
     find_replaced_many: "{n} 件を置換しました",
     find_invalid_regex_prefix: "正規表現が正しくありません:",

@@ -433,6 +433,46 @@ pub fn count_matches(
     Ok(Inside::new(&re, cut_after(&hay, hi), lo, hi, opts.whole_word).count())
 }
 
+/// Where the search stands: the number of a match, from 1, and how many there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub at: Option<usize>,
+    pub count: usize,
+}
+
+/// The place of the selected match. When the selection is no match, the place of the match
+/// that Find next would take. None: go_on said no.
+pub fn place(text: &[u16], pat: &str, sel: (usize, usize), down: bool, opts: SearchOpts, go_on: &dyn Fn() -> bool) -> Result<Option<Place>, String> {
+    let (mut count, mut here, mut next) = (0, None, None);
+    let mut each = |(s, e): (usize, usize)| {
+        count += 1;
+        if (s, e) == sel {
+            here = Some(count);
+        }
+        if if down { next.is_none() && s >= sel.1 } else { e <= sel.0 } {
+            next = Some(count);
+        }
+        go_on()
+    };
+    let done = if pat.is_empty() {
+        true
+    } else if opts.mode != SearchMode::Regex {
+        Plain { text, pat: &plain_pattern(pat, opts.mode), pos: 0, hi: text.len(), opts }.all(&mut each)
+    } else {
+        let re = build_regex(pat, opts)?;
+        let hay = String::from_utf16_lossy(text);
+        let (mut byte, mut unit) = (0, 0);
+        let mut units = |to: usize| {
+            unit += hay[byte..to].encode_utf16().count();
+            byte = to;
+            unit
+        };
+        Inside::new(&re, &hay, 0, hay.len(), opts.whole_word).all(|(s, e)| each((units(s), units(e))))
+    };
+    let first = (opts.wrap && count > 0).then_some(if down { 1 } else { count });
+    Ok(done.then_some(Place { at: here.or(next).or(first), count }))
+}
+
 /// If the selection of the text is a match, return the replacement text (expanding
 /// Extended escapes or Regex capture groups). It reads the text beside the selection too:
 /// ^, \b and Whole word need it.

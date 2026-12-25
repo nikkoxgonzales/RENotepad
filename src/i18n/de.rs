@@ -270,6 +270,7 @@ pub const DE: Strings = Strings {
     find_dot_newline: ". &findet Zeilenumbruch",
     find_matches_one: "1 Treffer",
     find_matches_many_suffix: "Treffer",
+    find_place: "{n} von {count}",
     find_replaced_one: "1 Vorkommen ersetzt",
     find_replaced_many: "{n} Vorkommen ersetzt",
     find_invalid_regex_prefix: "Ungültiger regulärer Ausdruck:",
