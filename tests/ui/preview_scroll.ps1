@@ -94,8 +94,9 @@ foreach ($smooth in $false, $true) {
   Check "$mode wheel: down and back to the top leaves the top padding clean" (Dirty $b 0 $pad) 0; $b.Dispose()
 }
 
-[Q]::SendMessageW($pv, 0x115, [IntPtr]7, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 300 # WM_VSCROLL SB_BOTTOM
-$b = Grab
+[Q]::SendMessageW($pv, 0x115, [IntPtr]7, [IntPtr]::Zero) | Out-Null # WM_VSCROLL SB_BOTTOM
+# Wait until the preview is there and paints: on a busy PC that takes more than a fixed 300 ms.
+for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $b = Grab; if ((Dirty $b ($cr[3] - $pad - 6) ($cr[3] - $pad)) -gt 0) { break }; if ($i -lt 19) { $b.Dispose() } }
 Check 'at the end the bottom padding is clean' (Dirty $b ($cr[3] - $pad) $cr[3]) 0
 Check 'and the code block ends just above it' ((Dirty $b ($cr[3] - $pad - 6) ($cr[3] - $pad)) -gt 0) $true
 $b.Dispose()
