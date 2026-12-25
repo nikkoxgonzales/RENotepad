@@ -55,9 +55,10 @@ $IDM_DARK = 44; $IDM_SMOOTH = 90; $IDM_LIVE = 80
 $WM_PREVIEW_TEST = 0x8000 + 74
 function PT($what, $arg = 0) { [int64][Q]::SendMessageW($main, $WM_PREVIEW_TEST, [IntPtr]$what, [IntPtr]$arg) }
 function TopLine { [int][Q]::SendMessageW($edit, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero) }
+function Glide($ms) { Start-Sleep -Milliseconds $ms; Frames 4 } # until the wheel's glide stands
 function Shot($name) { if ($ShotDir) { New-Item -ItemType Directory -Force $ShotDir | Out-Null; $f = Join-Path $ShotDir "$name.png"; Snap $main $f; Crop-ToFrame $main $f } }
-function Chars($s) { foreach ($c in $s.ToCharArray()) { [Q]::PostMessageW($edit, 0x102, [IntPtr][int]$c, [IntPtr]1) | Out-Null }; Start-Sleep -Milliseconds 900 } # past the 200 ms render delay
-function Caret($line) { $i = [int64][Q]::SendMessageW($edit, 0xBB, [IntPtr]$line, [IntPtr]::Zero); [Q]::SendMessageW($edit, 0xB1, [IntPtr]$i, [IntPtr]$i) | Out-Null; Start-Sleep -Milliseconds 400 }
+function Chars($s) { foreach ($c in $s.ToCharArray()) { [Q]::PostMessageW($edit, 0x102, [IntPtr][int]$c, [IntPtr]1) | Out-Null }; Glide 900 } # past the 200 ms render delay
+function Caret($line) { $i = [int64][Q]::SendMessageW($edit, 0xBB, [IntPtr]$line, [IntPtr]::Zero); [Q]::SendMessageW($edit, 0xB1, [IntPtr]$i, [IntPtr]$i) | Out-Null; Glide 400 }
 function Measure-Steps($label) {
   $t = [SP]::Steps($pv, 40, 60)
   $iv = @(for ($i = 1; $i -lt $t.Count; $i++) { $t[$i] - $t[$i - 1] })
@@ -98,26 +99,26 @@ try {
     foreach ($smooth in $false, $true) {
       $mode = if ($smooth) { 'smooth' } else { 'plain' }
       if ($smooth) { Cmd $main $IDM_SMOOTH }
-      $y0 = PT 3; [SP]::Wheel($pv, -120); Start-Sleep -Milliseconds 400; $notch = (PT 3) - $y0
+      $y0 = PT 3; [SP]::Wheel($pv, -120); Glide 400; $notch = (PT 3) - $y0
       $y0 = PT 3; $seen = @()
-      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($pv, -15); Start-Sleep -Milliseconds 250; $seen += (PT 3) - $y0 }
+      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($pv, -15); Glide 250; $seen += (PT 3) - $y0 }
       "  $mode preview: notch $notch px, deltas of 15: $($seen -join ',') px"
       Check "$mode preview: the first delta of 15 moves the view, by less than a notch" ($seen[0] -gt 0 -and $seen[0] -lt $notch) $true
       Check "$mode preview: each small delta moves it" (@($seen | Select-Object -Unique).Count) 8
       if ($smooth) { Check 'smooth preview: 8 deltas of 15 are one notch (within 1 px)' ([Math]::Abs($seen[7] - $notch) -le 1) $true }
       $l0 = TopLine; $seen = @()
-      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($edit, -15); Start-Sleep -Milliseconds 250; $seen += (TopLine) - $l0 }
+      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($edit, -15); Glide 250; $seen += (TopLine) - $l0 }
       "  $mode editor: deltas of 15: $($seen -join ',') lines"
       Check "$mode editor: 8 deltas of 15 scroll $scrollLines lines" $seen[7] $scrollLines
       Check "$mode editor: a line at a time" (@($seen | Select-Object -Unique).Count) ($scrollLines + 1)
-      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($edit, 15) }; Start-Sleep -Milliseconds 400
+      for ($i = 0; $i -lt 8; $i++) { [SP]::Wheel($edit, 15) }; Glide 400
       Check "$mode editor: and back" (TopLine) $l0
     }
   } else { Cmd $main $IDM_SMOOTH }
 
-  for ($i = 0; $i -lt 120; $i++) { [SP]::Wheel($pv, 120) }; Start-Sleep -Milliseconds 600
+  for ($i = 0; $i -lt 120; $i++) { [SP]::Wheel($pv, 120) }; Glide 600
   Measure-Steps 'preview, warm-up' | Out-Null
-  for ($i = 0; $i -lt 120; $i++) { [SP]::Wheel($pv, 120) }; Start-Sleep -Milliseconds 600
+  for ($i = 0; $i -lt 120; $i++) { [SP]::Wheel($pv, 120) }; Glide 600
   $p.Refresh(); $c0 = $p.TotalProcessorTime.TotalMilliseconds; $sw = [Diagnostics.Stopwatch]::StartNew()
   Measure-Steps 'smooth wheel, preview'
   $p.Refresh(); "while scrolling: {0:N1}% of one core" -f (($p.TotalProcessorTime.TotalMilliseconds - $c0) / $sw.Elapsed.TotalMilliseconds * 100)
@@ -131,7 +132,7 @@ try {
       if ($theme -eq 'light') { Cmd $main $IDM_DARK; Start-Sleep -Milliseconds 500 }
       # The caret at the start, the preview scrolled away: typing there keeps the preview still.
       Caret 40; Caret 0
-      for ($i = 0; $i -lt 12; $i++) { [SP]::Wheel($pv, -120) }; Start-Sleep -Milliseconds 600
+      for ($i = 0; $i -lt 12; $i++) { [SP]::Wheel($pv, -120) }; Glide 600
       $line = PT 0; $y = PT 1; $s = PT 3
       Check "${theme}: the preview is scrolled" ($line -gt 10) $true
       Shot "live-$theme-1-before"

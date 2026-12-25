@@ -11,7 +11,7 @@ param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.ex
 
 $script:failed = $false
 $Key = $TestKey
-$SessionRoot = Join-Path $env:LOCALAPPDATA 'RENotepad\session_Software_RENotepad_Test'
+$SessionRoot = Join-Path $env:LOCALAPPDATA "RENotepad\session_$($env:RENOTEPAD_KEY -replace '[^A-Za-z0-9_-]', '_')"
 $procs = @()
 function Start-Win {
   $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru

@@ -23,7 +23,9 @@ $before = State
 $stick = Join-Path $Dir "USB stick $([char]0xE9)"; New-Item -ItemType Directory $stick | Out-Null
 $app = Join-Path $stick 'RENotepad.exe'; Copy-Item $Exe $app
 $ini = Join-Path $stick 'portable.ini'
-function Ini($name) { foreach ($l in [IO.File]::ReadAllLines($ini)) { if ($l.StartsWith("$name=")) { return $l.Substring($name.Length + 1) } } }
+# The app can write the file at this moment: then try again.
+function Ini-Lines { for ($i = 0; ; $i++) { try { return [IO.File]::ReadAllLines($ini) } catch { if ($i -ge 40) { throw }; Start-Sleep -Milliseconds 50 } } }
+function Ini($name) { foreach ($l in Ini-Lines) { if ($l.StartsWith("$name=")) { return $l.Substring($name.Length + 1) } } }
 function Fresh($text = '') { Remove-Item (Join-Path $stick 'session') -Recurse -Force -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($ini, "; my notes`r`nfuture=1`r`nfCheckUpdates=0`r`niLanguage=1`r`n$text") }
 try {
   $f = File 'a.txt' "one`r`n"; $g = File 'b.txt' "two`r`n"

@@ -3,6 +3,8 @@
 # screen. Each layout (plain, word wrap, line numbers, smooth scrolling, light) scrolls with no selection, with a long selection, with the marks of a selected word,
 # with a bracket outline, sideways, and at the end of the text, over right-to-left text, tabs
 # and wide characters. A ghost window: it never takes the focus.
+# It runs alone: while many windows draw at the same time, Windows (GDI) leaves a strip of
+# 4 wrong pixels at the start of a text line, also in a window without any code of the app.
 # View > Show whitespace is not here: 0.28.0 and later leave a few wrong pixels in it.
 # Usage: pwsh tests/ui/scroll_pixels.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.exe'))
@@ -66,13 +68,17 @@ function Repaint { [void][Sp]::RedrawWindow($main, [IntPtr]::Zero, [IntPtr]::Zer
 function Wrong {
   Settle; $wins = @($e) + @($gutter | Where-Object { $_ -ne [IntPtr]::Zero })
   $a = @($wins | ForEach-Object { , [Sp]::Grab($_) }); Repaint; $n = 0
-  for ($i = 0; $i -lt $wins.Count; $i++) { $n += [Sp]::Diff($a[$i], [Sp]::Grab($wins[$i])) }
+  # The caret can be on in one picture and off in the other: look again for one blink.
+  for ($try = 0; $try -lt 15; $try++) {
+    $n = 0; for ($i = 0; $i -lt $wins.Count; $i++) { $n += [Sp]::Diff($a[$i], [Sp]::Grab($wins[$i])) }
+    if ($n -eq 0) { break }; Start-Sleep -Milliseconds 90
+  }
   $n
 }
 function Notch($down, $n) {
   $w = if ($down) { (-120 -band 0xFFFF) -shl 16 } else { 120 -shl 16 }
   foreach ($k in 1..$n) { [void](S 0x20A $w $at); [void][Sp]::UpdateWindow($e) }
-  if ($smooth) { Start-Sleep -Milliseconds 500 }
+  if ($smooth) { Start-Sleep -Milliseconds 500; Frames 4 }
 }
 function First { [int](S 0xCE 0) } # EM_GETFIRSTVISIBLELINE
 function Line-Of($i) { [int](S 0xC9 $i) } # EM_LINEFROMCHAR

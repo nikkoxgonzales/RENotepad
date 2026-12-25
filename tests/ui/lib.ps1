@@ -13,6 +13,10 @@ $env:RENOTEPAD_PINS_FROM = 'RENotepad.Test.NoSuchList'
 Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 
 Add-Type -AssemblyName System.Drawing
+# Real pixels, also on a display with a scale of 125 %: without this Windows gives
+# PowerShell scaled sizes, and the app, DWM and PrintWindow use real ones.
+Add-Type -Name Dpi -Namespace Lib -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); [DllImport("user32.dll")] public static extern uint GetDpiForSystem();'
+[Lib.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null # PER_MONITOR_AWARE_V2
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
 public static class Q {
@@ -68,16 +72,60 @@ public static class Q {
   }
 }
 '@
+Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public static class Quiet {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr p, out ulong c);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  static bool Still(IntPtr p, int ms) { ulong a, b; QueryProcessCycleTime(p, out a); Thread.Sleep(ms); QueryProcessCycleTime(p, out b); return a == b; }
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  /// Until the thread of the window took each message that was posted before this call. A
+  /// sent message overtakes the posted ones, so this posts one with an effect that shows:
+  /// WM_SETHOTKEY with a key that no keyboard has (0xE8). An app that gets no CPU does not
+  /// look idle here.
+  static void Took(IntPtr h) {
+    h = GetAncestor(h, 2); IntPtr r; var t = Stopwatch.StartNew();
+    PostMessageW(h, 0x32, (IntPtr)0xE8, IntPtr.Zero);
+    while (IsWindow(h)) {
+      if (SendMessageTimeoutW(h, 0x33, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r) != IntPtr.Zero && ((long)r & 0xFF) == 0xE8) { SendMessageTimeoutW(h, 0x32, IntPtr.Zero, IntPtr.Zero, 0, 2000, out r); return; }
+      if (t.ElapsedMilliseconds > 20000) throw new Exception("The app takes no message for 20 s.");
+      Thread.Sleep(5);
+    }
+  }
+  /// Until the app of a window did what it got: it took all posted messages, no thread of
+  /// it runs, and the same once more, for what the first messages posted. The rest at most
+  /// "most" ms.
+  public static void Wait(IntPtr h, int most) {
+    uint pid; GetWindowThreadProcessId(h, out pid); IntPtr p = pid == 0 ? IntPtr.Zero : OpenProcess(0x1000, false, pid);
+    if (p == IntPtr.Zero) { Thread.Sleep(50); return; } // the window is gone
+    Took(h); var t = Stopwatch.StartNew();
+    while (t.ElapsedMilliseconds < most) if (Still(p, 25)) {
+      Took(h);
+      Thread.Sleep(10); // the thread goes back to sleep after its answer
+      if (Still(p, 20)) break;
+    }
+    CloseHandle(p);
+  }
+}
+'@
+# Wait until the app did all that it got, and not for a fixed time. It does not wait for
+# a timer of the app (autosave, a preview that follows the typing): sleep for those.
+function Quiet($h, $most = 3000) { [Quiet]::Wait($h, $most) }
 # Settings > Language: the menu command of each language.
 $Langs = [ordered]@{ 'en' = 78; 'zh-cn' = 79; 'ja' = 172; 'de' = 173; 'es' = 174; 'pt-br' = 175 }
 $WM_COMMAND = 0x111
 $WM_CLOSE = 0x10
 
 function Wait-Top($pid_, $cls, $title) {
-  for ($i = 0; $i -lt 100; $i++) {
+  for ($i = 0; $i -lt 500; $i++) {
     $h = [Q]::Top($pid_, $cls, $(if ($title) { $title } else { [NullString]::Value }))
     if ($h -ne [IntPtr]::Zero) { return $h }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 20
   }
   [IntPtr]::Zero
 }
@@ -91,7 +139,7 @@ function Text($e) {
   [Q]::SendMessageW($e, 0x0D, [IntPtr]($n + 1), $sb) | Out-Null; $sb.ToString()
 }
 function Title($h) { $sb = New-Object Text.StringBuilder 256; [Q]::GetWindowTextW($h, $sb, 256) | Out-Null; $sb.ToString() }
-function Cmd($h, $id) { [Q]::PostMessageW($h, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 400 }
+function Cmd($h, $id) { [Q]::PostMessageW($h, $WM_COMMAND, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Quiet $h }
 # The middle of a toolbar button as a mouse lParam, asked from the app (WM_CHROME_TIP),
 # so a new button does not move the click. 0: it does not show. $k is its place in
 # TIP_BUTTONS (src/app/mod.rs), for example 4 Preview, 7 Pin.
@@ -102,6 +150,10 @@ function Button-At($main, $k) {
   [Lib.Atoms]::GlobalDeleteAtom([uint16]($r -band 0xFFFF)) | Out-Null # the tooltip text
   [IntPtr]((($r -shr 32) -band 0xFFFF) -shl 16 -bor (($r -shr 16) -band 0xFFFF))
 }
+# Wait for the next frames of the desktop. A glide of the app takes one step at each
+# frame: about 8 ms, and about 260 ms while the display is off.
+Add-Type -Name Dwm -Namespace Lib -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmFlush();'
+function Frames($n) { for ($i = 0; $i -lt $n; $i++) { [Lib.Dwm]::DwmFlush() | Out-Null } }
 # Type as if by keyboard: replaces the selection and marks the document modified.
 function Type-Text($e, $s) { [Q]::SendMessageW($e, 0xC2, [IntPtr]1, $s) | Out-Null; Start-Sleep -Milliseconds 150 }
 function Check($name, $got, $want) {
@@ -114,8 +166,9 @@ function Show-Ghost($h, $w = 952, $hgt = 607) {
   $ex = [Q]::GetWindowLongPtrW($h, -20).ToInt64() -bor 0x80000 -bor 0x20 -bor 0x80 # LAYERED | TRANSPARENT | TOOLWINDOW
   [Q]::SetWindowLongPtrW($h, -20, [IntPtr]$ex) | Out-Null
   [Q]::SetLayeredWindowAttributes($h, 0, 1, 2) | Out-Null # LWA_ALPHA
-  [Q]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $w, $hgt, 0x0040 -bor 0x0010 -bor 0x0004) | Out-Null # SHOWWINDOW|NOACTIVATE|NOZORDER
-  Start-Sleep -Milliseconds 700
+  $s = [Lib.Dpi]::GetDpiForWindow($h) / 96.0 # the size is the one at 100 %
+  [Q]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, [int]($w * $s), [int]($hgt * $s), 0x0040 -bor 0x0010 -bor 0x0004) | Out-Null # SHOWWINDOW|NOACTIVATE|NOZORDER
+  Quiet $h; Frames 2
 }
 # Crop a Snap of $h to what's visible on screen (drops the invisible resize borders).
 function Crop-ToFrame($h, $png) {

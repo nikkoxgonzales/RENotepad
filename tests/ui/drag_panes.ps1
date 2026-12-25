@@ -48,6 +48,7 @@ $IDM_SPLIT_OFF = 82
 $IDM_SPLIT_GRID = 85
 
 function Hdr($main, $pane, $op) { [int64][Q]::SendMessageW($main, $WM_PANE_HEADER, [IntPtr]$pane, [IntPtr]$op) }
+$dpi = [Lib.Dpi]::GetDpiForSystem() / 96.0
 function Probe($main, $x, $y, $op) { [int64][Q]::SendMessageW($main, $WM_DROP_PROBE, [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF)), [IntPtr]$op) }
 function Unpack($v) { @(([int]($v -band 0xFFFF)), ([int](($v -shr 16) -band 0xFFFF))) }
 function Lp($x, $y) { [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF)) }
@@ -105,7 +106,7 @@ try {
   Check 'one pane: the whole editor is the drop target' $code 1000
   Check 'one pane: the overlay shows "Open here"' ((Hdr $main 0 4) -shr 8) 1
   Shot $main 'open-here-one-pane-dark-en.png'
-  Check 'one pane: the status bar is no target' (Probe $main 900 770 1) 0
+  Check 'one pane: the status bar is no target' (Probe $main (900 * $dpi) (770 * $dpi) 1) 0
   Check 'one pane: the overlay goes off the target' ((Hdr $main 0 4) -shr 8) 0
   Probe $main 0 0 0 | Out-Null
 
@@ -124,7 +125,7 @@ try {
     $c = $xs[$i]
     Check "drop target: pane $($i + 1)" (Probe $main ($c[0] - 120) ($c[1] + 120) 1) ($i + 1)
   }
-  Check 'drop target: status bar is none' (Probe $main 900 770 1) 0
+  Check 'drop target: status bar is none' (Probe $main (900 * $dpi) (770 * $dpi) 1) 0
   Check 'drop target: folder pane is none' (Probe $main 100 400 1) 0
   Probe $main 0 0 0 | Out-Null
 
