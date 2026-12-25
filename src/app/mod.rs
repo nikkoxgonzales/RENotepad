@@ -5,6 +5,7 @@
 mod files;
 mod find;
 use find::*;
+pub use find::find_key;
 mod folder;
 mod hint;
 mod keep;
@@ -297,6 +298,8 @@ const IDC_DOWN: u16 = 1057;
 const IDC_REPLACE_ONE: u16 = 1024;
 const IDC_REPLACE_ALL: u16 = 1025;
 const IDC_COUNT: u16 = 1026;
+/// Shift+Enter in the search box: no control, only a command of the dialogs.
+const IDC_FIND_OTHER_WAY: u16 = 1027;
 const IDC_WHOLE_WORD: u16 = 1045;
 const IDC_IN_SELECTION: u16 = 1043;
 const IDC_DOT_NEWLINE: u16 = 1044;

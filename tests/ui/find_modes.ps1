@@ -57,6 +57,28 @@ function Ctrl-Text($dlg, $id) {
   $h = [Q]::GetDlgItem($dlg, $id)
   Title $h
 }
+# A posted key goes through the message loop of the app, as a real one does. The held keys
+# go into its key state, so no real key is pressed.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Fk {
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+  public static void Hold(IntPtr h, int[] held) {
+    if (!AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(h, IntPtr.Zero), true)) throw new Exception("AttachThreadInput");
+    var keys = new byte[256]; foreach (int k in held) keys[k] = 0x80;
+    SetKeyboardState(keys);
+  }
+  public static void Release(IntPtr h) { SetKeyboardState(new byte[256]); AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(h, IntPtr.Zero), false); }
+}
+'@
+function Key($h, $vk, [int[]]$held = @()) {
+  [Fk]::Hold($h, $held)
+  try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $h } finally { [Fk]::Release($main) }
+}
+$SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
 function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
 function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
 function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
@@ -299,6 +321,17 @@ try {
   Check 'C: Replace all leaves the parts of words' (Text $e) 'dog catalog cat_1 bobcat dog.'
   Click-Ctrl $dlg $IDC_WHOLE_WORD
   Click-Ctrl $dlg $IDCANCEL
+
+  # D. Enter in the search box searches in the chosen direction, Shift+Enter the other way.
+  Set-Doc 'cat dog cat dog cat'
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  foreach ($way in @($IDC_ALL, 'All', '16-19 8-11'), @($IDC_DOWN, 'Down', '16-19 8-11'), @($IDC_UP, 'Up', '0-3 8-11')) {
+    Click-Ctrl $dlg $way[0]; Set-Sel 8 11
+    Key (Box $dlg) $ENTER; $go = Sel $e; Key (Box $dlg) $ENTER $SHIFT
+    Check "D: $($way[1]): Enter, then Shift+Enter goes back" "$go $(Sel $e)" $way[2]
+  }
+  Click-Ctrl $dlg $IDC_ALL; Click-Ctrl $dlg $IDCANCEL
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

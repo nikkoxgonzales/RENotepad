@@ -6,6 +6,7 @@ use crate::settings::FIND_HISTORY_MAX;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_GETLBTEXTLEN: u32 = 0x0149;
+const CB_GETDROPPEDSTATE: u32 = 0x0157;
 const CB_RESETCONTENT: u32 = 0x014B;
 const CB_SETEDITSEL: u32 = 0x0142;
 const CBS_DROPDOWN: u32 = 0x0002;
@@ -412,6 +413,24 @@ unsafe fn enable_find_buttons(dlg: HWND) {
     enable_find_buttons_with(dlg, has);
 }
 
+/// A key for Find or Replace that the dialog manager does not know. The message loop asks
+/// before it. True: the key is done.
+pub unsafe fn find_key(dlg: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN {
+        return false;
+    }
+    let down = |vk: u16| GetKeyState(vk as i32) < 0;
+    let combo = GetDlgItem(dlg, IDC_FIND_TEXT as i32);
+    // With its list open, the box itself takes the Enter key.
+    if msg.wParam as u16 == VK_RETURN && down(VK_SHIFT) && !down(VK_CONTROL) && IsChild(combo, msg.hwnd) != 0 && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) == 0 {
+        if GetWindowTextLengthW(combo) > 0 {
+            SendMessageW(dlg, WM_COMMAND, IDC_FIND_OTHER_WAY as usize, 0);
+        }
+        return true;
+    }
+    false
+}
+
 pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
     let _ = (BUTTON, EDIT);
     match msg {
@@ -457,7 +476,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             if dialogs::forward_label_click(dlg, id, code) {
                 return 1;
             }
-            let searches = id == IDOK as u16 || id == IDC_REPLACE_ONE || id == IDC_REPLACE_ALL || id == IDC_COUNT;
+            let searches = id == IDOK as u16 || id == IDC_REPLACE_ONE || id == IDC_REPLACE_ALL || id == IDC_COUNT || id == IDC_FIND_OTHER_WAY;
             if searches && !app().preview().is_null() {
                 return 1;
             }
@@ -480,10 +499,10 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
                     let a = app();
                     a.on_pane(a.pane_edit(), |a| a.count_matches());
                 }
-                x if x == IDOK as u16 => {
+                x if x == IDOK as u16 || x == IDC_FIND_OTHER_WAY => {
                     read_find_dialog(dlg);
                     let a = app();
-                    let down = a.search_down();
+                    let down = a.search_down() == (id == IDOK as u16);
                     a.on_pane(a.pane_edit(), |a| a.find_next(down));
                 }
                 IDC_REPLACE_ONE => {
