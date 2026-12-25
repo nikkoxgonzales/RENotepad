@@ -75,6 +75,11 @@ try {
   $deadline = (Get-Date).AddSeconds(10); while ([Pins.L]::Pinned($to).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
   Check 'File > Pin to jump list pins the open file' (([Pins.L]::Pinned($to)) -join ',') $extra
   # Pinning a historical recent item via File > Recent files > Pin recent file to jump list (IDM_RECENT_PIN = 300).
+  # The app changes one pin at a time, and learns up to 100 ms after the pin that it is done.
+  # Until then it ignores the next command: wait for its message in the status bar.
+  Add-Type -Name Find -Namespace PinsUi -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);'
+  $status = [PinsUi.Find]::FindWindowExW($main, [IntPtr]::Zero, 'RENotepadStatus', [NullString]::Value)
+  $deadline = (Get-Date).AddSeconds(10); while (-not (Text $status).Contains('Pinned to the taskbar') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 20 }
   [Pins.L]::Clear($to)
   Cmd $main 300
   $deadline = (Get-Date).AddSeconds(10); while ([Pins.L]::Pinned($to).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
