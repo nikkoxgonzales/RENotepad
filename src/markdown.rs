@@ -780,7 +780,8 @@ impl<'a> Writer<'a> {
         let text_cols = cols - 4;
         // Cut the spans into box lines of at most text_cols display columns.
         // A line that the box wrapped says so: it is no line of the code.
-        let mut lines: Vec<(bool, Vec<(Option<u8>, &str)>)> = vec![(false, Vec::new())];
+        type Line<'s> = (bool, Vec<(Option<u8>, &'s str)>);
+        let mut lines: Vec<Line> = vec![(false, Vec::new())];
         let mut used = 0;
         for (role, piece) in highlight::spans(lang, code) {
             for (k, part) in piece.split('\n').enumerate() {
@@ -2571,7 +2572,8 @@ winget install --id Typst.Typst
         assert!(body_lines[1].ends_with("\\tab\\u160?"), "line 1 should terminate with right-tab: {}", body_lines[1]);
         assert!(body_lines[2].ends_with("\\tab\\u160?"), "line 2 should terminate with right-tab: {}", body_lines[2]);
         assert_eq!(body_lines[1].matches("\\u").count(), 8, "expected 7 CJK escapes + NBSP on line 1: {}", body_lines[1]);
-        assert_eq!(body_lines[2].matches("\\u").count(), 4, "expected 3 CJK escapes + NBSP on line 2: {}", body_lines[2]);
+        assert!(body_lines[2].starts_with("\\u160? "), "line 2 should start with the wrap mark: {}", body_lines[2]);
+        assert_eq!(body_lines[2].matches("\\u").count(), 5, "expected the wrap mark + 3 CJK escapes + NBSP on line 2: {}", body_lines[2]);
     }
 
     /// The \\cellx right edges of the first row of the table that starts at the `n`th \\trowd.

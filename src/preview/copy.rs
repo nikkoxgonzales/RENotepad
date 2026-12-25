@@ -71,7 +71,7 @@ fn data_of(h: HWND, start: usize, end: usize, format: u16) -> Option<Vec<u8>> {
 
 /// The text of CF_UNICODETEXT bytes, up to its NUL.
 fn utf16(b: &[u8]) -> Vec<u16> {
-    b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect()
+    b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect()
 }
 
 fn put(h: HWND, formats: &[(u32, Vec<u8>)]) -> bool {
