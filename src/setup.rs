@@ -20,6 +20,7 @@
 
 use crate::{dialogs, i18n, jumplist, settings, theme, wide};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{DrawTextW, GetDC, MapWindowPoints, ReleaseDC, SelectObject, DT_CALCRECT, DT_EDITCONTROL, DT_NOPREFIX, DT_WORDBREAK, HFONT};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -615,6 +616,24 @@ fn remove_file_any(path: &Path) -> bool {
     unsafe { MoveFileExW(w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) != 0 }
 }
 
+/// How long the uninstall tries to delete the shortcuts, both together.
+const SHORTCUT_WAIT: Duration = Duration::from_secs(2);
+
+/// Deletes a shortcut. The shell or a virus scanner can have a new one open for a
+/// moment, so this tries again until the time is over. False: the shortcut is still
+/// there, also when remove_file_any planned the delete for the next restart.
+fn remove_shortcut(path: &Path, until: Instant) -> bool {
+    let gone = || std::fs::symlink_metadata(path).is_err();
+    while !gone() && std::fs::remove_file(path).is_err() {
+        if Instant::now() >= until {
+            remove_file_any(path);
+            return gone();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 unsafe fn unlink_mapped(path: &[u16]) -> bool {
     let open = || CreateFileW(path.as_ptr(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
     let h: HANDLE = open();
@@ -936,21 +955,26 @@ fn uninstall(scope: Scope, dir: &Path) -> Result<(), String> {
 
 /// The shortcuts and the app folder. Err: what stays.
 fn uninstall_files(dir: &Path, programs: &Path, desktop: &Path) -> Result<(), String> {
-    remove_file_any(programs);
-    remove_file_any(desktop);
+    let until = Instant::now() + SHORTCUT_WAIT;
+    let mut stays: Vec<String> = [programs, desktop].into_iter().filter(|p| !remove_shortcut(p, until)).map(|p| p.display().to_string()).collect();
     for f in ["LICENSE.txt"].into_iter().chain(INNO_FILES) {
         remove_file_any(&dir.join(f));
     }
     remove_leftovers(dir);
     let exe = dir.join(EXE);
     if !remove_file_any(&exe) {
-        return Err(exe.display().to_string());
+        stays.push(exe.display().to_string());
+        return Err(stays.join("\n"));
     }
     if std::fs::remove_dir(dir).is_err() && dir.exists() {
         let w = wide(&dir.to_string_lossy());
         unsafe { MoveFileExW(w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     }
-    Ok(())
+    if stays.is_empty() {
+        Ok(())
+    } else {
+        Err(stays.join("\n"))
+    }
 }
 
 pub fn run_uninstall(args: &[String]) -> i32 {
@@ -1601,7 +1625,7 @@ mod tests {
         let (base, dir, programs, desktop) = installed("wait");
         let file = hold(&programs);
         let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(400));
             drop(file);
         });
         let removed = uninstall_files(&dir, &programs, &desktop);
