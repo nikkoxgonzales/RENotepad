@@ -49,8 +49,13 @@ jobs:
           profile: --release
 
   # Install, update and uninstall as a user does them, on a Windows that never had the app.
-  # A pull request tests an exe that builds quickly. Main tests the exe that ships.
+  # A pull request tests an exe that builds quickly, with each PowerShell on its own runner.
+  # Main tests the exe that ships: one runner has all of the test, so that exe is built once.
   clean-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all"]' || '["7", "5.1"]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -75,4 +80,19 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: pwsh scripts/package.ps1
       - name: Install, update and uninstall
-        run: pwsh tests/ui/clean_windows.ps1
+        run: pwsh tests/ui/clean_windows.ps1 -Part ${{ matrix.part }}
+
+  # The one job to look at. Add each new job to "needs".
+  check:
+    name: Check
+    if: always()
+    needs: [test, clippy, clean-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Each job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

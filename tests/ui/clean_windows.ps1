@@ -12,7 +12,12 @@
 #   4. v0.28.0 again, and irm | iex of the new install.ps1 as the update
 #   5. the commands of docs/UNINSTALL.md, a fresh install, the commands again
 # Then an install for all users and its command.
-# Usage: pwsh scripts/package.ps1; pwsh tests/ui/clean_windows.ps1
+# Usage: pwsh scripts/package.ps1; pwsh tests/ui/clean_windows.ps1 [-Part all|7|5.1]
+# A part needs its own clean runner, and nothing of the other part. -Part 7 also has the
+# install for all users, and the install of v0.28.0 in 5.1 on what PowerShell 7 left.
+param([ValidateSet('all', '7', '5.1')][string]$Part = 'all')
+# The checks that pass in each part. A new check raises the number: a part that stops early must fail.
+$known = @{ all = 134; '7' = 72; '5.1' = 65 }[$Part]
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) { throw 'This changes hosts, the trusted certificates and the real install: only for a GitHub runner.' }
 . "$PSScriptRoot\lib.ps1"
@@ -27,10 +32,10 @@ $draft = "Not saved yet: caf$([char]0xE9), $([char]0x4E2D)$([char]0x6587)"
 $ps51 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $ps7 = (Get-Process -Id $PID).Path
 $crlf = "$([char]13)$([char]10)"
 
-$fails = New-Object Collections.Generic.List[string]
+$fails = New-Object Collections.Generic.List[string]; $passes = New-Object Collections.Generic.List[string]
 # The line of a check goes to the host: in the output it becomes a part of the
 # value that a function returns, and nobody sees it.
-function T($name, $got, $want) { $line = Check "[$sh] $name" $got $want; Write-Host $line; if ($line -notlike 'PASS *') { $fails.Add($line) } }
+function T($name, $got, $want) { $line = Check "[$sh] $name" $got $want; Write-Host $line; if ($line -like 'PASS *') { $passes.Add($line) } else { $fails.Add($line) } }
 # One part of the test. An error in it is a FAIL, and the next part still runs.
 function Part($name, [scriptblock]$body) {
   Write-Host "---- [$sh] $name"
@@ -144,8 +149,14 @@ foreach ($v in $tag, 'v99.0.0') {
   Get-ChildItem $d -File | ForEach-Object { "$((Hash $_.FullName).ToLower())  $($_.Name)" } | Set-Content "$d\SHA256SUMS.txt" -Encoding utf8NoBOM
 }
 $old = 'C0F01C141DCBF301F5F93F22D231E1FF1BC762026D7EB72070A054DE1236E7B9'
-Invoke-WebRequest 'https://github.com/nikkoxgonzales/RENotepad/releases/download/v0.28.0/RENotepad-0.28.0-setup.exe' -OutFile "$work\old-setup.exe"
-Invoke-WebRequest 'https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/v0.28.0/install.ps1' -OutFile "$work\old-install.ps1"
+# These two only prepare the test, so a server with too much work gets 4 tries. A check gets one.
+function Get-File($url, $file) {
+  foreach ($wait in 5, 15, 30, 0) {
+    try { Invoke-WebRequest $url -OutFile $file; return } catch { if (-not $wait) { throw }; Write-Host "    | $url again in $wait s: $_"; Start-Sleep $wait }
+  }
+}
+Get-File 'https://github.com/nikkoxgonzales/RENotepad/releases/download/v0.28.0/RENotepad-0.28.0-setup.exe' "$work\old-setup.exe"
+Get-File 'https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/v0.28.0/install.ps1' "$work\old-install.ps1"
 $cert = New-SelfSignedCertificate -DnsName 'github.com', 'raw.githubusercontent.com', 'api.github.com' -CertStoreLocation Cert:\LocalMachine\My
 Export-Certificate -Cert $cert -FilePath "$work\test.cer" | Out-Null
 Import-Certificate -FilePath "$work\test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
@@ -161,19 +172,20 @@ $readme = 'irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/i
 if (-not (Get-Content "$repoDir\README.md" -Raw).Contains($readme)) { throw 'README.md has another install command now: correct this test.' }
 
 try {
-  foreach ($sh in '7', '5.1') {
+  foreach ($sh in '7', '5.1' | Where-Object { $Part -in 'all', $_ }) {
     $shell = if ($sh -eq '7') { $ps7 } else { $ps51 }
     # A PATH as a new Windows has it, with a variable in it.
     $path0 = 'ExpandString %USERPROFILE%\AppData\Local\Microsoft\WindowsApps;'
     $path1 = "$($path0.TrimEnd(';'));$appDir"
 
-    Part 'v0.28.0 with its own install.ps1' {
+    $first = {
       T 'start: no trace of the app' ((@(Traces) + @(Links)) -join ',') ''
       Set-ItemProperty HKCU:\Environment Path $path0.Substring(13) -Type ExpandString
       Local-GitHub $false
       T 'v0.28.0: install.ps1 exit code' (In-Shell $shell "& '$work\old-install.ps1' -Version 0.28.0 -NoPath") 0
       T 'v0.28.0: exe' (Hash $app) $old
     }
+    Part 'v0.28.0 with its own install.ps1' $first
 
     Part 'the updater of v0.28.0' {
       Local-GitHub $true; $server.Latest = $tag
@@ -229,16 +241,20 @@ try {
     }
   }
   $sh = 'all users'
-  Part 'an install for all users' {
+  if ($Part -ne '5.1') { Part 'an install for all users' {
     $x = Start-Process $setup.FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/ALLUSERS' -PassThru -Wait
     T 'install' "$($x.ExitCode) $(Hash "$env:ProgramFiles\RENotepad\RENotepad.exe")" "0 $newHash"
     T 'uninstall command: exit code' (In-Cmd $blocks[1]) 0
     T 'folder' (Test-Path "$env:ProgramFiles\RENotepad") $false; T 'registry and shortcuts' ((@(Traces 'HKLM') + @(Traces) + @(Links)) -join ',') ''
-  }
+  } }
+  # In the whole test the run in 5.1 starts on what the run in 7 left. Its own runner has nothing left.
+  if ($Part -eq '7') { $sh = '5.1 after 7'; $shell = $ps51; Part 'v0.28.0 with its own install.ps1' $first }
 } finally {
   Local-GitHub $false; $server.Stop()
   Remove-Item "Cert:\LocalMachine\Root\$($cert.Thumbprint)", "Cert:\LocalMachine\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
 }
+"---- part $($Part): $($passes.Count) checks passed, $known expected"
+if ($passes.Count -lt $known) { $fails.Add("FAIL $($passes.Count) checks passed, and part $Part has $known") }
 if ($fails.Count) { "---- $($fails.Count) failed"; $fails; exit 1 }
 'ALL PASS'
 exit 0
