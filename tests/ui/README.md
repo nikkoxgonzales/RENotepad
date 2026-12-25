@@ -15,8 +15,9 @@ Run them all with the gate: `pwsh scripts/ui-gate.ps1 -Exe target\release\RENote
 It runs the scripts side by side, each on a hidden desktop with a test key, session folder
 and temp folder of its own, at low priority. It prints one table, shows the log of a failed
 script. Exit code 0: all checks pass. 1: a check fails, a script is missing or ends early,
-or a script gives fewer checks than `gate.csv` says. 2: all checks pass, but the display was
-off, so run the timing scripts that it names again with the display on. `gate.csv` has one line for each script: how many checks it gives,
+or a script gives fewer checks than `gate.csv` says. 2: the display is off, so
+nothing runs. Or it went off during the run: all checks pass, but run the timing scripts that
+it names again with the display on. `gate.csv` has one line for each script: how many checks it gives,
 its seconds (the longest start first), in how many parts it runs, and `alone` when it
 measures time, or compares text pixels that Windows draws wrong while many windows draw at
 the same time (`scroll_pixels.ps1`, `syntax.ps1`, `arrows.ps1`). **A new script, or a script with more or fewer checks, needs its line

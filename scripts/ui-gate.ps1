@@ -1,7 +1,8 @@
 # The UI gate: runs the scripts of tests/ui side by side.
 # Exit code 0: all checks pass. 1: a check fails, a script is missing or ends early, or
-# gives fewer checks than tests/ui/gate.csv says. 2: all checks pass, but the display was
-# off, so the timing checks prove nothing: run them again with the display on.
+# gives fewer checks than tests/ui/gate.csv says. 2: the display is off. Then nothing runs,
+# because the checks of time and of repaint fail or prove nothing. Or it went off during the
+# run: all checks pass, but run the timing checks again with the display on.
 # Usage: pwsh scripts/ui-gate.ps1 -Exe target\release\RENotepad.exe
 #   -Lanes n      how many scripts run at the same time
 #   -Only names   a part of the scripts, for example -Only smoke,viewer_*
@@ -22,6 +23,15 @@ $repo = Split-Path $PSScriptRoot; $ui = Join-Path $repo 'tests\ui'
 Add-Type -Path (Join-Path $ui 'gate.cs')
 $Exe = (Resolve-Path $Exe).Path; if ($Old) { $Old = (Resolve-Path $Old).Path }
 if ($LogDir) { $LogDir = (New-Item -ItemType Directory -Force $LogDir).FullName }
+# With the display off Windows shows about 4 frames a second. The refresh rate can read 0 or
+# 1 (the default rate, a remote session): take at least 60.
+function Test-Display($rate) { $rate -ge [Math]::Max(60, [GateJob]::RefreshRate()) / 3 }
+[GateJob]::Awake($true) # the display does not go off in the middle of a run
+$rate = [GateJob]::FrameRate()
+if (-not (Test-Display $rate)) {
+  [GateJob]::Awake($false)
+  "GATE NOT RUN, THE DISPLAY IS OFF: the desktop shows $([Math]::Round($rate, 1)) frames a second, the display is set to $([GateJob]::RefreshRate()) Hz. Wake the display and run the gate again."; exit 2
+}
 $all = @(Import-Csv (Join-Path $ui 'gate.csv')); $bad = @()
 
 # Every script of the folder has its line, and every line its script.
@@ -102,14 +112,13 @@ function Run-All($list, $lanes) {
   }
 }
 try {
-  [GateJob]::Awake($true) # the display does not go off in the middle of a run
   if ('installer' -in $jobs.Script) { $setup = Join-Path $work "RENotepad-$((Get-Item $app).VersionInfo.ProductVersion)-setup.exe"; Copy-Item $app $setup }
   if ('install_scripts' -in $jobs.Script -and -not $Old) {
     $Old = (New-Item -ItemType Directory (Join-Path $work 'old')).FullName
     foreach ($f in 'RENotepad-0.28.0-setup.exe', 'RENotepad-0.28.0-portable.zip', 'SHA256SUMS.txt') { Invoke-WebRequest "https://github.com/nikkoxgonzales/RENotepad/releases/download/v0.28.0/$f" -OutFile "$Old\$f" }
   }
   Run-All @($jobs | Where-Object Run -ne 'alone') $Lanes
-  $rate = [GateJob]::FrameRate()
+  $rate = [Math]::Min($rate, [GateJob]::FrameRate())
   Run-All @($jobs | Where-Object Run -eq 'alone') 1
   $rate = [Math]::Min($rate, [GateJob]::FrameRate()); $refresh = [GateJob]::RefreshRate() # also when the display goes off in between
   $table = foreach ($r in $rows | Sort-Object script) {
@@ -124,17 +133,19 @@ try {
   $table | Format-Table script, checks, known, fails, seconds, parts | Out-String -Width 120
   if ($LogDir) { $table | Export-Csv (Join-Path $LogDir 'results.csv') }
   "The desktop shows $([Math]::Round($rate, 1)) frames a second, the display is set to $refresh Hz"
-  # With the display off Windows shows about 4 frames a second: no proof of a smooth glide.
-  # The refresh rate can read 0 or 1 (the default rate, a remote session): take at least 60.
   $again = @($rows.script | Where-Object { $_ -in 'scroll_pacing', 'smooth_scroll', 'smooth_lists', 'scroll_pixels', 'wheel_scroll' })
-  if ($rate -ge [Math]::Max(60, $refresh) / 3) { $again = @() }
+  if (Test-Display $rate) { $again = @() }
   "$(@($table).Count) scripts, $(($table | Measure-Object checks -Sum).Sum) checks pass, $(($table | Measure-Object fails -Sum).Sum) fail, $([int]$clock.Elapsed.TotalSeconds) s with $Lanes lanes"
 } finally {
   foreach ($j in $running) { $j.Process.Dispose() }
   [GateJob]::Awake($false)
   Remove-Run $PID
 }
-if ($bad) { ''; $bad | ForEach-Object { "GATE FAIL $_" }; exit 1 }
-if ($again) { "GATE NOT PROVEN, THE DISPLAY WAS OFF: all checks pass, but the timing checks prove nothing about a normal frame rate. Run them again with the display on: -Only $($again -join ',')"; exit 2 }
+if ($bad) {
+  ''; $bad | ForEach-Object { "GATE FAIL $_" }
+  if (-not (Test-Display $rate)) { 'The display went off during the run: a check of time or repaint can fail for that alone.' }
+  exit 1
+}
+if ($again) { "GATE NOT PROVEN, THE DISPLAY WENT OFF: all checks pass, but the timing checks prove nothing about a normal frame rate. Run them again with the display on: -Only $($again -join ',')"; exit 2 }
 'GATE PASS'
 exit 0
