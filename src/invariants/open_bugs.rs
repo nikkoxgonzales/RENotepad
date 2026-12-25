@@ -6,46 +6,7 @@
 use super::{apply_line_edit, check, rows, same, with_eol};
 use crate::encoding::{self, Encoding};
 use crate::split::{SplitLayout, SplitState};
-use crate::text::{self, SearchMode, SearchOpts};
 use crate::{explorer, gate, lines};
-
-const REGEX: SearchOpts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
-
-/// Find next with a pattern that matches nothing at all, such as x*, stays at the
-/// end of the text and never wraps.
-#[test]
-#[ignore = "open bug 8"]
-fn prop_open_find_next_with_an_empty_match_moves_on() {
-    check(0x9005_0000, 500, &["a", "b", " "], 8, 1, |c| {
-        let t = c.units();
-        let at = c.pos(0, &t);
-        if t.is_empty() {
-            return Ok(());
-        }
-        let Some(h) = text::find_with_mode(&t, "x*", (at, at), true, REGEX)? else { return Ok(()) };
-        ensure!(h.start != at, "the caret stays at {at} of {}", t.len());
-        Ok(())
-    });
-}
-
-/// Replace looks at the selected text alone. A pattern that looks at the text beside
-/// it (^ or \B) then replaces a wrong place, or never replaces. A fix needs the place
-/// in the text, so it changes this call.
-#[test]
-#[ignore = "open bug 9"]
-fn prop_open_replace_changes_what_find_selects_and_nothing_else() {
-    check(0x9006_0000, 500, &["a", "b", " ", "\n"], 8, 0, |c| {
-        let t = c.units();
-        for pat in ["^b", "\\Bb"] {
-            let hits: Vec<usize> = regex_lite::RegexBuilder::new(pat).multi_line(true).build().unwrap().find_iter(&c.text()).map(|m| m.end() - 1).collect();
-            for i in (0..t.len()).filter(|&i| t[i] == 98) {
-                let changes = text::replace_selection_with_mode(&t[i..i + 1], pat, "x", REGEX)?.is_some();
-                same(&format!("{pat} at {i}"), &changes, &hits.contains(&i))?;
-            }
-        }
-        Ok(())
-    });
-}
 
 /// A tab in front of the active one closes, and two panes change places.
 #[test]

@@ -111,6 +111,31 @@ mod tests {
         println!("{name:<22} {ms:>9.2} ms {allocs:>10} allocs");
     }
 
+    /// How long the count behind "3 of 12" takes, for the limits in app/find.rs. Run it in a
+    /// release build: search_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "a report, not a check"]
+    fn search_cost() {
+        use crate::text::{place, SearchMode, SearchOpts};
+        let t: Vec<u16> = big_text().encode_utf16().collect();
+        for (mode, pat) in [
+            (SearchMode::Normal, "e"),
+            (SearchMode::Normal, "fox"),
+            (SearchMode::Normal, "nothing"),
+            (SearchMode::Regex, "e"),
+            (SearchMode::Regex, "f.x"),
+            (SearchMode::Regex, "\\w+"),
+            (SearchMode::Regex, "nothing"),
+        ] {
+            for whole_word in [false, true] {
+                let o = SearchOpts { mode, whole_word, wrap: true, ..Default::default() };
+                let mut count = 0;
+                let ms = min_ms(3, || count = place(&t, pat, (0, 0), true, o, None, &|| true).unwrap().unwrap().count);
+                println!("{mode:?} {pat:<8} whole word {whole_word:<5} {count:>8} matches {:>8.1} ms for 1 MB of characters", ms * (1 << 20) as f64 / t.len() as f64);
+            }
+        }
+    }
+
     // Ratchets: allocation counts are exact, so these fail on a regression on
     // each PC. When a change lowers a count, lower its ceiling in the same commit.
     // Never raise a ceiling to get green: find the new allocations first.

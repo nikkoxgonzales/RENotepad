@@ -4,6 +4,7 @@
 # - Count button & In-Selection bounds for Count and Replace All
 # - Search history ComboBox persistence
 # - zh-CN localization of Find/Replace dialog controls
+# - What people know from other editors, one part for each letter (steps A to I)
 # Usage: pwsh tests/ui/find_modes.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -12,6 +13,8 @@ $script:failed = $false
 $IDM_FIND = 21
 $IDM_REPLACE = 24
 $IDM_LANG_ZH = 79
+$IDM_SPLIT_TABS = 81
+$IDM_SPLIT_OFF = 82
 $IDM_LANG_EN = 78
 
 $IDC_FIND_TEXT = 1152
@@ -25,7 +28,12 @@ $IDC_MODE_REGEX = 1062
 $IDC_FIND_STATUS = 1063
 $IDC_REPLACE_ALL = 1025
 $IDC_COUNT = 1026
+$IDC_ALL = 1055
 $IDC_UP = 1056
+$IDC_DOWN = 1057
+$IDC_WRAP = 1042
+$IDC_REPLACE_ONE = 1024
+$IDC_WHOLE_WORD = 1045
 $IDCANCEL = 2
 $LABEL_OFFSET = 100
 
@@ -51,6 +59,36 @@ function Ctrl-Text($dlg, $id) {
   $h = [Q]::GetDlgItem($dlg, $id)
   Title $h
 }
+# A posted key goes through the message loop of the app, as a real one does. The held keys
+# go into its key state, so no real key is pressed.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Fk {
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+  public static void Hold(IntPtr h, int[] held) {
+    if (!AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(h, IntPtr.Zero), true)) throw new Exception("AttachThreadInput");
+    var keys = new byte[256]; foreach (int k in held) keys[k] = 0x80;
+    SetKeyboardState(keys);
+  }
+  public static void Release(IntPtr h) { SetKeyboardState(new byte[256]); AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(h, IntPtr.Zero), false); }
+}
+'@
+function Key($h, $vk, [int[]]$held = @()) {
+  [Fk]::Hold($h, $held)
+  try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $main } finally { [Fk]::Release($main) }
+}
+$SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
+Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w); [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [In, Out] int[] p); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
+function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
+function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
+function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
+function Box($dlg, $id = $IDC_FIND_TEXT) { [Q]::GetWindow([Q]::GetDlgItem($dlg, $id), 5) } # the text box of a combo box
+function Box-Sel($dlg, $id = $IDC_FIND_TEXT) { $s = [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x0140, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64(); "$(Text ([Q]::GetDlgItem($dlg, $id))) $($s -band 0xFFFF)-$(($s -shr 16) -band 0xFFFF)" } # CB_GETEDITSEL
+function Set-BoxSel($dlg, $s, $t, $id = $IDC_FIND_TEXT) { [Q]::SendMessageW((Box $dlg $id), $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
+function Open-Dlg($cmd) { Cmd $main $cmd; Wait-Top $p.Id '#32770' $(if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }) }
 
 $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru
 try {
@@ -152,24 +190,12 @@ try {
   Click-Ctrl $dlg $IDC_IN_SELECTION
   Click-Ctrl $dlg $IDC_COUNT
   Check 'In-Selection ^wo mid-line counts 0' ((Ctrl-Text $dlg $IDC_FIND_STATUS) -match '^0\s') $true
-  # Post (not Send): 0 matches pops a modal box, so a synchronous click would deadlock.
   [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 400
   Check 'In-Selection ^wo Replace All changes nothing' (Text $e) "one`r`ntwox`r`nthree"
-  # Dismiss the modal "Cannot find" box.
-  for ($i = 0; $i -lt 30; $i++) {
-    $mb = [Q]::Owned($p.Id, '#32770', $dlg)
-    if ($mb -ne [IntPtr]::Zero) {
-      $ok = [Q]::GetDlgItem($mb, 1)
-      if ($ok -ne [IntPtr]::Zero) { [Q]::SendMessageW($ok, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-      break
-    }
-    Start-Sleep -Milliseconds 100
-  }
-  Start-Sleep -Milliseconds 200
+  Check 'and the dialog says so, with no box' "$(Ctrl-Text $dlg $IDC_FIND_STATUS) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero)" '找不到 "^wo" True'
 
   # 6. Regression (#57): upward empty-match regex advances instead of sticking.
-  # Upward search lives in the Find dialog (Replace always searches down).
   Click-Ctrl $dlg $IDCANCEL
   Start-Sleep -Milliseconds 200
   [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]0, [IntPtr]-1) | Out-Null
@@ -216,10 +242,245 @@ try {
   Set-Ctrl $dlg $IDC_REPLACE_TEXT '0\0Z'
   Click-Ctrl $dlg $IDC_COUNT
   Check 'Extended o count is 2' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
-  # Post (not Send): a not-found modal would deadlock a synchronous click.
   [Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]$IDC_REPLACE_ALL, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 500
   Check 'Extended \0 Replace All keeps tail' (Text $e) '0Zne tw0Z'
+
+  # ---- The second part: a new app with the settings of an older version.
+  Stop-Process -Id $p.Id -Force; $p.WaitForExit()
+  Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
+  New-Item $TestKey -Force | Out-Null
+  Set-ItemProperty $TestKey fReverse 1 -Type DWord # an older version searched up
+  $p = Start-Process $Exe -ArgumentList '--test-instance' -WindowStyle Hidden -PassThru
+  $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
+  $e = [Q]::VisibleEdit($main)
+
+  # Searches go by Cmd, which posts: an exe with a "Cannot find" box fails here and does not hang.
+  # A. Direction: All, Up, Down in both dialogs.
+  Set-Doc 'beta one beta two'; Set-Sel 6
+  $dlg = Open-Dlg $IDM_FIND
+  Check 'A: All is the default, not the old fReverse' (Checked $dlg $IDC_ALL) $true
+  Check 'A: All shows Wrap around ticked and gray' "$(Checked $dlg $IDC_WRAP) $([Q]::IsWindowEnabled([Q]::GetDlgItem($dlg, $IDC_WRAP)))" 'True False'
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'
+  Cmd $dlg 1; $first = Sel $e; Cmd $dlg 1
+  Check 'A: All goes down, then on from the top' "$first $(Sel $e)" '9-13 0-4'
+  Click-Ctrl $dlg $IDC_DOWN
+  Check 'A: Down gives the own choice of Wrap around back' "$(Checked $dlg $IDC_WRAP) $([Q]::IsWindowEnabled([Q]::GetDlgItem($dlg, $IDC_WRAP)))" 'False True'
+  Click-Ctrl $dlg $IDC_ALL
+  Click-Ctrl $dlg $IDCANCEL
+  Set-Sel 9 13; Cmd $main 22; $next = Sel $e; Cmd $main 23
+  Check 'A: F3 and Shift+F3 wrap, also with the dialog closed' "$next $(Sel $e)" '0-4 9-13'
+  Set-Doc 'a b a'; Set-Sel 5
+  $dlg = Open-Dlg $IDM_REPLACE
+  Check 'A: Replace has the three directions' "$(Checked $dlg $IDC_ALL) $(Checked $dlg $IDC_UP) $(Checked $dlg $IDC_DOWN)" 'True False False'
+  Click-Ctrl $dlg $IDC_UP
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'a'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'aa'
+  Cmd $dlg 1; Cmd $dlg $IDC_REPLACE_ONE
+  Check 'A: Replace goes up, and not into its own new text' "$(Text $e) $(Sel $e)" 'a b aa 0-1'
+  Click-Ctrl $dlg $IDC_ALL
+  Click-Ctrl $dlg $IDCANCEL
+
+  # B. The text of the box is highlighted: typing replaces it.
+  Set-Doc 'beta one beta two'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'; Click-Ctrl $dlg $IDCANCEL
+  foreach ($cmd in $IDM_FIND, $IDM_REPLACE) {
+    $name = if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }
+    $dlg = Open-Dlg $cmd
+    Check "B: $name opens with the old text highlighted" (Box-Sel $dlg) 'beta 0-4'
+    Set-BoxSel $dlg 2 2; Cmd $main $cmd
+    Check "B: the key of $name highlights the text of the open dialog" (Box-Sel $dlg) 'beta 0-4'
+    Set-BoxSel $dlg 2 2; Cmd $dlg 1
+    Check "B: $name highlights the text after a search" (Box-Sel $dlg) 'beta 0-4'
+    [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int][char]'x', [IntPtr]1) | Out-Null; Quiet $dlg
+    Check "B: a letter typed in $name replaces the text" (Text (Box $dlg)) 'x'
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'; Click-Ctrl $dlg $IDCANCEL
+  }
+
+  # C. Whole word, in both dialogs.
+  Set-Doc 'cat catalog cat_1 bobcat cat.'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  Click-Ctrl $dlg $IDC_WHOLE_WORD; Cmd $dlg $IDC_COUNT
+  Check 'C: Count takes the whole words only' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
+  Cmd $dlg 1; $first = Sel $e; Cmd $dlg 1
+  Check 'C: Find next goes from word to word' "$first $(Sel $e)" '0-3 25-28'
+  Click-Ctrl $dlg $IDCANCEL
+  $dlg = Open-Dlg $IDM_REPLACE
+  Check 'C: Replace keeps the choice' (Checked $dlg $IDC_WHOLE_WORD) $true
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'dog'; Cmd $dlg $IDC_REPLACE_ALL
+  Check 'C: Replace all leaves the parts of words' (Text $e) 'dog catalog cat_1 bobcat dog.'
+  Click-Ctrl $dlg $IDC_WHOLE_WORD
+  Click-Ctrl $dlg $IDCANCEL
+
+  # D. Enter in the search box searches in the chosen direction, Shift+Enter the other way.
+  Set-Doc 'cat dog cat dog cat'
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  foreach ($way in @($IDC_ALL, 'All', '16-19 8-11'), @($IDC_DOWN, 'Down', '16-19 8-11'), @($IDC_UP, 'Up', '0-3 8-11')) {
+    Click-Ctrl $dlg $way[0]; Set-Sel 8 11
+    Key (Box $dlg) $ENTER; $go = Sel $e; Key (Box $dlg) $ENTER $SHIFT
+    Check "D: $($way[1]): Enter, then Shift+Enter goes back" "$go $(Sel $e)" $way[2]
+  }
+  Click-Ctrl $dlg $IDC_ALL; Click-Ctrl $dlg $IDCANCEL
+
+  # E. "3 of 12" while the user types, and the editor stays where it is.
+  function Status-Soon($want) { for ($i = 0; $i -lt 60 -and (Ctrl-Text $dlg $IDC_FIND_STATUS) -ne $want; $i++) { Start-Sleep -Milliseconds 50 }; Ctrl-Text $dlg $IDC_FIND_STATUS }
+  Set-Doc 'cat dog cat dog cat cow'; Set-Sel 5
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT ''
+  foreach ($c in 'cat'.ToCharArray()) { [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int]$c, [IntPtr]1) | Out-Null }
+  Check 'E: the line shows the next match and the count while typing' "$(Status-Soon '2 of 3') $(Sel $e)" '2 of 3 5-5'
+  Cmd $dlg 1; Cmd $dlg 1
+  Check 'E: after a search it shows the place of the match' "$(Status-Soon '3 of 3') $(Sel $e)" '3 of 3 16-19'
+  Cmd $dlg 1
+  Check 'E: and that the search went on from the top' (Status-Soon "1 of 3 $([char]0xB7) Found next from the top") "1 of 3 $([char]0xB7) Found next from the top"
+  Click-Ctrl $dlg $IDC_UP
+  Check 'E: another direction counts again' (Status-Soon '1 of 3') '1 of 3'
+  Click-Ctrl $dlg $IDC_ALL
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dogs'
+  Check 'E: no match' (Status-Soon '0 matches') '0 matches'
+  Click-Ctrl $dlg $IDC_MODE_REGEX; Set-Ctrl $dlg $IDC_FIND_TEXT 'c(at'
+  Status-Soon 'x' | Out-Null
+  Check 'E: a pattern that is not ready says so' ((Ctrl-Text $dlg $IDC_FIND_STATUS).StartsWith('Invalid regex:')) $true
+  Set-Sel 0 -1; [Q]::SendMessageW($e, 0xC2, [IntPtr]1, 'cat dog ' * 300000) | Out-Null # 2.4 million characters
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Start-Sleep -Milliseconds 1500
+  $regex = Ctrl-Text $dlg $IDC_FIND_STATUS
+  Click-Ctrl $dlg $IDC_MODE_NORMAL
+  Check 'E: a long text has no count for a regex, and one for a plain text' "[$regex] $(Status-Soon '1 of 300000')" '[] 1 of 300000'
+  Click-Ctrl $dlg $IDC_COUNT
+  Start-Sleep -Milliseconds 400
+  Check 'E: the answer of Count stays' (Ctrl-Text $dlg $IDC_FIND_STATUS) '300000 matches'
+  Click-Ctrl $dlg $IDCANCEL
+
+  # F. "Cannot find" is no box that must be closed.
+  function Boxes { [Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) }
+  Set-Doc 'cat dog'; Set-Sel 0
+  foreach ($cmd in $IDM_FIND, $IDM_REPLACE) {
+    $name = if ($cmd -eq $IDM_FIND) { 'Find' } else { 'Replace' }
+    $dlg = Open-Dlg $cmd
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'R&D'; Set-BoxSel $dlg 1 1
+    if ($cmd -eq $IDM_FIND) { Cmd $dlg 1 } else { Cmd $dlg $IDC_REPLACE_ALL }
+    Start-Sleep -Milliseconds 400
+    Check "F: $name says so in its line, with no box, and the text is highlighted" "$(Ctrl-Text $dlg $IDC_FIND_STATUS) $((Boxes) -eq [IntPtr]::Zero) $(Box-Sel $dlg)" 'Cannot find "R&D" True R&D 0-3'
+    [Q]::PostMessageW((Box $dlg), 0x102, [IntPtr][int][char]'x', [IntPtr]1) | Out-Null; Quiet $dlg
+    Check "F: a letter typed after it in $name goes into the box" (Text (Box $dlg)) 'x'
+    Set-Ctrl $dlg $IDC_FIND_TEXT 'R&D'; Click-Ctrl $dlg $IDCANCEL
+  }
+  $status = [Lib.Child]::FindWindowExW($main, [IntPtr]::Zero, 'RENotepadStatus', [NullString]::Value)
+  Set-Sel 2; Cmd $main 22
+  Check 'F: with the dialog closed the status bar says so' "$((Text $status) -like '*Cannot find "R&D"*') $((Boxes) -eq [IntPtr]::Zero) $(Sel $e)" 'True True 2-2'
+  Cmd $main 43; Cmd $main 22; $box = Boxes
+  Check 'F: with no status bar a box says so' ($box -ne [IntPtr]::Zero) $true
+  Cmd $box 1; Cmd $main 43
+
+  # G. In selection keeps its range, and Find next stays in it.
+  Set-Doc 'cat cat cat cat'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_REPLACE
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'tiger'
+  Set-Sel 4 11; Click-Ctrl $dlg $IDC_IN_SELECTION
+  $went = foreach ($i in 1..3) { Cmd $dlg 1; Sel $e }
+  Check 'G: Find next goes round in the selection' "$went" '4-7 8-11 4-7'
+  Check 'G: the count is the one of the selection' (Status-Soon "1 of 2 $([char]0xB7) Found next from the top") "1 of 2 $([char]0xB7) Found next from the top"
+  Cmd $dlg $IDC_REPLACE_ONE
+  Check 'G: Replace lets the range grow' "$(Text $e) $(Sel $e)" 'cat tiger cat cat 10-13'
+  Cmd $dlg $IDC_REPLACE_ALL
+  Check 'G: Replace all takes the rest of the range only' "$(Text $e) $(Sel $e)" 'cat tiger tiger cat 4-15'
+  Cmd $main 16
+  Check 'G: and is one step of undo' (Text $e) 'cat tiger cat cat'
+  Set-Sel 17; Type-Text $e '!'; Set-Sel 14 17; Cmd $dlg $IDC_COUNT
+  $now = Ctrl-Text $dlg $IDC_FIND_STATUS
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'tiger'; Cmd $dlg $IDC_COUNT
+  Check 'G: another change drops the range, the selection of now counts' "$now, $(Ctrl-Text $dlg $IDC_FIND_STATUS)" '1 match, 0 matches'
+  Click-Ctrl $dlg $IDCANCEL
+  Cmd $main 22
+  Check 'G: with the dialog closed F3 searches everywhere' (Sel $e) '4-9'
+  $dlg = Open-Dlg $IDM_REPLACE
+  Click-Ctrl $dlg $IDCANCEL; Set-Doc 'cat cat'; $dlg = Open-Dlg $IDM_REPLACE
+  Check 'G: a dialog that opens with nothing selected searches everywhere' (Checked $dlg $IDC_IN_SELECTION) $false
+  Click-Ctrl $dlg $IDCANCEL
+
+  # H. The dialog goes out of the way of the match, and opens where the user left it.
+  function Rect($h) { $r = New-Object int[] 4; [Q]::GetWindowRect($h, $r) | Out-Null; $r }
+  function Match-At { # the middle of the selected match on the screen
+    $s = [int]((Sel $e) -split '-')[0] + 1; $at = [Q]::SendMessageW($e, 0xD6, [IntPtr]$s, [IntPtr]::Zero).ToInt64() # EM_POSFROMCHAR
+    [int[]]$pt = @(($at -band 0xFFFF), ((($at -shr 16) -band 0xFFFF) + 8)); [Lib.Child]::ClientToScreen($e, $pt) | Out-Null; $pt
+  }
+  function Covers { $r = Rect $dlg; $m = Match-At; $m[0] -ge $r[0] -and $m[0] -lt $r[2] -and $m[1] -ge $r[1] -and $m[1] -lt $r[3] }
+  function Put-Dlg($x, $y) { [Q]::SetWindowPos($dlg, [IntPtr]::Zero, $x, $y, 0, 0, 0x15) | Out-Null; Quiet $dlg } # NOSIZE | NOZORDER | NOACTIVATE
+  Set-Doc ((1..14 | ForEach-Object { if ($_ -in 4, 5) { "row $_ cat" } else { "row $_" } }) -join "`r`n"); Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Cmd $dlg 1
+  $m = Match-At; Put-Dlg ($m[0] - 60) ($m[1] - 60); $was = Covers
+  Cmd $dlg 1
+  $now = Covers; $r = Rect $dlg
+  Check 'H: the dialog goes out of the way of the match' "$was $now" 'True False'
+  Cmd $dlg 1
+  Check 'H: and stays where it is when it covers nothing' "$(Covers) $((Rect $dlg) -join ',')" "False $($r -join ',')"
+  Put-Dlg 300 420; [Q]::SendMessageW($dlg, 0x232, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_EXITSIZEMOVE: the end of a drag
+  $dragged = (Rect $dlg)[0..1] -join ','
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_FIND; $again = (Rect $dlg)[0..1] -join ','
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_REPLACE
+  Check 'H: after a drag both dialogs open there again' "$again $((Rect $dlg)[0..1] -join ',')" "$dragged $dragged"
+  Put-Dlg -30000 -30000; [Q]::SendMessageW($dlg, 0x232, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_FIND; $r = Rect $dlg
+  $screen = 76..79 | ForEach-Object { [Lib.Child]::GetSystemMetrics($_) } # the box around all screens
+  Check 'H: but always on a screen' ($r[0] -ge $screen[0] -and $r[1] -ge $screen[1] -and $r[2] -le $screen[0] + $screen[2] -and $r[3] -le $screen[1] + $screen[3]) $true
+  Click-Ctrl $dlg $IDCANCEL
+
+  # I. The keys while the dialog has the focus.
+  Set-Doc 'cat dog cow dog cat'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Cmd $dlg 1
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'
+  Key (Box $dlg) $F3; $go = Sel $e; Key (Box $dlg) $F3; $go += " $(Sel $e)"
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cow'; Key (Box $dlg) $F3 $SHIFT
+  Check 'I: F3 and Shift+F3 take the text that is in the box now' "$go $(Sel $e)" '4-7 12-15 8-11'
+  Set-Ctrl $dlg $IDC_FIND_TEXT ''; Key (Box $dlg) $F3
+  Check 'I: F3 with an empty box searches nothing' "$(Sel $e) $(Text (Box $dlg))|" '8-11 |'
+  function Top-Dlg($title) { [Q]::Top($p.Id, '#32770', $title) }
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'; Click-Ctrl $dlg $IDC_MATCH_CASE; Set-BoxSel $dlg 1 1 # "cow" is selected in the editor
+  Key (Box $dlg) 0x48 $CTRL
+  $dlg = Top-Dlg 'Replace'
+  Check 'I: Ctrl+H in Find opens Replace with the text, highlighted, and the choices' "$((Top-Dlg 'Find') -eq [IntPtr]::Zero) $(Box-Sel $dlg) $(Checked $dlg $IDC_MATCH_CASE)" 'True dog 0-3 True'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'bird'; Set-BoxSel $dlg 1 1
+  Key (Box $dlg $IDC_REPLACE_TEXT) 0x48 $CTRL
+  Check 'I: Ctrl+H in Replace highlights the text' "$((Top-Dlg 'Replace') -eq $dlg) $(Box-Sel $dlg)" 'True dog 0-3'
+  Key (Box $dlg) 0x46 $CTRL
+  $dlg = Top-Dlg 'Find'
+  Check 'I: Ctrl+F in Replace opens Find with the text, highlighted' "$((Top-Dlg 'Replace') -eq [IntPtr]::Zero) $(Box-Sel $dlg)" 'True dog 0-3'
+  Key (Box $dlg) 0x48 $CTRL; $dlg = Top-Dlg 'Replace'
+  Check 'I: and the text of Replace with is still there' (Text (Box $dlg $IDC_REPLACE_TEXT)) 'bird'
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'fish'; Cmd $main $IDM_REPLACE
+  Check 'I: Ctrl+H in the editor takes the selection, and keeps the text of Replace with' "$(Text (Box $dlg)) $(Text (Box $dlg $IDC_REPLACE_TEXT))" 'cow fish'
+  Click-Ctrl $dlg $IDC_MATCH_CASE; Click-Ctrl $dlg $IDCANCEL
+  foreach ($mode in @(94, 'Vim'), @(95, 'Helix')) {
+    Cmd $main $mode[0]
+    [Q]::PostMessageW($e, 0x102, [IntPtr][int][char]'/', [IntPtr]1) | Out-Null; Quiet $main
+    $dlg = Top-Dlg 'Find'
+    Check "I: / in $($mode[1]) opens Find" ($dlg -ne [IntPtr]::Zero) $true
+    if ($dlg -ne [IntPtr]::Zero) { Click-Ctrl $dlg $IDCANCEL }
+  }
+  Cmd $main 93
+
+  # The second pane of the same file: the search works on that pane.
+  Set-Doc 'cat dog cat cat dog cat'; Set-Sel 1; Cmd $main $IDM_SPLIT_TABS
+  $two = [IntPtr]::Zero
+  while (($two = [Lib.Child]::FindWindowExW($main, $two, 'Edit', [NullString]::Value)) -ne [IntPtr]::Zero) { if ($two -ne $e -and (Text $two) -eq (Text $e)) { break } }
+  Check 'pane: the file shows in a second pane' ($two -ne [IntPtr]::Zero) $true
+  function Two-Sel($s, $t) { [Q]::SendMessageW($two, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
+  Two-Sel 5 5; [Q]::SendMessageW($two, 7, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_SETFOCUS: the pane tells the app
+  $dlg = Open-Dlg $IDM_REPLACE
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'tiger'
+  Check 'pane: the count starts at its caret' (Status-Soon '2 of 4') '2 of 4'
+  Key (Box $dlg) $F3; $went = Sel $two; Key (Box $dlg) $ENTER; $went += " $(Sel $two)"; Key (Box $dlg) $ENTER $SHIFT
+  Check 'pane: F3, Enter and Shift+Enter move there only' "$went $(Sel $two) $(Sel $e)" '8-11 12-15 8-11 1-1'
+  Two-Sel 8 15; Click-Ctrl $dlg $IDC_IN_SELECTION; Cmd $dlg 1; Cmd $dlg 1; Cmd $dlg 1; $went = Sel $two
+  Cmd $dlg $IDC_REPLACE_ALL
+  Check 'pane: In selection is the one of that pane' "$went $(Text $two)" '8-11 cat dog tiger tiger dog cat'
+  Cmd $main 16
+  Check 'pane: and Replace all is one step of undo' "$(Text $two) $((Text $e) -ceq (Text $two))" 'cat dog cat cat dog cat True'
+  Click-Ctrl $dlg $IDC_IN_SELECTION; Click-Ctrl $dlg $IDCANCEL; Cmd $main $IDM_SPLIT_OFF
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200

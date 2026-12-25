@@ -473,8 +473,10 @@ strings! {
     find_what,
     replace_with,
     find_match_case,
+    find_whole_word,
     find_wrap_around,
     find_direction,
+    find_all,
     find_up,
     find_down,
     find_next_btn,
@@ -489,6 +491,7 @@ strings! {
     find_dot_newline,
     find_matches_one,
     find_matches_many_suffix,
+    find_place,
     find_replaced_one,
     find_replaced_many,
     find_invalid_regex_prefix,
@@ -1058,12 +1061,12 @@ mod tests {
             check(lang, "image-resize", &[("img_resize_percent", s.img_resize_percent), ("img_resize_pixels", s.img_resize_pixels), ("img_resize_horizontal", s.img_resize_horizontal), ("img_resize_vertical", s.img_resize_vertical), ("img_resize_keep", s.img_resize_keep), ("dlg_ok", s.dlg_ok), ("dlg_cancel", s.dlg_cancel)]);
             // Find and Replace are separate templates (find_template in app/find.rs), so check each dialog on its own.
             // Find dialog: 100% collision-free; EN keeps classic Notepad's W&rap around (Alt+R).
-            check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_wrap_around", s.find_wrap_around), ("find_in_selection", s.find_in_selection), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
+            check(lang, "find-dialog", &[("find_match_case", s.find_match_case), ("find_whole_word", s.find_whole_word), ("find_wrap_around", s.find_wrap_around), ("find_in_selection", s.find_in_selection), ("find_all", s.find_all), ("find_up", s.find_up), ("find_down", s.find_down), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)]);
             // Replace dialog: EN keeps classic Notepad's Re&place with:, &Replace, Replace &All and W&rap around.
             // Note: &Replace and W&rap around share Alt+R here, exactly as in classic Windows 10/11 Notepad;
             // the dialog uses the first match (the checkbox), and pressing Alt+R again reaches the button.
             // The other languages have no shared letter, so there the checkbox is in the check.
-            let mut replace = vec![("replace_with", s.replace_with), ("find_match_case", s.find_match_case), ("find_in_selection", s.find_in_selection), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)];
+            let mut replace = vec![("replace_with", s.replace_with), ("find_all", s.find_all), ("find_up", s.find_up), ("find_down", s.find_down), ("find_match_case", s.find_match_case), ("find_whole_word", s.find_whole_word), ("find_in_selection", s.find_in_selection), ("find_replace_btn", s.find_replace_btn), ("find_replace_all_btn", s.find_replace_all_btn), ("find_next_btn", s.find_next_btn), ("find_count_btn", s.find_count_btn), ("find_mode_normal", s.find_mode_normal), ("find_mode_extended", s.find_mode_extended), ("find_mode_regex", s.find_mode_regex), ("find_dot_newline", s.find_dot_newline)];
             if lang != Lang::En {
                 replace.push(("find_wrap_around", s.find_wrap_around));
             }

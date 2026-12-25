@@ -152,7 +152,7 @@ fn main() {
                 let a = app::app();
                 let find = a.find_dlg;
                 let taken = !find.is_null() && (msg.hwnd == find || IsChild(find, msg.hwnd) != 0)
-                    && (TranslateAcceleratorW(a.hwnd, a.global_accel, &msg) != 0
+                    && (app::find_key(find, &msg)
                         || dialogs::check_mnemonic(find, &msg)
                         || IsDialogMessageW(find, &msg) != 0)
                     || TranslateAcceleratorW(a.hwnd, a.accel, &msg) != 0;

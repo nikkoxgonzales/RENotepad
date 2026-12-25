@@ -26,21 +26,27 @@ function Click($x, $y, $down = 0x201, $up = 0x202) {
 
 Check 'title names the file' (Title $main) 'renotepad-smoke.txt - RENotepad'
 
-# Find: Alt+R on the "Wrap around" label must tick the box; third Find Next must wrap.
+# Find: with All the box "Wrap around" is ticked and gray, and Alt+R leaves it. With Down,
+# Alt+R on its label must tick it; the third Find Next must wrap.
 Cmd $main 21
 $find = Wait-Top $p.Id '#32770' 'Find'
 [Q]::SendMessageW([Q]::GetDlgItem($find, 1152), 0x0C, [IntPtr]::Zero, 'beta') | Out-Null
-[Q]::PostMessageW([Q]::GetDlgItem($find, 1152), 0x0106, [IntPtr][int][char]'r', [IntPtr]0x20000000) | Out-Null; Start-Sleep -Milliseconds 300
+function Alt-R { [Q]::PostMessageW([Q]::GetDlgItem($find, 1152), 0x0106, [IntPtr][int][char]'r', [IntPtr]0x20000000) | Out-Null; Start-Sleep -Milliseconds 300 }
+Alt-R
+Check 'All: Wrap around is ticked and gray, Alt+R leaves it' "$([Q]::SendMessageW([Q]::GetDlgItem($find, 1042), 0xF0, [IntPtr]::Zero, [IntPtr]::Zero)) $([Q]::IsWindowEnabled([Q]::GetDlgItem($find, 1042)))" '1 False'
+[Q]::SendMessageW([Q]::GetDlgItem($find, 1057), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # Down
+Check 'Down starts without Wrap around' $([Q]::SendMessageW([Q]::GetDlgItem($find, 1042), 0xF0, [IntPtr]::Zero, [IntPtr]::Zero)) 0
+Alt-R
 Check 'Alt+R ticks Wrap around' $([Q]::SendMessageW([Q]::GetDlgItem($find, 1042), 0xF0, [IntPtr]::Zero, [IntPtr]::Zero)) 1
 Cmd $find 1; Check 'find 1' (Sel $edit) '6-10'
 Cmd $find 1; Check 'find 2' (Sel $edit) '18-22'
 Cmd $find 1; Check 'find 3 wraps' (Sel $edit) '6-10'
-# Closing Find while its "Cannot find" box is up must end that box too.
+# "Cannot find" stands in the dialog, with no box to close, and closing Find leaves nothing behind.
 [Q]::SendMessageW([Q]::GetDlgItem($find, 1152), 0x0C, [IntPtr]::Zero, 'zzz') | Out-Null
 Cmd $find 1
-Check 'not found opens a box over Find' ([Q]::Owned($p.Id, 'RENotepadDialog', $find) -ne [IntPtr]::Zero) $true
+Check 'not found says so in Find, with no box' "$(Title ([Q]::GetDlgItem($find, 1063))) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($find))" 'Cannot find "zzz" True True'
 Cmd $find 2
-Check 'closing Find ends the box' ("$([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($main))") 'True True'
+Check 'closing Find leaves the main window ready' ("$([Q]::Top($p.Id, '#32770', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::Top($p.Id, 'RENotepadDialog', [NullString]::Value) -eq [IntPtr]::Zero) $([Q]::IsWindowEnabled($main))") 'True True True'
 
 # Replace All.
 Cmd $main 24

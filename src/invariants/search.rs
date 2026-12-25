@@ -9,7 +9,7 @@ const LETTERS: &[&str] = &["a", "b", "ab", "ba", "aa", "c", " ", "1", "\r\n"];
 const PATTERNS: [&str; 5] = ["a", "ab", "aa", "b", "aba"];
 
 fn opts(mode: SearchMode) -> SearchOpts {
-    SearchOpts { match_case: true, wrap: false, mode, dot_matches_newline: false }
+    SearchOpts { match_case: true, wrap: false, mode, dot_matches_newline: false, whole_word: false }
 }
 
 /// Judge: `match_indices` and `replace` of the standard library.
@@ -26,7 +26,7 @@ fn prop_plain_find_count_and_replace_equal_the_standard_library() {
             same("new text", &String::from_utf16_lossy(&out), &text.replace(pat, "<x>"))?;
             // Find next from the top gives the same places, in the same order.
             let (mut sel, mut got) = ((0, 0), Vec::new());
-            while let Some(h) = text::find_with_mode(&t, pat, sel, true, opts(mode))? {
+            while let Some(h) = text::find_with_mode(&t, pat, sel, true, opts(mode), None)? {
                 ensure!(h.start >= sel.1 && h.len > 0 && h.start + h.len <= t.len(), "{h:?} after {sel:?}");
                 sel = (h.start, h.start + h.len);
                 got.push(h.start);
@@ -34,7 +34,7 @@ fn prop_plain_find_count_and_replace_equal_the_standard_library() {
             same("find next", &got, &want)?;
             let upward: Vec<usize> = text.rmatch_indices(pat).map(|(i, _)| i).collect();
             let (mut sel, mut got) = ((t.len(), t.len()), Vec::new());
-            while let Some(h) = text::find_with_mode(&t, pat, sel, false, opts(mode))? {
+            while let Some(h) = text::find_with_mode(&t, pat, sel, false, opts(mode), None)? {
                 ensure!(h.start + h.len <= sel.0, "{h:?} before {sel:?}");
                 sel = (h.start, h.start + h.len);
                 got.push(h.start);
@@ -53,7 +53,7 @@ fn prop_wrap_around_finds_a_match_from_each_place() {
         let pat = PATTERNS[c.n(2) % 5];
         for mode in [SearchMode::Normal, SearchMode::Regex] {
             for down in [true, false] {
-                let hit = text::find_with_mode(&t, pat, c.sel(&t), down, SearchOpts { wrap: true, ..opts(mode) })?;
+                let hit = text::find_with_mode(&t, pat, c.sel(&t), down, SearchOpts { wrap: true, ..opts(mode) }, None)?;
                 same("found", &hit.is_some(), &text.contains(pat))?;
                 if let Some(h) = hit {
                     same("text of the hit", &String::from_utf16_lossy(&t[h.start..h.start + h.len]).as_str(), &pat)?;
@@ -78,7 +78,7 @@ fn prop_regex_count_and_replace_equal_the_library() {
         same("replaced", &n, &count)?;
         same("new text", &String::from_utf16_lossy(&out), &re.replace_all(&text, with.replace("\\n", "\n").as_str()).into_owned())?;
         let (mut sel, mut found) = ((0, 0), 0);
-        while let Some(h) = text::find_with_mode(&t, pat, sel, true, opts(SearchMode::Regex))? {
+        while let Some(h) = text::find_with_mode(&t, pat, sel, true, opts(SearchMode::Regex), None)? {
             ensure!(h.start >= sel.1 && h.start + h.len <= t.len(), "{h:?} after {sel:?}");
             sel = (h.start, h.start + h.len);
             found += 1;
@@ -119,14 +119,14 @@ fn prop_a_regex_knows_the_line_ends_of_each_file() {
                 Some((end, r.ends_with('b')))
             }).filter(|e| e.1).map(|e| e.0 - 1).collect();
             let t = w(&text);
-            let first = text::find_with_mode(&t, "b$", (0, 0), true, opts(SearchMode::Regex))?;
+            let first = text::find_with_mode(&t, "b$", (0, 0), true, opts(SearchMode::Regex), None)?;
             same("find next", &first.map(|h| (h.start, h.len)), &ends.first().map(|&s| (s, 1)))?;
             let q = file_search::Query { text: "b$".into(), match_case: true, regex: true, ..Default::default() };
             for (nth, &s) in ends.iter().enumerate() {
                 same("find in files", &file_search::locate(&q, &t, rows(&t[..s]).len(), nth, ends.len()), &Some((s, s + 1)))?;
             }
             same("no file match", &file_search::locate(&q, &t, 1, 0, 0).is_none(), &ends.is_empty())?;
-            same("replace", &text::replace_selection_with_mode(&w("ab"), "a.$", "x", opts(SearchMode::Regex))?, &Some(w("x")))?;
+            same("replace", &text::replace_selection_with_mode(&w("ab"), (0, 2), "a.$", "x", opts(SearchMode::Regex))?, &Some(w("x")))?;
         }
         Ok(())
     });
@@ -142,7 +142,7 @@ fn prop_an_empty_match_never_cuts_a_line_break() {
         let (out, _) = text::replace_all_with_mode(&t, "x*", "-", opts(SearchMode::Regex), None)?;
         ensure!(!String::from_utf16_lossy(&out).contains("\r-\n") || c.text().contains("\rx"), "a cut break");
         for down in [true, false] {
-            if let Some(h) = text::find_with_mode(&t, "x*", (c.pos(0, &t), c.pos(0, &t)), down, SearchOpts { wrap: true, ..opts(SearchMode::Regex) })? {
+            if let Some(h) = text::find_with_mode(&t, "x*", (c.pos(0, &t), c.pos(0, &t)), down, SearchOpts { wrap: true, ..opts(SearchMode::Regex) }, None)? {
                 ensure!(super::whole(&t, h.start) && super::whole(&t, h.start + h.len), "{h:?} cuts a break");
             }
         }
@@ -248,6 +248,160 @@ fn prop_a_regex_that_leaves_the_selection_ends_fast() {
         // The goal is 0.2 s on the dev PC. The rest is for a slow build machine.
         assert!(cfg!(debug_assertions) || counted.as_millis() < 1500, "{pat} in {chars}: {counted:?}");
     }
+}
+
+/// Bug 8: Find next with a pattern that matches nothing at all, such as x*, stayed at the
+/// end of the text and never went on from the top.
+#[test]
+fn prop_find_next_with_an_empty_match_moves_on() {
+    check(0x9005_0000, 500, &["a", "b", " "], 8, 1, |c| {
+        let t = c.units();
+        let at = c.pos(0, &t);
+        if t.is_empty() {
+            return Ok(());
+        }
+        let Some(h) = text::find_with_mode(&t, "x*", (at, at), true, SearchOpts { wrap: true, ..opts(SearchMode::Regex) }, None)? else { return Err("not found".into()) };
+        ensure!(h.start != at, "the caret stays at {at} of {}", t.len());
+        Ok(())
+    });
+}
+
+/// Bug 9: Replace looked at the selected text alone. A pattern that looks at the text
+/// beside it (^ or \B) then replaced a wrong place, or never replaced.
+#[test]
+fn prop_replace_changes_what_find_selects_and_nothing_else() {
+    check(0x9006_0000, 500, &["a", "b", " ", "\n"], 8, 0, |c| {
+        let t = c.units();
+        for pat in ["^b", "\\Bb"] {
+            let hits: Vec<usize> = regex_lite::RegexBuilder::new(pat).multi_line(true).build().unwrap().find_iter(&c.text()).map(|m| m.end() - 1).collect();
+            for i in (0..t.len()).filter(|&i| t[i] == 98) {
+                let changes = text::replace_selection_with_mode(&t, (i, i + 1), pat, "x", opts(SearchMode::Regex))?.is_some();
+                same(&format!("{pat} at {i}"), &changes, &hits.contains(&i))?;
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Judge: try each place, one by one, and look at the letter on each side. Find next,
+/// Find previous, Count, Replace and Replace all give the same whole words in each mode.
+#[test]
+fn prop_whole_word_takes_the_words_that_stand_alone() {
+    const TEXT: &[&str] = &["a", "b", "ab", "_", "1", " ", ".", "\u{E9}", "\u{4E2D}", "\u{1F600}", "\r\n"];
+    const WORDS: [&str; 6] = ["a", "ab", "\u{E9}", "a.", ".a", "\u{4E2D}"];
+    let letter = |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric());
+    check(0x2012_0000, 3000, TEXT, 16, 3, |c| {
+        let (text, t) = (c.text(), c.units());
+        let word = WORDS[c.n(0) % WORDS.len()];
+        let edge = |i: usize| !(letter(text[..i].chars().next_back()) && letter(text[i..].chars().next()));
+        let unit = |b: usize| w(&text[..b]).len();
+        let (mut want, mut parts) = (Vec::new(), Vec::new());
+        for (i, m) in text.match_indices(word) {
+            let e = i + m.len();
+            if edge(i) && edge(e) { &mut want } else { &mut parts }.push((unit(i), unit(e)));
+        }
+        for (mode, pat) in [(SearchMode::Normal, word.to_string()), (SearchMode::Extended, word.to_string()), (SearchMode::Regex, word.replace('.', "\\."))] {
+            let o = SearchOpts { whole_word: true, ..opts(mode) };
+            same("count", &text::count_matches(&t, &pat, o, None)?, &want.len())?;
+            let (s, e) = c.sel(&t);
+            let in_sel = want.iter().filter(|m| s <= m.0 && m.1 <= e).count();
+            same("count in the selection", &text::count_matches(&t, &pat, o, Some((s, e)))?, &in_sel)?;
+            let mut out = t.clone();
+            for &(s, e) in want.iter().rev() {
+                out.splice(s..e, w("<>"));
+            }
+            same("replace all", &text::replace_all_with_mode(&t, &pat, "<>", o, None)?, &(out, want.len()))?;
+            for down in [true, false] {
+                let (mut sel, mut got) = (if down { (0, 0) } else { (t.len(), t.len()) }, Vec::new());
+                while let Some(h) = text::find_with_mode(&t, &pat, sel, down, o, None)? {
+                    sel = (h.start, h.start + h.len);
+                    got.push(sel);
+                }
+                if !down {
+                    got.reverse();
+                }
+                same(&format!("find in {mode:?}, down {down}"), &got, &want)?;
+            }
+            for (places, is) in [(&want, true), (&parts, false)] {
+                for &p in places {
+                    same("replace", &text::replace_selection_with_mode(&t, p, &pat, "", o)?.is_some(), &is)?;
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// With Whole word, a choice of the regex takes the word that stands alone.
+#[test]
+fn a_whole_word_regex_tries_each_choice() {
+    let o = SearchOpts { whole_word: true, ..opts(SearchMode::Regex) };
+    let count = |t: &str, pat: &str| text::count_matches(&w(t), pat, o, None);
+    assert_eq!(count("foobar foo xfoo", "foo|foobar"), Ok(2));
+    let (out, n) = text::replace_all_with_mode(&w("ab abc"), "(a)(b)", "$2$1", o, None).unwrap();
+    assert_eq!((String::from_utf16_lossy(&out).as_str(), n), ("ba abc", 1));
+    // The error of the pattern itself, also when the added part would hide it.
+    assert!(count("a", "a)(b").is_err());
+    // A comment to the end of the line does not take the added part away.
+    assert_eq!(count("cat cats", "(?x) cat # c"), Ok(1));
+}
+
+/// Judge: the matches that lie in the range, from the property of Count above. Find next
+/// and Find previous go through them and never leave the range, and with wrap around they
+/// find one from each place.
+#[test]
+fn prop_find_next_in_the_selection_stays_in_it() {
+    check(0x2014_0000, 2000, &["a", "b", "ab", " ", "\u{1F600}", "\r\n"], 14, 5, |c| {
+        let t = c.units();
+        let word = ["a", "ab", "b"][c.n(0) % 3];
+        let (lo, hi) = c.sel(&t);
+        let at = c.pos(3, &t);
+        for mode in [SearchMode::Normal, SearchMode::Regex] {
+            let want: Vec<(usize, usize)> = (lo..hi).filter(|&i| i + word.len() <= hi && t[i..].starts_with(&w(word))).map(|i| (i, i + word.len())).collect();
+            for down in [true, false] {
+                let (mut sel, mut got) = (if down { (0, 0) } else { (t.len(), t.len()) }, Vec::new());
+                while let Some(h) = text::find_with_mode(&t, word, sel, down, opts(mode), Some((lo, hi)))? {
+                    sel = (h.start, h.start + h.len);
+                    got.push(sel);
+                }
+                if !down {
+                    got.reverse();
+                }
+                same(&format!("matches in {lo}..{hi}, down {down}"), &got, &want)?;
+                let hit = text::find_with_mode(&t, word, (at, at), down, SearchOpts { wrap: true, ..opts(mode) }, Some((lo, hi)))?;
+                same("found from each place", &hit.is_some(), &!want.is_empty())?;
+                ensure!(hit.is_none_or(|h| want.contains(&(h.start, h.start + h.len))), "{hit:?} is not in {lo}..{hi}");
+            }
+            same("place", &text::place(&t, word, (0, 0), true, opts(mode), Some((lo, hi)), &|| true)?.map(|p| p.count), &Some(want.len()))?;
+        }
+        Ok(())
+    });
+}
+
+/// Judge: the list of the matches. The place is the match that is selected, or else the one
+/// that Find next takes, and the count is the one of Count.
+#[test]
+fn prop_the_place_is_the_match_that_find_next_takes() {
+    check(0x2013_0000, 2000, &["a", "b", "ab", " ", "\u{1F600}", "\r\n"], 14, 3, |c| {
+        let t = c.units();
+        let pat = ["a", "ab", "b"][c.n(0) % 3];
+        for mode in [SearchMode::Normal, SearchMode::Regex] {
+            for (down, wrap) in [(true, true), (true, false), (false, true), (false, false)] {
+                let o = SearchOpts { wrap, ..opts(mode) };
+                let (mut all, mut from) = (Vec::new(), (0, 0));
+                while let Some(h) = text::find_with_mode(&t, pat, from, true, opts(mode), None)? {
+                    from = (h.start, h.start + h.len);
+                    all.push(from);
+                }
+                let sel = c.sel(&t);
+                let next = text::find_with_mode(&t, pat, sel, down, o, None)?.map(|h| (h.start, h.start + h.len));
+                let want = all.iter().position(|&m| m == sel).or(all.iter().position(|&m| Some(m) == next)).map(|i| i + 1);
+                same("place", &text::place(&t, pat, sel, down, o, None, &|| true)?, &Some(text::Place { at: want, count: all.len() }))?;
+                same("stopped", &text::place(&t, pat, sel, down, o, None, &|| false)?.is_none(), &!all.is_empty())?;
+            }
+        }
+        Ok(())
+    });
 }
 
 #[test]

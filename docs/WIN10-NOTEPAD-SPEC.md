@@ -84,14 +84,21 @@ In this order:
   then says "Found next from the top" / "Found next from the bottom".
 - Not found: message "Cannot find "<text>"", titled "Notepad".
   *(Wording recalled, not observed: the string lives in the MUI.)*
+  *RENotepad:* no box. The line of the open dialog says it, or the status bar.
+  Only with the dialog closed and the status bar hidden is there a box.
 - F3 / Shift+F3 work even while the Find dialog has focus. A separate
   accelerator table named `GlobalAcc` is loaded (observed in the decompile).
   Its contents live in the MUI, so the F3 / Shift+F3 binding is *recalled, not
   observed*. With no search string, F3 opens Find.
+  *RENotepad:* in the dialog, F3 takes the text that is in the box, Shift+Enter
+  searches the other way, and Ctrl+F and Ctrl+H switch between the two dialogs.
 - Replace replaces the selection only if it matches, then finds the next one.
   Replace All goes start to end (here it's a single undo step).
 - Settings persisted: `fMatchCase`, `fWrapAround`, `fReverse`, `searchString`,
   `replaceString`.
+  *RENotepad:* the direction is All, Up or Down in both dialogs, and All is the
+  default: down, then on from the top. It is saved as `iFindDirection`, and
+  `fReverse` is not read.
 
 ## Files, title and prompts
 
