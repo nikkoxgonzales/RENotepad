@@ -13,6 +13,8 @@ $script:failed = $false
 $IDM_FIND = 21
 $IDM_REPLACE = 24
 $IDM_LANG_ZH = 79
+$IDM_SPLIT_TABS = 81
+$IDM_SPLIT_OFF = 82
 $IDM_LANG_EN = 78
 
 $IDC_FIND_TEXT = 1152
@@ -460,6 +462,25 @@ try {
     if ($dlg -ne [IntPtr]::Zero) { Click-Ctrl $dlg $IDCANCEL }
   }
   Cmd $main 93
+
+  # The second pane of the same file: the search works on that pane.
+  Set-Doc 'cat dog cat cat dog cat'; Set-Sel 1; Cmd $main $IDM_SPLIT_TABS
+  $two = [IntPtr]::Zero
+  while (($two = [Lib.Child]::FindWindowExW($main, $two, 'Edit', [NullString]::Value)) -ne [IntPtr]::Zero) { if ($two -ne $e -and (Text $two) -eq (Text $e)) { break } }
+  Check 'pane: the file shows in a second pane' ($two -ne [IntPtr]::Zero) $true
+  function Two-Sel($s, $t) { [Q]::SendMessageW($two, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
+  Two-Sel 5 5; [Q]::SendMessageW($two, 7, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_SETFOCUS: the pane tells the app
+  $dlg = Open-Dlg $IDM_REPLACE
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Set-Ctrl $dlg $IDC_REPLACE_TEXT 'tiger'
+  Check 'pane: the count starts at its caret' (Status-Soon '2 of 4') '2 of 4'
+  Key (Box $dlg) $F3; $went = Sel $two; Key (Box $dlg) $ENTER; $went += " $(Sel $two)"; Key (Box $dlg) $ENTER $SHIFT
+  Check 'pane: F3, Enter and Shift+Enter move there only' "$went $(Sel $two) $(Sel $e)" '8-11 12-15 8-11 1-1'
+  Two-Sel 8 15; Click-Ctrl $dlg $IDC_IN_SELECTION; Cmd $dlg 1; Cmd $dlg 1; Cmd $dlg 1; $went = Sel $two
+  Cmd $dlg $IDC_REPLACE_ALL
+  Check 'pane: In selection is the one of that pane' "$went $(Text $two)" '8-11 cat dog tiger tiger dog cat'
+  Cmd $main 16
+  Check 'pane: and Replace all is one step of undo' "$(Text $two) $((Text $e) -ceq (Text $two))" 'cat dog cat cat dog cat True'
+  Click-Ctrl $dlg $IDC_IN_SELECTION; Click-Ctrl $dlg $IDCANCEL; Cmd $main $IDM_SPLIT_OFF
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200
