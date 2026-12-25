@@ -3,6 +3,8 @@
 # screen. Each layout (plain, word wrap, line numbers, smooth scrolling, light) scrolls with no selection, with a long selection, with the marks of a selected word,
 # with a bracket outline, sideways, and at the end of the text, over right-to-left text, tabs
 # and wide characters. A ghost window: it never takes the focus.
+# It runs alone: while many windows draw at the same time, Windows (GDI) leaves a strip of
+# 4 wrong pixels at the start of a text line, also in a window without any code of the app.
 # View > Show whitespace is not here: 0.28.0 and later leave a few wrong pixels in it.
 # Usage: pwsh tests/ui/scroll_pixels.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\RENotepad.exe'))
