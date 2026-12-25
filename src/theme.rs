@@ -151,6 +151,13 @@ pub fn syntax_colors() -> (COLORREF, [COLORREF; 8]) {
     }
 }
 
+/// How a match of Find shows in the editor: the fill, how much of it covers the text (of
+/// 255), and the frame. Orange, so that no mark looks like the selection, which is blue. The
+/// frame does the most: a stronger fill makes gray comments hard to read.
+pub fn find_mark(dark: bool) -> (COLORREF, u8, COLORREF) {
+    (rgb(234, 92, 0), 48, if dark { rgb(176, 98, 44) } else { rgb(214, 120, 60) })
+}
+
 /// Windows high contrast is on: the editor keeps the system's two colors.
 pub fn high_contrast() -> bool {
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -1017,6 +1024,35 @@ pub fn dialog_color_msg(msg: u32, wparam: WPARAM) -> Option<isize> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, DIBSECTION};
+
+    /// The mark of Find on both backgrounds: the frame stands out (WCAG asks for 3), the
+    /// plain text stays very easy to read (7), and each syntax color readable.
+    #[test]
+    fn the_marks_of_find_are_seen_and_leave_the_text_readable() {
+        fn light(c: COLORREF) -> f64 {
+            let part = |shift: u32| {
+                let v = f64::from(c >> shift & 255) / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(0) + 0.7152 * part(8) + 0.0722 * part(16)
+        }
+        let contrast = |a, b| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        let _lock = theme_test_lock();
+        let was = is_dark();
+        for dark in [true, false] {
+            DARK.store(dark, Ordering::Relaxed);
+            let (bg, texts) = syntax_colors();
+            let (fill, alpha, frame) = find_mark(dark);
+            let over = |c| mix(c, fill, f32::from(alpha) / 255.0);
+            assert!(contrast(frame, bg) >= 3.0, "dark {dark}: frame {}", contrast(frame, bg));
+            assert!(contrast(over(bg), bg) >= 1.2, "dark {dark}: fill {}", contrast(over(bg), bg));
+            for (k, &text) in texts.iter().enumerate() {
+                let (got, least) = (contrast(over(text), over(bg)), if k == 0 { 7.0 } else { 3.5 });
+                assert!(got >= least, "dark {dark}: color {k} has {got}");
+            }
+        }
+        DARK.store(was, Ordering::Relaxed);
+    }
 
     #[test]
     fn dot_bitmap_renders_centered_disc() {

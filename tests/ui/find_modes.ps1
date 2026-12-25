@@ -80,6 +80,62 @@ function Key($h, $vk, [int[]]$held = @()) {
   [Fk]::Hold($h, $held)
   try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $main } finally { [Fk]::Release($main) }
 }
+# The frames of one color in the pixels of an editor, as the screen shows them.
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Mk {
+  [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, int[] r);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, int[] bmi, uint usage, out IntPtr bits, IntPtr sec, uint off);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+  [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop);
+  [DllImport("gdi32.dll")] static extern bool GdiFlush();
+  // "left,top,right,bottom" of each frame, from the top left. Right and bottom are not in it.
+  // The frames of two rows touch: top and height say where a row starts and ends.
+  public static string[] Boxes(IntPtr e, int rgb, int top, int height) {
+    var rc = new int[4]; GetClientRect(e, rc); int w = rc[2], h = rc[3];
+    IntPtr wdc = GetDC(e), mdc = CreateCompatibleDC(wdc), bits;
+    var bmi = new int[11]; bmi[0] = 40; bmi[1] = w; bmi[2] = -h; bmi[3] = 1 | (32 << 16);
+    IntPtr bmp = CreateDIBSection(mdc, bmi, 0, out bits, IntPtr.Zero, 0), old = SelectObject(mdc, bmp);
+    BitBlt(mdc, 0, 0, w, h, wdc, 0, 0, 0x00CC0020); GdiFlush();
+    var px = new int[w * h]; Marshal.Copy(bits, px, 0, px.Length);
+    SelectObject(mdc, old); DeleteDC(mdc); DeleteObject(bmp); ReleaseDC(e, wdc);
+    var found = new List<int[]>(); var todo = new Stack<int>();
+    for (int i = 0; i < px.Length; i++) {
+      if ((px[i] & 0xFFFFFF) != rgb) continue;
+      var b = new int[] { w, h, 0, 0 }; todo.Push(i); px[i] = -1 ^ rgb;
+      while (todo.Count > 0) {
+        int p = todo.Pop(), x = p % w, y = p / w;
+        b[0] = Math.Min(b[0], x); b[1] = Math.Min(b[1], y); b[2] = Math.Max(b[2], x + 1); b[3] = Math.Max(b[3], y + 1);
+        int row = (y - top) % height; // 0 is the first line of a row
+        foreach (int q in new[] { x > 0 ? p - 1 : p, x < w - 1 ? p + 1 : p, y > 0 && row != 0 ? p - w : p, y < h - 1 && row != height - 1 ? p + w : p })
+          if ((px[q] & 0xFFFFFF) == rgb) { px[q] = -1 ^ rgb; todo.Push(q); }
+      }
+      found.Add(b);
+    }
+    found.Sort((a, b) => a[1] != b[1] ? a[1] - b[1] : a[0] - b[0]);
+    return found.ConvertAll(b => string.Join(",", b)).ToArray();
+  }
+  [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  static long Ask(IntPtr e, uint m, long w) { return SendMessageW(e, m, (IntPtr)w, IntPtr.Zero).ToInt64(); }
+  // The frames as "start-end" of the text that lies in each one, by EM_POSFROMCHAR.
+  public static string Marks(IntPtr e, int rgb, int top, int height) {
+    var boxes = Boxes(e, rgb, top, height); if (boxes.Length == 0) return "";
+    var places = new Dictionary<string, long>(); long first = Ask(e, 0xBB, Ask(e, 0xCE, 0)), len = Ask(e, 0x0E, 0);
+    for (long i = first; i < Math.Min(len, first + 2500); i++) {
+      long r = Ask(e, 0xD6, i); if ((int)r == -1) continue;
+      places.TryAdd((short)r + "," + (short)(r >> 16), i);
+    }
+    Func<string, string> at = p => { long i; return places.TryGetValue(p, out i) ? "" + i : "?" + p; };
+    return string.Join(" ", Array.ConvertAll(boxes, b => { var c = b.Split(','); return at(c[0] + "," + c[1]) + "-" + at(c[2] + "," + c[1]); }));
+  }
+}
+'@
 $SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
 Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w); [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [In, Out] int[] p); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
 function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
@@ -481,6 +537,133 @@ try {
   Cmd $main 16
   Check 'pane: and Replace all is one step of undo' "$(Text $two) $((Text $e) -ceq (Text $two))" 'cat dog cat cat dog cat True'
   Click-Ctrl $dlg $IDC_IN_SELECTION; Click-Ctrl $dlg $IDCANCEL; Cmd $main $IDM_SPLIT_OFF
+
+  # J. While a dialog is open, the editor marks each match that shows, but the selected one:
+  # an orange frame from the start to the end of its text. Read from the pixels of the editor.
+  $ORANGE = 0xB0622C; $ORANGE_LIGHT = 0xD6783C; $BLUE = 0x489BC8 # find mark in dark and light, and the marks of a selected word
+  function At($ed, $i) { $r = [Q]::SendMessageW($ed, 0xD6, [IntPtr]$i, [IntPtr]::Zero).ToInt64(); if ([int]($r -band 0xFFFFFFFF) -eq -1) { return '' }; "$([int16]("0x{0:X4}" -f ($r -band 0xFFFF))),$([int16]("0x{0:X4}" -f (($r -shr 16) -band 0xFFFF)))" } # EM_POSFROMCHAR
+  function Row-Size($ed) { # the top of the first visible row, and the height of a row
+    $row = [Q]::SendMessageW($ed, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64(); $r = New-Object int[] 4; [Q]::SendMessageW($ed, 0xB2, [IntPtr]::Zero, $r) | Out-Null
+    $tops = foreach ($k in 0, 1) { $i = [Q]::SendMessageW($ed, 0xBB, [IntPtr]($row + $k), [IntPtr]::Zero); if ($i.ToInt64() -ge 0) { $at = At $ed $i; if ($at) { [int]($at -split ',')[1] } } }
+    if (@($tops).Count -eq 2) { $tops[0]; $tops[1] - $tops[0] } else { $r[1]; $r[3] - $r[1] }
+  }
+  # "0-3 8-11": the text that lies in each frame, from the top. "?" is a place with no text.
+  function Marks($ed = $e, $rgb = $ORANGE) { $y, $lh = Row-Size $ed; [Mk]::Marks($ed, $rgb, $y, $lh) }
+  function Marks-Soon($want, $ed = $e, $rgb = $ORANGE) { for ($i = 0; $i -lt 40; $i++) { $got = Marks $ed $rgb; if ($got -eq $want) { break }; Start-Sleep -Milliseconds 50 }; $got }
+  $status = [Lib.Child]::FindWindowExW($main, [IntPtr]::Zero, 'RENotepadStatus', [NullString]::Value)
+  Show-Ghost $main 1000 700; $e = [Q]::VisibleEdit($main)
+  Set-Doc 'cat dog cat dog cat cow.'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  Check 'J: each match has a mark while the user types' "$(Marks-Soon '0-3 8-11 16-19') $(Sel $e)" '0-3 8-11 16-19 0-0'
+  Cmd $dlg 1
+  Check 'J: the selected match has the color of the selection' (Marks-Soon '8-11 16-19') '8-11 16-19'
+  Cmd $dlg 1; $two = Marks-Soon '0-3 16-19'
+  Check 'J: and the marks change with it' $two '0-3 16-19'
+  Check 'J: the marks of the selected word do not show beside them' (Marks $e $BLUE) ''
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'
+  Check 'J: another text, other marks' (Marks-Soon '4-7 12-15') '4-7 12-15'
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'dogs'
+  Check 'J: no match, no mark' (Marks-Soon '') ''
+
+  Set-Doc 'Cat cat cats a.t a\tb.'; Set-Sel 0; Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; $all = Marks-Soon '0-3 4-7 8-11'
+  Click-Ctrl $dlg $IDC_MATCH_CASE; $case = Marks-Soon '4-7 8-11'
+  Click-Ctrl $dlg $IDC_WHOLE_WORD
+  Check 'J: they follow Match case and Match whole word only' "$all, $case, $(Marks-Soon '4-7')" '0-3 4-7 8-11, 4-7 8-11, 4-7'
+  Click-Ctrl $dlg $IDC_MATCH_CASE; Click-Ctrl $dlg $IDC_WHOLE_WORD
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'a.t'; $plain = Marks-Soon '13-16'
+  Click-Ctrl $dlg $IDC_MODE_REGEX; Set-Ctrl $dlg $IDC_FIND_TEXT 'c.t\b|a\\t'; $regex = Marks-Soon '0-3 4-7 17-20'
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'c.t('; $bad = Marks-Soon ''
+  Click-Ctrl $dlg $IDC_MODE_EXTENDED; Set-Ctrl $dlg $IDC_FIND_TEXT 'a\\t'
+  Check 'J: and the three modes' "$plain, $regex, [$bad], $(Marks-Soon '17-20')" '13-16, 0-3 4-7 17-20, [], 17-20'
+  Click-Ctrl $dlg $IDC_MODE_NORMAL; Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  Set-Doc 'cat cat cat cat.'; Set-Sel 4 11; Click-Ctrl $dlg $IDC_IN_SELECTION; $in = Marks-Soon '4-7 8-11'
+  Cmd $dlg 1; $went = Marks-Soon '8-11'
+  Click-Ctrl $dlg $IDC_IN_SELECTION
+  Check 'J: In selection marks its range only' "$in, $went, $(Marks-Soon '0-3 8-11 12-15')" '4-7 8-11, 8-11, 0-3 8-11 12-15'
+
+  # An edit moves them at once (nobody waited for a search here), and the next search finds the rest.
+  Set-Doc 'cat dog cat.'; Set-Sel 4; $before = Marks-Soon '0-3 8-11'
+  [Q]::SendMessageW($e, 0xC2, [IntPtr]1, 'my cat ') | Out-Null; [Mk]::UpdateWindow($e) | Out-Null; $now = Marks
+  Check 'J: they follow an edit' "$before, $(if ($now -in '0-3 15-18', '0-3 7-10 15-18') { 'at once' } else { $now }), $(Marks-Soon '0-3 7-10 15-18')" '0-3 8-11, at once, 0-3 7-10 15-18'
+  Cmd $main 16
+  Check 'J: and undo' (Marks-Soon '0-3 8-11') '0-3 8-11'
+
+  # Rows, scrolling, zoom, word wrap and tabs: each frame starts and ends where the control has its text.
+  $rows = (1..120 | ForEach-Object { "row $_ $([char]9)has a cat$(if ($_ % 3 -eq 0) { ", $([char]9)and one more cat, far behind" }) in it." }) -join "$([char]13)$([char]10)"
+  Set-Doc $rows; $doc = Text $e; Set-Sel 0
+  function Shown($ed = $e) { # the whole matches in the view
+    $r = New-Object int[] 4; [Q]::SendMessageW($ed, 0xB2, [IntPtr]::Zero, $r) | Out-Null; $top, $lh = Row-Size $ed
+    $all = foreach ($m in [regex]::Matches((Text $ed), 'cat')) { $a = At $ed $m.Index; $b = At $ed ($m.Index + 3); if ($a -and $b) { $x, $y = [int[]]($a -split ','); $x2 = [int]($b -split ',')[0]; if ($y -ge $r[1] -and $y + $lh -le $r[3] -and $x -ge $r[0] -and $x2 -le $r[2]) { "$($m.Index)-$($m.Index + 3)" } } }
+    "$all"
+  }
+  function Check-Shown($name, $least) {
+    Start-Sleep -Milliseconds 350 # a glide ends, and the search after a pause
+    $want = (Shown) -split ' '
+    for ($i = 0; $i -lt 20; $i++) { $got = (Marks) -split ' '; $missing = @($want | Where-Object { $_ -notin $got }); if (-not $missing) { break }; Start-Sleep -Milliseconds 50 }
+    # The row at the bottom edge shows a part of itself: its frame is cut.
+    $cut = @($got | Where-Object { $_ -and $_ -notin $want })
+    Check $name "$($missing -join ' ')|$(@($want).Count -ge $least)|$($cut.Count -le 2)" '|True|True'
+  }
+  Check-Shown 'J: all rows of the view have their marks, behind tabs too' 20
+  [Q]::SendMessageW($e, 0xB6, [IntPtr]::Zero, [IntPtr]41) | Out-Null # EM_LINESCROLL
+  Check-Shown 'J: also after scrolling' 20
+  Cmd $main 40; Cmd $main 40
+  Check-Shown 'J: and zoom' 10
+  Cmd $main 32; $style = [Q]::GetWindowLongPtrW([Q]::VisibleEdit($main), -16).ToInt64(); $e = [Q]::VisibleEdit($main)
+  Check-Shown 'J: and with word wrap the other way' 10
+  Cmd $main 32; Cmd $main 42; $e = [Q]::VisibleEdit($main)
+  Set-Doc ((1..14 | ForEach-Object { "$('0123456 ' * 16)cat $_ $('0123456 ' * 4)cat." }) -join "$([char]13)$([char]10)"); $wide = [regex]::Matches((Text $e), 'cat')[1].Index
+  if (([Q]::GetWindowLongPtrW($e, -16).ToInt64() -band 0x100000) -eq 0) { Cmd $main 32; $e = [Q]::VisibleEdit($main); $wrapped = $true } # WS_HSCROLL: no word wrap
+  Set-Sel $wide; [Q]::SendMessageW($e, 0xB7, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # EM_SCROLLCARET
+  Check-Shown 'J: and scrolled sideways' 5
+  if ($wrapped) { Cmd $main 32; $e = [Q]::VisibleEdit($main) }
+
+  # The second pane, another tab, the other dialog, the end.
+  Set-Doc 'cat dog cat.'; Set-Sel 4
+  Cmd $main $IDM_SPLIT_TABS; $two = [IntPtr]::Zero
+  while (($two = [Lib.Child]::FindWindowExW($main, $two, 'Edit', [NullString]::Value)) -ne [IntPtr]::Zero) { if ($two -ne $e -and (Text $two) -eq (Text $e)) { break } }
+  Check 'J: both panes of a file show them' "$(Marks-Soon '0-3 8-11'), $(Marks-Soon '0-3 8-11' $two)" '0-3 8-11, 0-3 8-11'
+  Two-Sel 4 4; [Q]::SendMessageW($two, 0xC2, [IntPtr]1, 'cat ') | Out-Null
+  Check 'J: also after an edit in the second one' "$(Marks-Soon '0-3 4-7 12-15'), $(Marks-Soon '0-3 4-7 12-15' $two)" '0-3 4-7 12-15, 0-3 4-7 12-15'
+  Cmd $main $IDM_SPLIT_OFF; $e = [Q]::VisibleEdit($main); Set-Sel 8
+  Set-Doc 'cat dog cat.'; Set-Sel 4; $first = Marks-Soon '0-3 8-11'
+  $one = $e; Cmd $main 1; $e = [Q]::VisibleEdit($main); Type-Text $e 'my cat.'; $new = Marks-Soon '3-6'
+  Cmd $main 13; $e = [Q]::VisibleEdit($main)
+  Check 'J: they follow a tab change' "$first, $new, $($e -eq $one) $(Marks-Soon '0-3 8-11')" '0-3 8-11, 3-6, True 0-3 8-11'
+  Set-Doc 'cat cat dog cat.'; Set-Sel 8
+  Key (Box $dlg) 0x48 $CTRL; $dlg = Top-Dlg 'Replace'
+  Check 'J: Replace has them too' (Marks-Soon '0-3 4-7 12-15') '0-3 4-7 12-15'
+  Cmd $main 44; $light = Marks-Soon '0-3 4-7 12-15' $e $ORANGE_LIGHT; Cmd $main 44
+  Check 'J: light mode has its own color' $light '0-3 4-7 12-15'
+  Cmd $main 69; $mica = Marks-Soon '0-3 4-7 12-15'; Cmd $main 68
+  Check 'J: they show with the Mica backdrop' $mica '0-3 4-7 12-15'
+  Set-Sel 0 3; $with = "$(Marks-Soon '4-7 12-15') [$(Marks $e $BLUE)]"
+  Click-Ctrl $dlg $IDCANCEL
+  Check 'J: they go with the dialog, and the marks of the selected word come back' "$with, [$(Marks-Soon '')] $(Marks-Soon '4-7 12-15' $e $BLUE)" '4-7 12-15 [], [] 4-7 12-15'
+
+  # K. The status bar and the line of the dialog.
+  function Ln { if ((Text $status) -match 'Ln \d+, Col \d+') { $Matches[0] } else { Text $status } }
+  Set-Doc "cat dog$([char]13)$([char]10)dog cat."; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND; Set-Ctrl $dlg $IDC_FIND_TEXT 'dog'
+  Key (Box $dlg) $ENTER; $at = Ln; Key (Box $dlg) $ENTER
+  Check 'K: Ln, Col is the place of the match, with the focus in Find' "$at; $(Ln)" 'Ln 1, Col 8; Ln 2, Col 4'
+  Key (Box $dlg) $ENTER; $note = "1 of 2 $([char]0xB7) Found next from the top"; $said = Status-Soon $note
+  $x, $y = [int[]]((At $e 2) -split ','); $click = [IntPtr]((($y + 3) -shl 16) -bor $x)
+  [Q]::SendMessageW($e, 0x201, [IntPtr]1, $click) | Out-Null; [Q]::SendMessageW($e, 0x202, [IntPtr]::Zero, $click) | Out-Null; Cmd $main $IDM_FIND
+  Check 'K: "Found next from the top" goes when the user comes back from the editor' "$said; $(Status-Soon '1 of 2')" "$note; 1 of 2"
+
+  # L. No key waits for the search: the longest answer of the window while a slow search runs
+  # and 300,000 marks move.
+  function Longest($ms, $do) { $t = [Diagnostics.Stopwatch]::StartNew(); $most = 0; $i = 0; while ($t.ElapsedMilliseconds -lt $ms) { $a = $t.ElapsedMilliseconds; & $do ($i++); $most = [Math]::Max($most, $t.ElapsedMilliseconds - $a) }; $most }
+  Set-Sel 0 -1; [Q]::SendMessageW($e, 0xC2, [IntPtr]1, 'cat dog ' * 230000) | Out-Null # 1.8 million characters
+  Click-Ctrl $dlg $IDC_MODE_REGEX; Click-Ctrl $dlg $IDC_WHOLE_WORD
+  $slow = Longest 2500 { param($i) if ($i % 40 -eq 0) { [Q]::SendMessageW((Box $dlg), 0x0C, [IntPtr]::Zero, "([a-z ]+)+$($i)$") | Out-Null }; [Q]::SendMessageW($main, 0, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 5 }
+  Check "L: the window answers while a slow regex searches ($slow ms)" ($slow -lt 250) $true
+  Click-Ctrl $dlg $IDC_MODE_NORMAL; Click-Ctrl $dlg $IDC_WHOLE_WORD; Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; $line = Status-Soon '1 of 230000'
+  $step = Longest 1500 { param($i) [Q]::SendMessageW($e, 0xB6, [IntPtr]::Zero, [IntPtr]1) | Out-Null; [Mk]::UpdateWindow($e) | Out-Null }
+  Check "L: a scroll step in $line does not wait ($step ms)" "$line $($step -lt 100)" '1 of 230000 True'
+  Click-Ctrl $dlg $IDCANCEL
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 200

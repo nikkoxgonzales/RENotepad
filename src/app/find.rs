@@ -4,7 +4,7 @@ use crate::dialogs::{COMBOBOX, STATIC};
 use crate::settings::FIND_HISTORY_MAX;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, VK_F3};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -19,10 +19,15 @@ const SS_ENDELLIPSIS: u32 = 0x4000;
 const CBN_SELCHANGE: u32 = 1;
 const CBN_EDITCHANGE: u32 = 5;
 
-/// The line of the dialog says "3 of 12" while the user types. A worker counts, so that the
-/// keys never wait, and only after a pause. This number belongs to the last thing that the
-/// user did: a worker with an older one ends, and its answer does not count.
+/// The line of the dialog says "3 of 12" while the user types, and the editor marks the
+/// matches (marks.rs). One worker does both, so that the keys never wait, and only after a
+/// pause. This number belongs to the last thing that the user did: a worker with an older
+/// one ends, and its answer does not count.
 static COUNTING: AtomicU64 = AtomicU64::new(0);
+/// The workers that run. A worker cannot end in the middle of one slow step of a regex, so
+/// no more than two run side by side: each has a copy of the text.
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+const MOST_WORKERS: usize = 2;
 const PLACE_TIMER: usize = 1;
 const PLACE_PAUSE_MS: u32 = 150;
 /// To the dialog: LPARAM = Box<Counted>.
@@ -71,7 +76,8 @@ unsafe fn move_to(h: HWND, (x, y): (i32, i32)) {
 
 struct Counted {
     id: u64,
-    place: Result<Option<text::Place>, String>,
+    ask: marks::Asked,
+    found: Result<Option<text::Found>, String>,
 }
 
 /// The longest text, in characters, that is counted while the user types. Measured on
@@ -81,16 +87,17 @@ fn place_limit(mode: text::SearchMode) -> usize {
     if mode == text::SearchMode::Regex { 2 << 20 } else { 16 << 20 }
 }
 
-/// Count again after a pause. A count that runs ends.
-unsafe fn count_soon(dlg: HWND) {
+/// Look for the matches again after a pause. A search that runs ends.
+pub(super) fn search_again(dlg: HWND) {
     COUNTING.fetch_add(1, Relaxed);
-    SetTimer(dlg, PLACE_TIMER, PLACE_PAUSE_MS, None);
+    unsafe { SetTimer(dlg, PLACE_TIMER, PLACE_PAUSE_MS, None) };
 }
 
-/// The line of the dialog says something final: no count writes over it.
-unsafe fn stop_counting(dlg: HWND) {
-    COUNTING.fetch_add(1, Relaxed);
-    KillTimer(dlg, PLACE_TIMER);
+/// The user did something in the dialog: the same, and the line shows the count.
+fn count_soon(dlg: HWND) {
+    let a = app();
+    (a.find_asked, a.find_line_done) = (true, false);
+    search_again(dlg);
 }
 
 fn push_history(list: &mut Vec<String>, item: &str) {
@@ -177,7 +184,7 @@ impl App {
     }
 
     /// The range of "In selection", while it still fits the text.
-    fn kept_range(&self) -> Option<(usize, usize)> {
+    pub(super) fn kept_range(&self) -> Option<(usize, usize)> {
         let d = self.doc();
         self.find_range.filter(|r| (r.tab, r.rev) == (d.session_id, d.rev)).map(|r| r.at)
     }
@@ -237,9 +244,10 @@ impl App {
         self.settings.search_direction != text::Direction::Up
     }
 
+    /// An answer of a command: no count writes over it.
     pub(super) fn set_find_status(&mut self, msg: &str) {
         if !self.find_dlg.is_null() {
-            unsafe { stop_counting(self.find_dlg) };
+            self.find_line_done = true;
             self.set_dialog_line(msg);
         }
         self.set_message(msg);
@@ -249,29 +257,47 @@ impl App {
         dialogs::set_text(unsafe { GetDlgItem(self.find_dlg, IDC_FIND_STATUS as i32) }, msg);
     }
 
-    /// PLACE_TIMER: give the text to a worker, which counts the matches.
+    /// PLACE_TIMER: give the text to a worker, which finds the matches.
     fn count_place(&mut self) {
         let dlg = self.find_dlg;
+        if WORKERS.load(Relaxed) >= MOST_WORKERS {
+            return search_again(dlg); // the old ones end soon
+        }
+        let id = COUNTING.fetch_add(1, Relaxed) + 1;
         unsafe {
-            stop_counting(dlg);
+            KillTimer(dlg, PLACE_TIMER);
             read_find_dialog(dlg);
         }
+        // Only an action in the dialog sets the range of "In selection". After an edit the
+        // user can still select another one.
+        if std::mem::take(&mut self.find_asked) {
+            self.search_range();
+        }
+        let ask = self.marks_ask();
+        self.marks.asked = Some(ask);
         let edit = self.pane_edit();
         let limit = place_limit(self.settings.search_mode);
         let shown = self.preview().is_null() && self.table_view().is_null() && self.gate().is_null();
         if self.settings.search.is_empty() || !shown || unsafe { GetWindowTextLengthW(edit) } as usize > limit {
-            return self.set_dialog_line(self.find_note);
+            self.set_marks(ask, Vec::new());
+            if !self.find_line_done {
+                self.set_dialog_line(self.find_note);
+            }
+            return;
         }
         let content = with_edit_text(edit, <[u16]>::to_vec);
-        let (range, down) = (self.search_range(), self.search_down());
+        let (range, down) = (ask.range, self.search_down());
         let sel = search_from(dialogs::edit_sel(edit), content.len(), range, down);
         let (pat, opts) = (self.settings.search.clone(), self.search_opts());
-        let (id, dlg) = (COUNTING.load(Relaxed), dlg as usize);
+        let dlg = dlg as usize;
+        WORKERS.fetch_add(1, Relaxed);
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
-            // A regex can take much longer than the measured ones: then the line says nothing.
-            let place = text::place(&content, &pat, sel, down, opts, range, &|| COUNTING.load(Relaxed) == id && start.elapsed().as_secs() < 2);
-            let p = Box::into_raw(Box::new(Counted { id, place }));
+            // A regex can take much longer than the measured ones: then the line says nothing,
+            // and the editor marks nothing.
+            let found = text::find_all(&content, &pat, sel, down, opts, range, &|| COUNTING.load(Relaxed) == id && start.elapsed().as_secs() < 2);
+            WORKERS.fetch_sub(1, Relaxed);
+            let p = Box::into_raw(Box::new(Counted { id, ask, found }));
             unsafe {
                 if PostMessageW(dlg as HWND, WM_FIND_PLACE, 0, p as isize) == 0 {
                     drop(Box::from_raw(p));
@@ -280,12 +306,21 @@ impl App {
         });
     }
 
-    /// WM_FIND_PLACE: "3 of 12", and what the search said.
-    fn show_place(&self, counted: Counted) {
-        if counted.id != COUNTING.load(Relaxed) {
+    /// WM_FIND_PLACE: the marks, "3 of 12", and what the search said.
+    fn show_found(&mut self, counted: Counted) {
+        if counted.id != COUNTING.load(Relaxed) || self.docs.is_empty() {
             return;
         }
-        let line = match counted.place {
+        let (place, hits) = match counted.found {
+            Ok(Some(f)) => (Ok(Some(f.place)), f.hits),
+            Ok(None) => (Ok(None), Vec::new()),
+            Err(err) => (Err(err), Vec::new()),
+        };
+        self.set_marks(counted.ask, hits);
+        if self.find_line_done {
+            return;
+        }
+        let line = match place {
             Ok(None) => String::new(),
             Ok(Some(text::Place { at: Some(n), count })) => crate::i18n::tr().find_place.replace("{n}", &n.to_string()).replace("{count}", &count.to_string()),
             Ok(Some(text::Place { at: None, count })) => format_match_count(count),
@@ -363,11 +398,9 @@ impl App {
                 self.set_message(msg);
                 if !self.find_dlg.is_null() {
                     self.find_note = msg;
-                    unsafe {
-                        count_soon(self.find_dlg);
-                        // Posted: a second pane gets its selection only after this.
-                        PostMessageW(self.find_dlg, WM_FIND_CLEAR, 0, 0);
-                    }
+                    count_soon(self.find_dlg);
+                    // Posted: a second pane gets its selection only after this.
+                    unsafe { PostMessageW(self.find_dlg, WM_FIND_CLEAR, 0, 0) };
                 }
                 // Without the focus the editor has no caret, and nothing tells that it moved.
                 self.update_status();
@@ -550,7 +583,9 @@ impl App {
                 // The other dialog opens where this one is.
                 let r = window_rect(self.find_dlg);
                 at = at.or(Some((r.left, r.top)));
+                self.marks.keep = true;
                 DestroyWindow(self.find_dlg);
+                self.marks.keep = false;
             }
             self.find_is_replace = replace;
             let tpl = find_template(replace).build();
@@ -865,7 +900,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             1
         }
         WM_FIND_PLACE => {
-            app().show_place(*Box::from_raw(lparam as *mut Counted));
+            app().show_found(*Box::from_raw(lparam as *mut Counted));
             1
         }
         WM_CLOSE => {
@@ -874,9 +909,11 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             1
         }
         WM_DESTROY => {
-            stop_counting(dlg);
+            COUNTING.fetch_add(1, Relaxed);
+            KillTimer(dlg, PLACE_TIMER);
             app().find_note = "";
             app().find_dlg = std::ptr::null_mut();
+            app().drop_marks();
             0
         }
         WM_CTLCOLORSTATIC

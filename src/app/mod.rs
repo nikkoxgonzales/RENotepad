@@ -9,6 +9,7 @@ pub use find::find_key;
 mod folder;
 mod hint;
 mod keep;
+pub(crate) mod marks;
 use hint::{HINT_RETRY_TIMER, HINT_TIMER, WM_HINT_TEST, WM_WORDS_READ};
 mod paint;
 mod panes;
@@ -557,6 +558,12 @@ pub struct App {
     find_pos: Option<(i32, i32)>,
     /// What the last search said ("Found next from the top"), for the line of the dialog.
     find_note: &'static str,
+    /// The line of the dialog has an answer ("5 matches") that no count writes over.
+    find_line_done: bool,
+    /// The next count is for an action in the dialog, not for a change in the editor.
+    find_asked: bool,
+    /// The matches that the editor marks while Find or Replace is open.
+    marks: marks::Marks,
     font: HFONT,
     dpi: u32,
     pub settings: Settings,
@@ -702,6 +709,9 @@ impl App {
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_line_done: false,
+            find_asked: false,
+            marks: marks::Marks::default(),
             find_range: None,
             find_pos: None,
             font: std::ptr::null_mut(),
@@ -826,6 +836,9 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             find_is_replace: false,
             in_selection: false,
             find_note: "",
+            find_line_done: false,
+            find_asked: false,
+            marks: marks::Marks::default(),
             find_range: None,
             find_pos: None,
             font: std::ptr::null_mut(),
@@ -3131,6 +3144,7 @@ impl App {
     }
 
     pub fn update_status(&mut self) {
+        self.sync_marks();
         if !self.settings.status_bar || self.docs.is_empty() {
             return;
         }
@@ -3540,8 +3554,10 @@ impl App {
             }
             undo::diff(&d.shadow, t)
         }) else {
+            self.marks.edited(d.session_id, d.rev, None);
             return;
         };
+        self.marks.edited(d.session_id, d.rev, Some(&c));
         // Adjust against the old text, then apply. With no bookmarks the
         // adjustment returns at once and no newline scan runs.
         d.bookmarks.adjust_for_edit_at(&d.shadow, c.pos, &c.removed, &c.inserted);
@@ -7786,6 +7802,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                     if a.arrows_for(hwnd) {
                         a.paint_arrows(hwnd, wparam as HDC, &rc);
                     }
+                    a.paint_marks(hwnd, wparam as HDC, &rc);
                     a.paint_hint(hwnd, wparam as HDC);
                     a.paint_brackets(hwnd, wparam as HDC);
                     return r;
@@ -7820,6 +7837,7 @@ unsafe fn edit_layers(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 if a.arrows_for(hwnd) {
                     a.paint_arrows(hwnd, wparam as HDC, &rc);
                 }
+                a.paint_marks(hwnd, wparam as HDC, &rc);
                 a.paint_hint(hwnd, wparam as HDC);
                 return r;
             }
