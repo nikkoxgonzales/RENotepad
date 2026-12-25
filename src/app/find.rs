@@ -369,6 +369,8 @@ impl App {
                         PostMessageW(self.find_dlg, WM_FIND_CLEAR, 0, 0);
                     }
                 }
+                // Without the focus the editor has no caret, and nothing tells that it moved.
+                self.update_status();
                 true
             }
             Ok(None) => {
@@ -506,6 +508,7 @@ impl App {
             SendMessageW(e, WM_SETREDRAW, 1, 0);
             InvalidateRect(e, std::ptr::null(), 1);
         }
+        self.update_status();
         let msg = format_replaced_count(n);
         self.set_find_status(&msg);
     }

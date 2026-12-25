@@ -2968,11 +2968,11 @@ impl App {
         }
     }
 
-    /// (Ln, Col) of the caret, 1-based. Col counts a tab to the next tab
+    /// (Ln, Col) of the caret in the pane that has the focus, 1-based. Col counts a tab to the next tab
     /// stop, as the editor draws it (Settings › Tab width).
     fn caret(&self) -> (usize, usize) {
         unsafe {
-            let e = self.edit();
+            let e = self.pane_edit();
             let idx = SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize;
             let line = SendMessageW(e, EM_FILELINEFROMCHAR, idx, 0) as usize;
             let start = SendMessageW(e, EM_FILELINEINDEX, line, 0) as usize;
@@ -3117,11 +3117,11 @@ impl App {
     /// (selected, total) characters, a CRLF line break counting as one.
     fn char_counts(&self) -> (usize, usize) {
         unsafe {
-            let e = self.edit();
+            let e = self.pane_edit();
             let len = GetWindowTextLengthW(e).max(0) as usize;
             let crlf = SendMessageW(e, EM_GETENDOFLINE, 0, 0) as usize == EC_ENDOFLINE_CRLF;
             let line_of = |i: usize| SendMessageW(e, EM_FILELINEFROMCHAR, i, 0).max(0) as usize;
-            let (s, end) = self.sel();
+            let (s, end) = dialogs::edit_sel(e);
             if !crlf {
                 return (end - s, len);
             }
@@ -7071,7 +7071,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as u32;
             let from = lparam as HWND;
             // Null = a menu or accelerator command (a tab with no preview has a null one too).
-            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { if code == EN_SETFOCUS { SECOND_PANE.with(|s| s.set(true)); } a.invalidate_split_panes(); } return 0; }
+            if !from.is_null() && !a.split_clone_edit.is_null() && from == a.split_clone_edit { if code == EN_CHANGE && !a.split_syncing { a.sync_split_edit(true); } else if code == EN_SETFOCUS || code == EN_KILLFOCUS { if code == EN_SETFOCUS { SECOND_PANE.with(|s| s.set(true)); a.update_status(); } a.invalidate_split_panes(); } return 0; }
             if !from.is_null() && a.docs.iter().any(|d| d.edit == from || d.preview == from) {
                 if code == EN_SETFOCUS && a.view_split.is_multi() {
                     if let Some(tab_idx) = a.docs.iter().position(|d| d.edit == from) {
@@ -7084,6 +7084,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 if code == EN_SETFOCUS && a.view_split.is_same_doc() {
                     SECOND_PANE.with(|s| s.set(false));
+                    a.update_status();
                     a.invalidate_split_panes();
                 }
                 if lparam as HWND == a.edit() {
@@ -7476,6 +7477,8 @@ unsafe extern "system" fn caret_event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_o
                 a.doc_mut().hist.caret_moved(caret);
                 a.update_brackets();
                 a.fit_scrollbars(); // typing past the edge scrolls sideways
+            } else if !hwnd.is_null() && hwnd == a.split_clone_edit {
+                a.update_status();
             }
         }
     }
