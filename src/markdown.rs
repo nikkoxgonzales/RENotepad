@@ -762,7 +762,15 @@ impl<'a> Writer<'a> {
     /// line's shaded right edge identically regardless of CJK/fallback glyph
     /// metrics, while display-column wrapping keeps text inside the box.
     fn code_block(&mut self, code: &str, lang: &str) {
-        let code = code.replace("\r\n", "\n").replace('\t', "    ");
+        let code = code.replace("\r\n", "\n");
+        // A tab shows as 4 columns. Its first and last are no-break spaces, so a
+        // copy can make it a tab again (preview::copy).
+        let mut nbsp = Vec::new();
+        for (k, (i, _)) in code.match_indices('\t').enumerate() {
+            let at = i + k * 3;
+            nbsp.extend([at, at + 3]);
+        }
+        let code = code.replace('\t', "    ");
         let code = code.strip_suffix('\n').unwrap_or(&code);
         self.end();
         self.block(0);
@@ -771,19 +779,20 @@ impl<'a> Writer<'a> {
         let cols = ((avail / self.opts.code_char.max(50.0)) as usize).saturating_sub(1).max(12);
         let text_cols = cols - 4;
         // Cut the spans into box lines of at most text_cols display columns.
-        let mut lines: Vec<Vec<(Option<u8>, &str)>> = vec![Vec::new()];
+        // A line that the box wrapped says so: it is no line of the code.
+        let mut lines: Vec<(bool, Vec<(Option<u8>, &str)>)> = vec![(false, Vec::new())];
         let mut used = 0;
         for (role, piece) in highlight::spans(lang, code) {
             for (k, part) in piece.split('\n').enumerate() {
                 if k > 0 {
-                    lines.push(Vec::new());
+                    lines.push((false, Vec::new()));
                     used = 0;
                 }
                 let mut rest = part;
                 while !rest.is_empty() {
                     let first_w = rest.chars().next().map_or(0, char_display_width);
                     if used > 0 && used + first_w > text_cols {
-                        lines.push(Vec::new());
+                        lines.push((true, Vec::new()));
                         used = 0;
                     }
                     let mut take = 0;
@@ -799,7 +808,7 @@ impl<'a> Writer<'a> {
                     let (head, tail) = rest.split_at(take);
                     used += take_w;
                     if let Some(l) = lines.last_mut() {
-                        l.push((role, head));
+                        l.1.push((role, head));
                     }
                     rest = tail;
                 }
@@ -811,16 +820,25 @@ impl<'a> Writer<'a> {
         self.flush();
         let blank = "\\tab\\u160?";
         self.out.push_str(blank);
-        for line in &lines {
-            self.out.push_str("\\line   ");
+        // The padding, the wrap mark and the tabs are what preview::copy reads
+        // to give back the code: change both together.
+        for (wrapped, line) in &lines {
+            self.out.push_str(if *wrapped { "\\line \\u160? " } else { "\\line   " });
             for (role, s) in line {
-                match role {
-                    Some(r) => {
-                        self.out.push_str(&format!("{{\\cf{} ", SYNTAX + r));
-                        escape(&mut self.out, s);
-                        self.out.push('}');
-                    }
-                    None => escape(&mut self.out, s),
+                if let Some(r) = role {
+                    self.out.push_str(&format!("{{\\cf{} ", SYNTAX + r));
+                }
+                // The pieces are slices of `code`.
+                let at = s.as_ptr() as usize - code.as_ptr() as usize;
+                let mut from = 0;
+                for p in &nbsp[nbsp.partition_point(|&p| p < at)..nbsp.partition_point(|&p| p < at + s.len())] {
+                    escape(&mut self.out, &s[from..p - at]);
+                    self.out.push_str("\\u160?");
+                    from = p - at + 1;
+                }
+                escape(&mut self.out, &s[from..]);
+                if role.is_some() {
+                    self.out.push('}');
                 }
             }
             // Right-aligned tab + NBSP extends the highlight to the exact same right edge
@@ -2355,7 +2373,7 @@ Shown text
     #[test]
     fn a_long_code_line_wraps_inside_the_box() {
         let r = rtf(&format!("```\n{}\n```", "x".repeat(100)));
-        assert!(r.contains(&format!("\\line   {}\\tab\\u160?\\line   {}\\tab\\u160?", "x".repeat(76), "x".repeat(24))), "{r}");
+        assert!(r.contains(&format!("\\line   {}\\tab\\u160?\\line \\u160? {}\\tab\\u160?", "x".repeat(76), "x".repeat(24))), "{r}");
     }
 
     #[test]

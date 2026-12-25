@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_DOWN,
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_INSERT, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, PathCompactPathExW, SetWindowSubclass, HDROP};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -8039,6 +8039,12 @@ fn preview_text_rect(mut rc: RECT, pad: i32, max_w: i32) -> RECT {
 unsafe extern "system" fn preview_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
         PostMessageW(GetParent(hwnd), WM_COMMAND, IDM_PREVIEW as usize, 0);
+        return 0;
+    }
+    // The control copies on Ctrl+C and Ctrl+Insert by itself, without WM_COPY.
+    let down = |k: u16| GetKeyState(k as i32) < 0;
+    let copy_key = msg == WM_KEYDOWN && matches!(wparam as u16, VK_C | VK_INSERT) && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU);
+    if (msg == WM_COPY || copy_key) && preview::copy_code(hwnd) {
         return 0;
     }
     if msg == WM_NCDESTROY {
