@@ -140,6 +140,8 @@ function Same($label) {
   Start-Sleep -Milliseconds 250
   $pb = [Px]::Grab($e)
   $n = [Px]::Diff($pa, $pb)
+  # The caret can be on in one picture and off in the other: look again for one blink.
+  for ($i = 0; $n -ne 0 -and $i -lt 14; $i++) { Start-Sleep -Milliseconds 90; $pb = [Px]::Grab($e); $n = [Px]::Diff($pa, $pb) }
   if ($n -ne 0) { "  differing box in the editor: $([Px]::Box($pa, $pb, [Px]::Width))" }
   Check $label $n 0
 }

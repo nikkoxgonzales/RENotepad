@@ -34,6 +34,10 @@ public sealed class GateJob : IDisposable {
   [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int i);
   /// The frames that the desktop shows in a second, measured over 12 frames.
   public static double FrameRate() { DwmFlush(); var t = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 12; i++) DwmFlush(); return 12 / t.Elapsed.TotalSeconds; }
+  [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
+  /// Keep a display that is on from going off (CONTINUOUS | DISPLAY | SYSTEM), or give that
+  /// back. It is no setting: it ends with this process too. Call both on the same thread.
+  public static void Awake(bool on) { SetThreadExecutionState(on ? 0x80000003u : 0x80000000u); }
   /// The refresh rate that the display is set to.
   public static int RefreshRate() { IntPtr dc = GetDC(IntPtr.Zero); int r = GetDeviceCaps(dc, 116); ReleaseDC(IntPtr.Zero, dc); return r; }
 
