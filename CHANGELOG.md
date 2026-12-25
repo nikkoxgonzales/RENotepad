@@ -2,6 +2,21 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-26 — 0.30.0:
+  - **Find and Replace work as you know them from other editors**:
+    - **The whole file is searched**: the new direction *All* is the default. The search goes down, and then on from the top. *Up* and *Down* are still there, and Replace has all three too.
+    - **Type over the old text**: `Ctrl+F` and `Ctrl+H` highlight the last search text, so you do not have to delete it first.
+    - **Every match on the screen is marked** while Find or Replace is open. The marks follow the search text, the options, your edits and both panes of a file.
+    - **"3 of 12"**: while you type, you see the place and the number of the matches.
+    - **Whole word**: a new box, in all three search modes.
+    - **"Cannot find" is no longer a box that you must close.** It is a line in the window, or in the status bar.
+    - **In selection** also limits Find next and Replace, and it remembers the part that you selected.
+    - **The window moves out of the way** of a match, and opens where you last dragged it.
+    - **More keys**: `Shift+Enter` searches the other way. `F3` and `Shift+F3` take the text that is in the box. `Ctrl+F` and `Ctrl+H` switch between Find and Replace (#56 — idea by @dareps).
+    - **The status bar** shows the line and column of the match, and those of the second pane while you work in it.
+  - **Fixes**:
+    - **Replace with a regular expression** such as `^b` no longer replaces in the middle of a line, and Find next with `x*` goes on from the end of the file.
+    - **Uninstall** waits for a shortcut that another program has open. If a shortcut stays, it tells you which one.
 - 2026-12-25 — 0.29.1:
   - **Fixes**:
     - **Doubled window buttons**: with the Mica or Acrylic backdrop, the minimize, maximize and close buttons no longer look doubled. Thanks @z836454898 (#149).

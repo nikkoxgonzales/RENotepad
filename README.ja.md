@@ -13,7 +13,7 @@
 [![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#install)
 [![Rust で開発](https://img.shields.io/badge/%E9%96%8B%E7%99%BA%E8%A8%80%E8%AA%9E-Rust-B7410E?style=flat)](README.md#build-from-source)
 
-**3 MB** · 1 つのファイル · **AI なし** · **アカウント不要** · **利用状況の収集なし**
+**6 MB** · 1 つのファイル · **AI なし** · **アカウント不要** · **利用状況の収集なし**
 
 [**ダウンロード**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [主な機能](#features) ·

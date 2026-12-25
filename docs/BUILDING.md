@@ -45,7 +45,7 @@ pwsh tests/ui/installer.ps1                 # install and uninstall
 
 ## Architecture
 
-RE:Notepad is written from scratch in Rust, directly on Win32 and GDI (`windows-sys`). It has no Electron, WebView or XAML. The result is one exe of about 3 MB that needs no other DLL than those of Windows.
+RE:Notepad is written from scratch in Rust, directly on Win32 and GDI (`windows-sys`). It has no Electron, WebView or XAML. The result is one exe of about 6 MB that needs no other DLL than those of Windows.
 
 The core follows [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md), a description of what `notepad.exe` of Windows 10 22H2 (10.0.19041.5856) does. The description comes from reverse engineering. The code does not: it contains no Microsoft source or binary code.
 

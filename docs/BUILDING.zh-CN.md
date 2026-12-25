@@ -47,7 +47,7 @@ pwsh tests/ui/installer.ps1                 # 安装与卸载
 
 ## 架构
 
-RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`），不含 Electron、WebView 或 XAML。最终得到一个约 3 MB 的可执行文件，除 Windows 自带的 DLL 外不需要其他 DLL。
+RE:Notepad 使用 Rust 从零编写，直接基于 Win32 与 GDI（`windows-sys`），不含 Electron、WebView 或 XAML。最终得到一个约 6 MB 的可执行文件，除 Windows 自带的 DLL 外不需要其他 DLL。
 
 核心行为遵循 [WIN10-NOTEPAD-SPEC.md](WIN10-NOTEPAD-SPEC.md)（英文），该文档描述了 Windows 10 22H2 的 `notepad.exe`（10.0.19041.5856）的行为。文档来自逆向分析，代码则不是：其中不包含任何 Microsoft 源码或二进制代码。
 

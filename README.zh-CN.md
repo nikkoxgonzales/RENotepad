@@ -13,7 +13,7 @@
 [![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat)](#下载)
 [![使用 Rust 开发](https://img.shields.io/badge/%E5%BC%80%E5%8F%91%E8%AF%AD%E8%A8%80-Rust-B7410E?style=flat)](#从源码构建)
 
-**3 MB** · 单个文件 · **无 AI** · **无账户** · **无遥测**
+**6 MB** · 单个文件 · **无 AI** · **无账户** · **无遥测**
 
 [**下载**](https://github.com/nikkoxgonzales/RENotepad/releases/latest) ·
 [功能特性](#功能特性) ·
@@ -80,7 +80,7 @@ irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.ps1 
 | 界面语言 | English、简体中文、日本語、Deutsch、Español、Português (Brasil) | 多种 | 多种 |
 | AI 写作工具 | 无 | | ✓（[需要账户](https://support.microsoft.com/en-us/windows/enhance-your-writing-with-ai-in-notepad-4088b954-c97b-46dc-813f-959be01746d5)） |
 | 更新 | 在应用内，或手动 | Windows | Microsoft Store |
-| 体积 | 单个可执行文件，约 3 MB | Windows 的一部分 | 商店应用 |
+| 体积 | 单个可执行文件，约 6 MB | Windows 的一部分 | 商店应用 |
 
 Windows 11 记事本经常变化。此表是我们在 2026 年 12 月所了解的情况。
 
@@ -89,7 +89,8 @@ Windows 11 记事本经常变化。此表是我们在 2026 年 12 月所了解�
 包含每项设置与文件类型的完整列表见 [docs/FEATURES.zh-CN.md](docs/FEATURES.zh-CN.md)。
 
 **编辑**
-- 多步撤销与重做、支持正则表达式的查找与替换、书签，以及行操作（排序、移除重复行、清除行尾空格）。
+- 多步撤销与重做、查找与替换、书签，以及行操作（排序、移除重复行、清除行尾空格）。
+- 查找时标记每个匹配项，并支持正则表达式。
 - 20 多种配置与编程语言的语法高亮，深色与浅色均可用。
 - 制表符宽度可选 2、4 或 8，可用空格或制表符缩进，并支持 [`.editorconfig`](docs/FEATURES.zh-CN.md#editorconfig)。
 - 显示空白字符、保存时清除行尾空白、格式化 JSON。
