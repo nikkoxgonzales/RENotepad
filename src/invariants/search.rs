@@ -9,7 +9,7 @@ const LETTERS: &[&str] = &["a", "b", "ab", "ba", "aa", "c", " ", "1", "\r\n"];
 const PATTERNS: [&str; 5] = ["a", "ab", "aa", "b", "aba"];
 
 fn opts(mode: SearchMode) -> SearchOpts {
-    SearchOpts { match_case: true, wrap: false, mode, dot_matches_newline: false }
+    SearchOpts { match_case: true, wrap: false, mode, dot_matches_newline: false, whole_word: false }
 }
 
 /// Judge: `match_indices` and `replace` of the standard library.
@@ -126,7 +126,7 @@ fn prop_a_regex_knows_the_line_ends_of_each_file() {
                 same("find in files", &file_search::locate(&q, &t, rows(&t[..s]).len(), nth, ends.len()), &Some((s, s + 1)))?;
             }
             same("no file match", &file_search::locate(&q, &t, 1, 0, 0).is_none(), &ends.is_empty())?;
-            same("replace", &text::replace_selection_with_mode(&w("ab"), "a.$", "x", opts(SearchMode::Regex))?, &Some(w("x")))?;
+            same("replace", &text::replace_selection_with_mode(&w("ab"), (0, 2), "a.$", "x", opts(SearchMode::Regex))?, &Some(w("x")))?;
         }
         Ok(())
     });
@@ -248,6 +248,102 @@ fn prop_a_regex_that_leaves_the_selection_ends_fast() {
         // The goal is 0.2 s on the dev PC. The rest is for a slow build machine.
         assert!(cfg!(debug_assertions) || counted.as_millis() < 1500, "{pat} in {chars}: {counted:?}");
     }
+}
+
+/// Bug 8: Find next with a pattern that matches nothing at all, such as x*, stayed at the
+/// end of the text and never went on from the top.
+#[test]
+fn prop_find_next_with_an_empty_match_moves_on() {
+    check(0x9005_0000, 500, &["a", "b", " "], 8, 1, |c| {
+        let t = c.units();
+        let at = c.pos(0, &t);
+        if t.is_empty() {
+            return Ok(());
+        }
+        let Some(h) = text::find_with_mode(&t, "x*", (at, at), true, SearchOpts { wrap: true, ..opts(SearchMode::Regex) })? else { return Err("not found".into()) };
+        ensure!(h.start != at, "the caret stays at {at} of {}", t.len());
+        Ok(())
+    });
+}
+
+/// Bug 9: Replace looked at the selected text alone. A pattern that looks at the text
+/// beside it (^ or \B) then replaced a wrong place, or never replaced.
+#[test]
+fn prop_replace_changes_what_find_selects_and_nothing_else() {
+    check(0x9006_0000, 500, &["a", "b", " ", "\n"], 8, 0, |c| {
+        let t = c.units();
+        for pat in ["^b", "\\Bb"] {
+            let hits: Vec<usize> = regex_lite::RegexBuilder::new(pat).multi_line(true).build().unwrap().find_iter(&c.text()).map(|m| m.end() - 1).collect();
+            for i in (0..t.len()).filter(|&i| t[i] == 98) {
+                let changes = text::replace_selection_with_mode(&t, (i, i + 1), pat, "x", opts(SearchMode::Regex))?.is_some();
+                same(&format!("{pat} at {i}"), &changes, &hits.contains(&i))?;
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Judge: try each place, one by one, and look at the letter on each side. Find next,
+/// Find previous, Count, Replace and Replace all give the same whole words in each mode.
+#[test]
+fn prop_whole_word_takes_the_words_that_stand_alone() {
+    const TEXT: &[&str] = &["a", "b", "ab", "_", "1", " ", ".", "\u{E9}", "\u{4E2D}", "\u{1F600}", "\r\n"];
+    const WORDS: [&str; 6] = ["a", "ab", "\u{E9}", "a.", ".a", "\u{4E2D}"];
+    let letter = |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric());
+    check(0x2012_0000, 3000, TEXT, 16, 3, |c| {
+        let (text, t) = (c.text(), c.units());
+        let word = WORDS[c.n(0) % WORDS.len()];
+        let edge = |i: usize| !(letter(text[..i].chars().next_back()) && letter(text[i..].chars().next()));
+        let unit = |b: usize| w(&text[..b]).len();
+        let (mut want, mut parts) = (Vec::new(), Vec::new());
+        for (i, m) in text.match_indices(word) {
+            let e = i + m.len();
+            if edge(i) && edge(e) { &mut want } else { &mut parts }.push((unit(i), unit(e)));
+        }
+        for (mode, pat) in [(SearchMode::Normal, word.to_string()), (SearchMode::Extended, word.to_string()), (SearchMode::Regex, word.replace('.', "\\."))] {
+            let o = SearchOpts { whole_word: true, ..opts(mode) };
+            same("count", &text::count_matches(&t, &pat, o, None)?, &want.len())?;
+            let (s, e) = c.sel(&t);
+            let in_sel = want.iter().filter(|m| s <= m.0 && m.1 <= e).count();
+            same("count in the selection", &text::count_matches(&t, &pat, o, Some((s, e)))?, &in_sel)?;
+            let mut out = t.clone();
+            for &(s, e) in want.iter().rev() {
+                out.splice(s..e, w("<>"));
+            }
+            same("replace all", &text::replace_all_with_mode(&t, &pat, "<>", o, None)?, &(out, want.len()))?;
+            for down in [true, false] {
+                let (mut sel, mut got) = (if down { (0, 0) } else { (t.len(), t.len()) }, Vec::new());
+                while let Some(h) = text::find_with_mode(&t, &pat, sel, down, o)? {
+                    sel = (h.start, h.start + h.len);
+                    got.push(sel);
+                }
+                if !down {
+                    got.reverse();
+                }
+                same(&format!("find in {mode:?}, down {down}"), &got, &want)?;
+            }
+            for (places, is) in [(&want, true), (&parts, false)] {
+                for &p in places {
+                    same("replace", &text::replace_selection_with_mode(&t, p, &pat, "", o)?.is_some(), &is)?;
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// With Whole word, a choice of the regex takes the word that stands alone.
+#[test]
+fn a_whole_word_regex_tries_each_choice() {
+    let o = SearchOpts { whole_word: true, ..opts(SearchMode::Regex) };
+    let count = |t: &str, pat: &str| text::count_matches(&w(t), pat, o, None);
+    assert_eq!(count("foobar foo xfoo", "foo|foobar"), Ok(2));
+    let (out, n) = text::replace_all_with_mode(&w("ab abc"), "(a)(b)", "$2$1", o, None).unwrap();
+    assert_eq!((String::from_utf16_lossy(&out).as_str(), n), ("ba abc", 1));
+    // The error of the pattern itself, also when the added part would hide it.
+    assert!(count("a", "a)(b").is_err());
+    // A comment to the end of the line does not take the added part away.
+    assert_eq!(count("cat cats", "(?x) cat # c"), Ok(1));
 }
 
 #[test]

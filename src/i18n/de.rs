@@ -252,6 +252,7 @@ pub const DE: Strings = Strings {
     find_what: "Suchen nach:",
     replace_with: "Ersetzen &durch:",
     find_match_case: "&Groß-/Kleinschreibung beachten",
+    find_whole_word: "Nur ganze&s Wort",
     find_wrap_around: "Am Ende &von vorn beginnen",
     find_direction: "Suchrichtung",
     find_all: "A&lle",

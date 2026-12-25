@@ -31,6 +31,7 @@ $IDC_UP = 1056
 $IDC_DOWN = 1057
 $IDC_WRAP = 1042
 $IDC_REPLACE_ONE = 1024
+$IDC_WHOLE_WORD = 1045
 $IDCANCEL = 2
 $LABEL_OFFSET = 100
 
@@ -282,6 +283,22 @@ try {
     Check "B: a letter typed in $name replaces the text" (Text (Box $dlg)) 'x'
     Set-Ctrl $dlg $IDC_FIND_TEXT 'beta'; Click-Ctrl $dlg $IDCANCEL
   }
+
+  # C. Whole word, in both dialogs.
+  Set-Doc 'cat catalog cat_1 bobcat cat.'; Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'
+  Click-Ctrl $dlg $IDC_WHOLE_WORD; Cmd $dlg $IDC_COUNT
+  Check 'C: Count takes the whole words only' (Ctrl-Text $dlg $IDC_FIND_STATUS) '2 matches'
+  Cmd $dlg 1; $first = Sel $e; Cmd $dlg 1
+  Check 'C: Find next goes from word to word' "$first $(Sel $e)" '0-3 25-28'
+  Click-Ctrl $dlg $IDCANCEL
+  $dlg = Open-Dlg $IDM_REPLACE
+  Check 'C: Replace keeps the choice' (Checked $dlg $IDC_WHOLE_WORD) $true
+  Set-Ctrl $dlg $IDC_REPLACE_TEXT 'dog'; Cmd $dlg $IDC_REPLACE_ALL
+  Check 'C: Replace all leaves the parts of words' (Text $e) 'dog catalog cat_1 bobcat dog.'
+  Click-Ctrl $dlg $IDC_WHOLE_WORD
+  Click-Ctrl $dlg $IDCANCEL
   # (next step)
 } finally {
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

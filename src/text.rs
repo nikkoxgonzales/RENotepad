@@ -1,5 +1,6 @@
 //! Text rules that don't touch windows: .LOG, find, replace-all, command line.
 
+use crate::lines;
 use windows_sys::Win32::Globalization::{
     FindNLSString, GetDateFormatW, GetTimeFormatW, FIND_FROMEND, FIND_FROMSTART, NORM_IGNORECASE,
 };
@@ -68,6 +69,8 @@ pub struct SearchOpts {
     pub wrap: bool,
     pub mode: SearchMode,
     pub dot_matches_newline: bool,
+    /// Only matches that no letter, digit or _ of the same word touches from outside.
+    pub whole_word: bool,
 }
 
 /// Decode Extended search/replace escape sequences: \n, \r, \t, \0, \\, \xHH.
@@ -162,14 +165,27 @@ fn unescape_regex_replacement(s: &str) -> String {
 }
 
 pub(crate) fn build_regex(pat: &str, opts: SearchOpts) -> Result<regex_lite::Regex, String> {
-    regex_lite::RegexBuilder::new(pat)
-        .case_insensitive(!opts.match_case)
-        .dot_matches_new_line(opts.dot_matches_newline)
-        .multi_line(true)
-        // ^ $ and . know CR LF, LF and CR as line ends, as the editor does.
-        .crlf(true)
-        .build()
-        .map_err(|e| e.to_string())
+    let build = |pat: &str| {
+        regex_lite::RegexBuilder::new(pat)
+            .case_insensitive(!opts.match_case)
+            .dot_matches_new_line(opts.dot_matches_newline)
+            .multi_line(true)
+            // ^ $ and . know CR LF, LF and CR as line ends, as the editor does.
+            .crlf(true)
+            .build()
+            .map_err(|e| e.to_string())
+    };
+    // The pattern alone first: its error is the one to show.
+    let re = build(pat)?;
+    if !opts.whole_word {
+        return Ok(re);
+    }
+    // An edge that does not lie between two letters. With it in the pattern, "a|ab" takes
+    // the word that stands alone. The library knows ASCII letters only, so it lets more
+    // through than whole words, and Inside looks at each match again.
+    // Ceiling: before a letter that is not ASCII, "a|a\u{e9}" takes the first and gives up.
+    const EDGE: &str = r"(?:\b{start-half}|\b{end-half})";
+    Ok(build(&format!("{EDGE}(?:{pat}){EDGE}")).unwrap_or(re))
 }
 
 fn utf16_to_utf8_offset(s: &str, u16_off: usize) -> usize {
@@ -222,8 +238,8 @@ fn cut_after(hay: &str, hi: usize) -> &str {
     &hay[..end]
 }
 
-/// The matches that lie inside a range that ends at `hi`, for Count and Replace all: both
-/// use this, so they always give the same number. `hay` comes from `cut_after`. A match
+/// The matches of a regex that lie inside a range that ends at `hi`. Each command uses
+/// this, so Count, Replace all and Find next see the same matches. `hay` comes from `cut_after`. A match
 /// that goes past `hi` does not count: the search goes on one character after its start.
 /// Ceiling: each such match reads to the end of `hay`, so a pattern can do that from each
 /// character of the range. When the budget is used up, the search ends, and what it
@@ -234,11 +250,14 @@ struct Inside<'a> {
     pos: usize,
     hi: usize,
     budget: usize,
+    whole_word: bool,
+    /// What the matches that are no whole word can cost, in bytes.
+    refused: usize,
 }
 
 impl<'a> Inside<'a> {
-    fn new(re: &'a regex_lite::Regex, hay: &'a str, lo: usize, hi: usize) -> Self {
-        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET }
+    fn new(re: &'a regex_lite::Regex, hay: &'a str, lo: usize, hi: usize, whole_word: bool) -> Self {
+        Inside { re, hay, pos: lo, hi, budget: CROSS_BUDGET, whole_word, refused: hay.len() + CROSS_BUDGET }
     }
 }
 
@@ -252,6 +271,11 @@ impl Iterator for Inside<'_> {
             if start > self.hi || (start == self.hi && self.hi < self.hay.len()) {
                 return None;
             }
+            if self.whole_word && !whole_word_in(self.hay, start, end) {
+                self.refused = self.refused.checked_sub(end - start)?;
+                self.pos = after_match(self.hay, start, start);
+                continue;
+            }
             if end <= self.hi {
                 self.pos = after_match(self.hay, start, end);
                 return Some((start, end));
@@ -263,7 +287,67 @@ impl Iterator for Inside<'_> {
     }
 }
 
-/// Mode-aware search supporting Normal, Extended, and Regular Expression modes.
+/// Is s..e a whole word: no edge of it lies between two letters of one word? A word is
+/// what the editor takes as a word everywhere (lines::is_word_u16).
+fn whole_word(text: &[u16], s: usize, e: usize) -> bool {
+    let word = |i: usize| text.get(i).is_some_and(|&c| lines::is_word_u16(c));
+    let edge = |i: usize| i == 0 || !(word(i - 1) && word(i));
+    edge(s) && edge(e)
+}
+
+/// The same rule for a regex match, in bytes.
+fn whole_word_in(hay: &str, s: usize, e: usize) -> bool {
+    let word = |c: Option<char>| c.and_then(|c| u16::try_from(c as u32).ok()).is_some_and(lines::is_word_u16);
+    let edge = |i: usize| !(word(hay[..i].chars().next_back()) && word(hay[i..].chars().next()));
+    edge(s) && edge(e)
+}
+
+/// The text to look for in Normal and Extended mode.
+fn plain_pattern(pat: &str, mode: SearchMode) -> Vec<u16> {
+    if mode == SearchMode::Extended { unescape_extended(pat).encode_utf16().collect() } else { pat.encode_utf16().collect() }
+}
+
+/// The matches of a plain text from pos to hi, from the top, for each command.
+struct Plain<'a> {
+    text: &'a [u16],
+    pat: &'a [u16],
+    pos: usize,
+    hi: usize,
+    opts: SearchOpts,
+}
+
+impl Iterator for Plain<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        while self.pos < self.hi && !self.pat.is_empty() {
+            let (at, len) = nls_find(&self.text[self.pos..self.hi], self.pat, false, self.opts.match_case)?;
+            let (s, e) = (self.pos + at, self.pos + at + len);
+            if !self.opts.whole_word || whole_word(self.text, s, e) {
+                self.pos = e;
+                return Some((s, e));
+            }
+            self.pos = s + 1;
+        }
+        None
+    }
+}
+
+/// The last match of a plain text from lo to hi.
+fn last_plain(text: &[u16], pat: &[u16], lo: usize, mut hi: usize, opts: SearchOpts) -> Option<(usize, usize)> {
+    while lo < hi && !pat.is_empty() {
+        let (at, len) = nls_find(&text[lo..hi], pat, true, opts.match_case)?;
+        let (s, e) = (lo + at, lo + at + len);
+        if !opts.whole_word || whole_word(text, s, e) {
+            return Some((s, e));
+        }
+        hi = e - 1;
+    }
+    None
+}
+
+/// Find next (down) or Find previous, from the selection. Down starts at the end of the
+/// selection, up before its start, as in Windows 10.
 pub fn find_with_mode(
     text: &[u16],
     pat: &str,
@@ -274,198 +358,113 @@ pub fn find_with_mode(
     if pat.is_empty() || text.is_empty() {
         return Ok(None);
     }
-    match opts.mode {
-        SearchMode::Normal => {
-            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
-            Ok(find(text, &pat_u16, sel, down, opts.match_case, opts.wrap))
-        }
-        SearchMode::Extended => {
-            let decoded = unescape_extended(pat);
-            let pat_u16: Vec<u16> = decoded.encode_utf16().collect();
-            Ok(find(text, &pat_u16, sel, down, opts.match_case, opts.wrap))
-        }
-        SearchMode::Regex => {
-            let re = build_regex(pat, opts)?;
-            let hay = String::from_utf16_lossy(text);
-            if down {
-                let from_u16 = sel.1.min(text.len());
-                let mut from_b = utf16_to_utf8_offset(&hay, from_u16);
-                if let Some(m) = find_from(&re, &hay, from_b) {
-                    if m.start() == m.end() && m.start() == from_b && sel.0 == sel.1 && from_b < hay.len() {
-                        if let Some(ch) = hay[from_b..].chars().next() {
-                            from_b += ch.len_utf8();
-                            if let Some(m2) = find_from(&re, &hay, from_b) {
-                                let s = utf8_to_utf16_offset(&hay, m2.start());
-                                let e = utf8_to_utf16_offset(&hay, m2.end());
-                                return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
-                            }
-                        }
-                    } else {
-                        let s = utf8_to_utf16_offset(&hay, m.start());
-                        let e = utf8_to_utf16_offset(&hay, m.end());
-                        return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
-                    }
-                }
-                if opts.wrap {
-                    if let Some(m) = find_from(&re, &hay, 0) {
-                        let s = utf8_to_utf16_offset(&hay, m.start());
-                        let e = utf8_to_utf16_offset(&hay, m.end());
-                        return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
-                    }
-                }
-                Ok(None)
-            } else {
-                // Search the full haystack up to the selection start, so ^ and $
-                // keep their true line-boundary meaning. An empty match exactly
-                // at the start does not count: returning it would leave the
-                // caret where it was, so repeated Find Previous with x* or a?
-                // would stick on that spot forever.
-                let to_u16 = sel.0.min(text.len());
-                let to_b = utf16_to_utf8_offset(&hay, to_u16);
-                let mut prev: Option<(usize, usize)> = None;
-                let mut pos = 0usize;
-                while pos < to_b {
-                    match find_from(&re, &hay, pos) {
-                        Some(m) if m.start() < to_b => {
-                            let next = if m.end() > m.start() {
-                                m.end()
-                            } else if m.end() < hay.len() {
-                                m.end() + hay[m.end()..].chars().next().map_or(1, |c| c.len_utf8())
-                            } else {
-                                break;
-                            };
-                            if m.end() <= to_b && !(m.start() == m.end() && m.end() == to_b) {
-                                prev = Some((m.start(), m.end()));
-                            }
-                            pos = next;
-                        }
-                        _ => break,
-                    }
-                }
-                if let Some((s_b, e_b)) = prev {
-                    let s = utf8_to_utf16_offset(&hay, s_b);
-                    let e = utf8_to_utf16_offset(&hay, e_b);
-                    return Ok(Some(Hit { start: s, len: e - s, wrapped: false }));
-                }
-                if opts.wrap {
-                    if let Some(m) = re.find_iter(&hay).last() {
-                        let s = utf8_to_utf16_offset(&hay, m.start());
-                        let e = utf8_to_utf16_offset(&hay, m.end());
-                        return Ok(Some(Hit { start: s, len: e - s, wrapped: true }));
-                    }
-                }
-                Ok(None)
-            }
-        }
+    let len = text.len();
+    let (from, to) = (sel.1.min(len), sel.0.min(len));
+    if opts.mode != SearchMode::Regex {
+        let pat = &plain_pattern(pat, opts.mode);
+        let find = |lo, hi| if down { Plain { text, pat, pos: lo, hi, opts }.next() } else { last_plain(text, pat, lo, hi, opts) };
+        // The other part of the text goes a bit over the start, for a match that lies across it.
+        let (here, there) = if down { ((from, len), (0, (from + pat.len()).min(len))) } else { ((0, to), (to.saturating_sub(pat.len()), len)) };
+        let hit = |(s, e): (usize, usize), wrapped| Hit { start: s, len: e - s, wrapped };
+        return Ok(find(here.0, here.1).map(|m| hit(m, false)).or_else(|| if opts.wrap { find(there.0, there.1).map(|m| hit(m, true)) } else { None }));
     }
+    let re = build_regex(pat, opts)?;
+    // The whole text, so that ^ and $ keep their true meaning.
+    let hay = String::from_utf16_lossy(text);
+    let all = |pos| Inside::new(&re, &hay, pos, hay.len(), opts.whole_word);
+    let here = if down {
+        let from = utf16_to_utf8_offset(&hay, from);
+        let mut it = all(from);
+        // An empty match at the caret is where the search already is: the next one counts.
+        match it.next() {
+            Some(m) if sel.0 == sel.1 && m == (from, from) => it.next(),
+            m => m,
+        }
+    } else {
+        // An empty match at the start of the selection does not count: the caret would
+        // stay where it is.
+        let to = utf16_to_utf8_offset(&hay, to);
+        all(0).take_while(|m| m.0 < to).filter(|m| m.1 <= to).last()
+    };
+    let there = || {
+        if down {
+            return all(0).next();
+        }
+        // An empty match right behind another match is not the last one.
+        let (mut last, mut end) = (None, None);
+        for (s, e) in all(0) {
+            if e > s || end != Some(s) {
+                last = Some((s, e));
+            }
+            end = Some(e);
+        }
+        last
+    };
+    let hit = |(s, e): (usize, usize), wrapped| Hit { start: utf8_to_utf16_offset(&hay, s), len: hay[s..e].encode_utf16().count(), wrapped };
+    Ok(here.map(|m| hit(m, false)).or_else(|| if opts.wrap { there().map(|m| hit(m, true)) } else { None }))
 }
 
-/// Count all non-overlapping matches in `text` (or within `range` when In-Selection is active).
+/// The part of the text that a command works on: the selection, or all of it.
+fn part(text: &[u16], range: Option<(usize, usize)>) -> (usize, usize) {
+    let (s, e) = range.unwrap_or((0, text.len()));
+    let e = e.min(text.len());
+    (s.min(e), e)
+}
+
+/// Count all non-overlapping matches in the text (or within the range when In selection is active).
 pub fn count_matches(
     text: &[u16],
     pat: &str,
     opts: SearchOpts,
     range: Option<(usize, usize)>,
 ) -> Result<usize, String> {
-    if pat.is_empty() {
+    let (lo, hi) = part(text, range);
+    if pat.is_empty() || lo == hi && range.is_some() {
         return Ok(0);
     }
-    let (slice, range_u16) = match range {
-        Some((s, e)) => {
-            let a = s.min(text.len());
-            let b = e.min(text.len());
-            if a >= b {
-                return Ok(0);
-            }
-            (&text[a..b], Some((a, b)))
-        }
-        None => (text, None),
-    };
-    match opts.mode {
-        SearchMode::Normal | SearchMode::Extended => {
-            let pat_u16: Vec<u16> = if opts.mode == SearchMode::Extended {
-                unescape_extended(pat).encode_utf16().collect()
-            } else {
-                pat.encode_utf16().collect()
-            };
-            if pat_u16.is_empty() {
-                return Ok(0);
-            }
-            let mut pos = 0;
-            let mut count = 0;
-            while pos < slice.len() {
-                match nls_find(&slice[pos..], &pat_u16, false, opts.match_case) {
-                    Some((s, l)) => {
-                        pos += s + l;
-                        count += 1;
-                    }
-                    None => break,
-                }
-            }
-            Ok(count)
-        }
-        SearchMode::Regex => {
-            // Run on the full document, bounded by the range: ^ and $ must
-            // keep their true line-boundary meaning at the selection edges.
-            let re = build_regex(pat, opts)?;
-            let hay = String::from_utf16_lossy(text);
-            let (lo_b, hi_b) = match range_u16 {
-                Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
-                None => (0, hay.len()),
-            };
-            Ok(Inside::new(&re, cut_after(&hay, hi_b), lo_b, hi_b).count())
-        }
+    if opts.mode != SearchMode::Regex {
+        return Ok(Plain { text, pat: &plain_pattern(pat, opts.mode), pos: lo, hi, opts }.count());
     }
+    // Run on the full document, bounded by the range: ^ and $ must
+    // keep their true line-boundary meaning at the selection edges.
+    let re = build_regex(pat, opts)?;
+    let hay = String::from_utf16_lossy(text);
+    let (lo, hi) = (utf16_to_utf8_offset(&hay, lo), utf16_to_utf8_offset(&hay, hi));
+    Ok(Inside::new(&re, cut_after(&hay, hi), lo, hi, opts.whole_word).count())
 }
 
-/// If `selected` matches `pat` under `opts`, return the replacement text (expanding
-/// Extended escapes or Regex capture groups).
+/// If the selection of the text is a match, return the replacement text (expanding
+/// Extended escapes or Regex capture groups). It reads the text beside the selection too:
+/// ^, \b and Whole word need it.
 pub fn replace_selection_with_mode(
-    selected: &[u16],
+    text: &[u16],
+    sel: (usize, usize),
     pat: &str,
     with: &str,
     opts: SearchOpts,
 ) -> Result<Option<Vec<u16>>, String> {
-    if pat.is_empty() || selected.is_empty() {
+    let (s, e) = part(text, Some(sel));
+    if pat.is_empty() || s == e {
         return Ok(None);
     }
-    match opts.mode {
-        SearchMode::Normal => {
-            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
-            if selection_matches(selected, &pat_u16, opts.match_case) {
-                Ok(Some(with.encode_utf16().collect()))
-            } else {
-                Ok(None)
-            }
-        }
-        SearchMode::Extended => {
-            let pat_u16: Vec<u16> = unescape_extended(pat).encode_utf16().collect();
-            if selection_matches(selected, &pat_u16, opts.match_case) {
-                Ok(Some(unescape_extended(with).encode_utf16().collect()))
-            } else {
-                Ok(None)
-            }
-        }
-        SearchMode::Regex => {
-            let re = build_regex(pat, opts)?;
-            let sel_s = String::from_utf16_lossy(selected);
-            if let Some(caps) = re.captures(&sel_s) {
-                if let Some(m) = caps.get(0) {
-                    if m.start() == 0 && m.end() == sel_s.len() {
-                        let rep = unescape_regex_replacement(with);
-                        let mut expanded = String::new();
-                        caps.expand(&rep, &mut expanded);
-                        return Ok(Some(expanded.encode_utf16().collect()));
-                    }
-                }
-            }
-            Ok(None)
-        }
+    if opts.mode != SearchMode::Regex {
+        let same = nls_find(&text[s..e], &plain_pattern(pat, opts.mode), false, opts.match_case) == Some((0, e - s));
+        return Ok((same && (!opts.whole_word || whole_word(text, s, e))).then(|| plain_pattern(with, opts.mode)));
     }
+    let re = build_regex(pat, opts)?;
+    let hay = String::from_utf16_lossy(text);
+    let (s, e) = (utf16_to_utf8_offset(&hay, s), utf16_to_utf8_offset(&hay, e));
+    let Some(caps) = re.captures_at(cut_after(&hay, e), s) else { return Ok(None) };
+    let same = caps.get(0).is_some_and(|m| (m.start(), m.end()) == (s, e)) && (!opts.whole_word || whole_word_in(&hay, s, e));
+    Ok(same.then(|| {
+        let mut out = String::new();
+        caps.expand(&unescape_regex_replacement(with), &mut out);
+        out.encode_utf16().collect()
+    }))
 }
 
-/// Replace all non-overlapping matches in `text` (or within `range` when In-Selection is active).
-/// Returns `(replaced_slice_utf16, count)` corresponding to `range` (or full document if `None`).
+/// Replace all non-overlapping matches in the text (or within the range when In selection is
+/// active). Returns (new text of the range, count).
 pub fn replace_all_with_mode(
     text: &[u16],
     pat: &str,
@@ -473,98 +472,45 @@ pub fn replace_all_with_mode(
     opts: SearchOpts,
     range: Option<(usize, usize)>,
 ) -> Result<(Vec<u16>, usize), String> {
-    let (slice, range_u16) = match range {
-        Some((s, e)) => {
-            let a = s.min(text.len());
-            let b = e.min(text.len());
-            if a >= b {
-                return Ok((Vec::new(), 0));
-            }
-            (&text[a..b], Some((a, b)))
-        }
-        None => (text, None),
-    };
-    if pat.is_empty() {
-        return Ok((slice.to_vec(), 0));
+    let (lo, hi) = part(text, range);
+    if pat.is_empty() || lo == hi && range.is_some() {
+        return Ok((text[lo..hi].to_vec(), 0));
     }
-    match opts.mode {
-        SearchMode::Normal => {
-            let pat_u16: Vec<u16> = pat.encode_utf16().collect();
-            let with_u16: Vec<u16> = with.encode_utf16().collect();
-            Ok(replace_all(slice, &pat_u16, &with_u16, opts.match_case))
+    let mut count = 0;
+    if opts.mode != SearchMode::Regex {
+        let with = plain_pattern(with, opts.mode);
+        let (mut out, mut last) = (Vec::with_capacity(hi - lo), lo);
+        for (s, e) in (Plain { text, pat: &plain_pattern(pat, opts.mode), pos: lo, hi, opts }) {
+            out.extend_from_slice(&text[last..s]);
+            out.extend_from_slice(&with);
+            last = e;
+            count += 1;
         }
-        SearchMode::Extended => {
-            let pat_u16: Vec<u16> = unescape_extended(pat).encode_utf16().collect();
-            let with_u16: Vec<u16> = unescape_extended(with).encode_utf16().collect();
-            if pat_u16.is_empty() {
-                return Ok((slice.to_vec(), 0));
-            }
-            Ok(replace_all(slice, &pat_u16, &with_u16, opts.match_case))
-        }
-        SearchMode::Regex => {
-            // Full haystack, bounded by the range: ^ and $ keep their true
-            // line-boundary meaning (see count_matches).
-            let re = build_regex(pat, opts)?;
-            let hay = String::from_utf16_lossy(text);
-            let (lo_b, hi_b) = match range_u16 {
-                Some((a, b)) => (utf16_to_utf8_offset(&hay, a), utf16_to_utf8_offset(&hay, b)),
-                None => (0, hay.len()),
-            };
-            let rep = unescape_regex_replacement(with);
-            let mut out = String::new();
-            let mut last = lo_b;
-            let mut count = 0usize;
-            let hay = cut_after(&hay, hi_b);
-            for (start, end) in Inside::new(&re, hay, lo_b, hi_b) {
-                // The same match again, now with its groups.
-                let Some(caps) = re.captures_at(hay, start) else { break };
-                out.push_str(&hay[last..start]);
-                caps.expand(&rep, &mut out);
-                last = end;
-                count += 1;
-            }
-            out.push_str(&hay[last..hi_b]);
-            Ok((out.encode_utf16().collect(), count))
-        }
+        out.extend_from_slice(&text[last..hi]);
+        return Ok((out, count));
     }
+    // Full haystack, bounded by the range: ^ and $ keep their true
+    // line-boundary meaning (see count_matches).
+    let re = build_regex(pat, opts)?;
+    let hay = String::from_utf16_lossy(text);
+    let (lo, hi) = (utf16_to_utf8_offset(&hay, lo), utf16_to_utf8_offset(&hay, hi));
+    let rep = unescape_regex_replacement(with);
+    let (mut out, mut last) = (String::new(), lo);
+    let hay = cut_after(&hay, hi);
+    for (start, end) in Inside::new(&re, hay, lo, hi, opts.whole_word) {
+        // The same match again, now with its groups.
+        let Some(caps) = re.captures_at(hay, start) else { break };
+        out.push_str(&hay[last..start]);
+        caps.expand(&rep, &mut out);
+        last = end;
+        count += 1;
+    }
+    out.push_str(&hay[last..hi]);
+    Ok((out.encode_utf16().collect(), count))
 }
 
-/// Locale-aware search (FindNLSString, as Notepad uses), from `sel` = current
-/// selection. Down searches after the selection start + 1 so repeated Find Next
-/// moves forward; up searches strictly before the selection start.
-pub fn find(text: &[u16], pat: &[u16], sel: (usize, usize), down: bool, match_case: bool, wrap: bool) -> Option<Hit> {
-    if pat.is_empty() || text.is_empty() {
-        return None;
-    }
-    let (sel_start, sel_end) = sel;
-    if down {
-        // Win10: when there's a selection, search starts at its end; else at the caret.
-        let from = sel_end.min(text.len());
-        if let Some((s, l)) = nls_find(&text[from..], pat, false, match_case) {
-            return Some(Hit { start: from + s, len: l, wrapped: false });
-        }
-        if wrap {
-            // Search the head up to the end of the selection so a match straddling it is found.
-            let end = (sel_end + pat.len()).min(text.len());
-            if let Some((s, l)) = nls_find(&text[..end], pat, false, match_case) {
-                return Some(Hit { start: s, len: l, wrapped: true });
-            }
-        }
-    } else {
-        let to = sel_start.min(text.len());
-        if let Some((s, l)) = nls_find(&text[..to], pat, true, match_case) {
-            return Some(Hit { start: s, len: l, wrapped: false });
-        }
-        if wrap {
-            let from = sel_start.min(text.len()).saturating_sub(pat.len());
-            if let Some((s, l)) = nls_find(&text[from..], pat, true, match_case) {
-                return Some(Hit { start: from + s, len: l, wrapped: true });
-            }
-        }
-    }
-    None
-}
-
+/// Locale-aware search (FindNLSString, as Notepad uses): (start, length) of the first
+/// match, or of the last one with from_end.
 pub(crate) fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: bool) -> Option<(usize, usize)> {
     if hay.is_empty() {
         return None;
@@ -578,31 +524,6 @@ pub(crate) fn nls_find(hay: &[u16], pat: &[u16], from_end: bool, match_case: boo
         FindNLSString(LOCALE_USER_DEFAULT, flags, hay.as_ptr(), hay.len() as i32, pat.as_ptr(), pat.len() as i32, &mut found_len)
     };
     (idx >= 0 && found_len > 0).then_some((idx as usize, found_len as usize))
-}
-
-/// Every non-overlapping match replaced, start to end. Returns (new text, count).
-pub fn replace_all(text: &[u16], pat: &[u16], with: &[u16], match_case: bool) -> (Vec<u16>, usize) {
-    let mut out = Vec::with_capacity(text.len());
-    let mut pos = 0;
-    let mut count = 0;
-    while pos < text.len() {
-        match nls_find(&text[pos..], pat, false, match_case) {
-            Some((s, l)) => {
-                out.extend_from_slice(&text[pos..pos + s]);
-                out.extend_from_slice(with);
-                pos += s + l;
-                count += 1;
-            }
-            None => break,
-        }
-    }
-    out.extend_from_slice(&text[pos.min(text.len())..]);
-    (out, count)
-}
-
-/// Does the selected text equal the search string (for Replace)?
-pub fn selection_matches(sel: &[u16], pat: &[u16], match_case: bool) -> bool {
-    !sel.is_empty() && nls_find(sel, pat, false, match_case) == Some((0, sel.len()))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -737,6 +658,22 @@ mod tests {
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    fn s(t: &[u16]) -> String {
+        String::from_utf16(t).unwrap()
+    }
+
+    fn find(text: &[u16], pat: &[u16], sel: (usize, usize), down: bool, match_case: bool, wrap: bool) -> Option<Hit> {
+        find_with_mode(text, &s(pat), sel, down, SearchOpts { match_case, wrap, ..Default::default() }).unwrap()
+    }
+
+    fn replace_all(text: &[u16], pat: &[u16], with: &[u16], match_case: bool) -> (Vec<u16>, usize) {
+        replace_all_with_mode(text, &s(pat), &s(with), SearchOpts { match_case, ..Default::default() }, None).unwrap()
+    }
+
+    fn selection_matches(sel: &[u16], pat: &[u16], match_case: bool) -> bool {
+        replace_selection_with_mode(sel, (0, sel.len()), &s(pat), "", SearchOpts { match_case, ..Default::default() }).unwrap().is_some()
     }
 
     #[test]
@@ -890,7 +827,7 @@ mod tests {
     #[test]
     fn extended_find_count_and_replace_newlines_and_tabs() {
         let doc = w("alpha,beta,gamma");
-        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Extended, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Extended, dot_matches_newline: false, whole_word: false };
         let (out, n) = replace_all_with_mode(&doc, ",", r"\r\n\t", opts, None).unwrap();
         assert_eq!(n, 2);
         assert_eq!(String::from_utf16(&out).unwrap(), "alpha\r\n\tbeta\r\n\tgamma");
@@ -903,13 +840,13 @@ mod tests {
     #[test]
     fn regex_find_capture_replace_and_dot_newline() {
         let doc = w("id=10\r\nid=25\r\nend");
-        let opts = SearchOpts { match_case: false, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: false, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
         assert_eq!(count_matches(&doc, r"id=(\d+)", opts, None).unwrap(), 2);
         let (out, n) = replace_all_with_mode(&doc, r"id=(\d+)", r"NUM:$1", opts, None).unwrap();
         assert_eq!(n, 2);
         assert_eq!(String::from_utf16(&out).unwrap(), "NUM:10\r\nNUM:25\r\nend");
 
-        let rep = replace_selection_with_mode(&w("id=42"), r"id=(\d+)", r"[$1]", opts).unwrap();
+        let rep = replace_selection_with_mode(&w("id=42"), (0, 5), r"id=(\d+)", r"[$1]", opts).unwrap();
         assert_eq!(String::from_utf16(&rep.unwrap()).unwrap(), "[42]");
 
         let multi = w("start\r\nmiddle\r\nend");
@@ -922,7 +859,7 @@ mod tests {
     #[test]
     fn regex_invalid_pattern_returns_err_instead_of_panicking() {
         let doc = w("hello world");
-        let opts = SearchOpts { match_case: false, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: false, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
         assert!(find_with_mode(&doc, "[unclosed", (0, 0), true, opts).is_err());
         assert!(count_matches(&doc, "(abc", opts, None).is_err());
         assert!(replace_all_with_mode(&doc, "*bad", "x", opts, None).is_err());
@@ -931,7 +868,7 @@ mod tests {
     #[test]
     fn in_selection_bounds_for_count_and_replace_all() {
         let doc = w("foo bar foo baz foo");
-        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Normal, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Normal, dot_matches_newline: false, whole_word: false };
         assert_eq!(count_matches(&doc, "foo", opts, None).unwrap(), 3);
         assert_eq!(count_matches(&doc, "foo", opts, Some((4, 15))).unwrap(), 1);
         let (rep_slice, n) = replace_all_with_mode(&doc, "foo", "QUX", opts, Some((4, 15))).unwrap();
@@ -942,7 +879,7 @@ mod tests {
     #[test]
     fn regex_find_up_and_wrap() {
         let doc = w("cat 1 dog 2 cat 3");
-        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
         let h1 = find_with_mode(&doc, r"cat \d", (12, 17), false, opts).unwrap().unwrap();
         assert_eq!((h1.start, h1.len, h1.wrapped), (0, 5, false));
         let h2 = find_with_mode(&doc, r"cat \d", (0, 5), false, opts).unwrap().unwrap();
@@ -952,7 +889,7 @@ mod tests {
     #[test]
     fn regex_upward_empty_match_advances_past_caret() {
         let doc = w("abx");
-        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: true, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
         let h1 = find_with_mode(&doc, "x*", (3, 3), false, opts).unwrap().unwrap();
         assert_eq!((h1.start, h1.len, h1.wrapped), (2, 1, false));
         let h2 = find_with_mode(&doc, "x*", (h1.start, h1.start + h1.len), false, opts).unwrap().unwrap();
@@ -973,7 +910,7 @@ mod tests {
     #[test]
     fn regex_range_keeps_true_line_anchors() {
         let doc = w("one\ntwox\nthree");
-        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Regex, dot_matches_newline: false, whole_word: false };
         assert_eq!(count_matches(&doc, "^wo", opts, Some((5, 9))).unwrap(), 0);
         assert_eq!(count_matches(&doc, "^two", opts, Some((4, 9))).unwrap(), 1);
         assert_eq!(count_matches(&doc, "two$", opts, Some((4, 7))).unwrap(), 0);
@@ -995,11 +932,11 @@ mod tests {
         assert_eq!(unescape_extended(r"a\x00b"), "ab");
         assert_eq!(sanitize_for_edit(&[97, 0, 98]), vec![97, 98]);
         let doc = w("one two");
-        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Extended, dot_matches_newline: false };
+        let opts = SearchOpts { match_case: true, wrap: false, mode: SearchMode::Extended, dot_matches_newline: false, whole_word: false };
         let (out, n) = replace_all_with_mode(&doc, " ", r"X\0Y", opts, None).unwrap();
         assert_eq!(n, 1);
         assert_eq!(String::from_utf16(&out).unwrap(), "oneXYtwo");
-        let rep = replace_selection_with_mode(&w("two"), "two", r"X\0Y", opts).unwrap().unwrap();
+        let rep = replace_selection_with_mode(&w("two"), (0, 3), "two", r"X\0Y", opts).unwrap().unwrap();
         assert_eq!(String::from_utf16(&rep).unwrap(), "XY");
         assert!(!rep.contains(&0));
     }

@@ -254,6 +254,7 @@ pub const ZH_CN: Strings = Strings {
     find_what: "查找内容:",
     replace_with: "替换为(&P):",
     find_match_case: "区分大小写(&C)",
+    find_whole_word: "全字匹配(&H)",
     find_wrap_around: "循环(&G)",
     find_direction: "方向",
     find_all: "全部(&L)",

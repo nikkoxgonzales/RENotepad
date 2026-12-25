@@ -18,8 +18,8 @@ The tests are in `src/invariants.rs`, `src/invariants/` and `src/ngram/props.rs`
 | T5 | A bookmark follows its row, also in undo and redo | `prop_a_bookmark_follows_its_row`, `prop_bookmarks_survive_any_edit` |
 | T6 | A mark in the editor (arrow, tab, space, bracket, same word) belongs to the right characters | `prop_arrows_are_full_runs_only`, `prop_whitespace_marks_lie_side_by_side`, `prop_brackets_match_both_ways`, `prop_smart_word_hits_are_the_whole_words` |
 | T7 | Format JSON changes only white space | `prop_json_format_equals_a_second_printer`, `prop_json_format_idempotent_and_safe` |
-| F1 | Find ranges are in order, in the text, and never overlap; Count, Replace all and Find next see the same matches | `prop_plain_find_count_and_replace_equal_the_standard_library`, `prop_regex_count_and_replace_equal_the_library` |
-| F2 | Find with wrap around finds a match from each place, when there is one | `prop_wrap_around_finds_a_match_from_each_place` |
+| F1 | Find ranges are in order, in the text, and never overlap; Count, Replace all and Find next see the same matches | `prop_plain_find_count_and_replace_equal_the_standard_library`, `prop_regex_count_and_replace_equal_the_library`, `prop_replace_changes_what_find_selects_and_nothing_else`, `prop_whole_word_takes_the_words_that_stand_alone` |
+| F2 | Find with wrap around finds a match from each place, when there is one | `prop_wrap_around_finds_a_match_from_each_place`, `prop_find_next_with_an_empty_match_moves_on` |
 | F3 | In the selection: only whole matches in it, with the true line edges | `prop_a_search_in_the_selection_counts_what_lies_in_it`, `prop_a_match_that_leaves_the_selection_is_not_replaced`, `prop_a_selection_search_equals_a_try_at_each_place` |
 | F4 | A regex never cuts a line break, and an escape decodes to one text | `prop_an_empty_match_never_cuts_a_line_break`, `prop_an_escaped_search_text_decodes_to_itself` |
 | F5 | Find in files goes to each match of a plain search | `prop_find_in_files_goes_to_each_match_of_a_plain_search` |
@@ -58,6 +58,8 @@ code, so it has no property test here.
 
 | Version | Issue or commit | What went wrong | Rule | Test | UI script |
 |---|---|---|---|---|---|
+| next | bug 8 | Find next with `x*` stayed at the end of the text | F2 | prop_find_next_with_an_empty_match_moves_on | none |
+| next | bug 9 | Replace with `^b` also replaced in the middle of a line | F1 | prop_replace_changes_what_find_selects_and_nothing_else | none |
 | 0.28.0 | 26294f2 | Edit menu, Find and Vim keys used the caret of the first pane | W1 | none | editing.ps1, split_view.ps1, vim_mode.ps1 |
 | 0.27.0 | 925a8cc | Tab and Org keys in the second pane used the first caret; undo gave a wrong text | W1, T3 | prop_undo_redo_algebraic_roundtrip (the history) | word_keys.ps1 |
 | 0.27.0 | #136 | Ctrl+Backspace typed U+007F | T1 | prop_word_delete_takes_whole_characters_and_at_most_one_break | word_keys.ps1 |
@@ -167,13 +169,11 @@ code, so it has no property test here.
 
 ## Open bugs
 
-The tests of 8 to 15 are in `src/invariants/open_bugs.rs`. They are ignored, and they fail until the
+The tests of 10 to 15 are in `src/invariants/open_bugs.rs`. They are ignored, and they fail until the
 bug is fixed: `cargo test open_ -- --ignored`.
 
 | Number | What goes wrong | Place | Test |
 |---|---|---|---|
-| 8 | Find next with a pattern such as `x*` stays at the end of the text and never wraps | `text.rs` find_with_mode | `prop_open_find_next_with_an_empty_match_moves_on` |
-| 9 | Replace looks at the selected text alone: `^b` also replaces in the middle of a line, and `\Bb` never replaces | `text.rs` replace_selection_with_mode | `prop_open_replace_changes_what_find_selects_and_nothing_else` |
 | 10 | A tab in front of the active one closes, and two panes change places | `split.rs` on_tab_closed | `prop_open_a_closed_tab_leaves_the_other_panes_in_place` |
 | 11 | The indent of a file with CR line breaks is not found | `lines.rs` detect_indent | `prop_open_indent_detection_reads_cr_files` |
 | 12 | In a file with CR and LF breaks, trim and move can join two breaks | `lines.rs` | `prop_open_a_line_command_never_joins_two_breaks` |

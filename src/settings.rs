@@ -152,6 +152,7 @@ pub struct Settings {
     /// Show line numbers in a gutter left of the editor (View › Line numbers).
     pub line_numbers: bool,
     pub match_case: bool,
+    pub whole_word: bool,
     pub wrap_around: bool,
     /// Find's Search mode, and ". matches newline" of its Regex mode.
     pub search_mode: crate::text::SearchMode,
@@ -256,6 +257,7 @@ impl Default for Settings {
             syntax: true,
             line_numbers: true,
             match_case: false,
+            whole_word: false,
             wrap_around: false,
             search_mode: crate::text::SearchMode::Normal,
             dot_newline: false,
@@ -454,6 +456,7 @@ impl Settings {
         s.syntax = flag("fSyntaxColors", s.syntax);
         s.line_numbers = flag("fLineNumbers", s.line_numbers);
         s.match_case = flag("fMatchCase", s.match_case);
+        s.whole_word = flag("fWholeWord", s.whole_word);
         s.wrap_around = flag("fWrapAround", s.wrap_around);
         s.search_mode = match k.dword("iSearchMode") {
             Some(1) => crate::text::SearchMode::Extended,
@@ -576,6 +579,7 @@ impl Settings {
         num("fSyntaxColors", self.syntax as i32);
         num("fLineNumbers", self.line_numbers as i32);
         num("fMatchCase", self.match_case as i32);
+        num("fWholeWord", self.whole_word as i32);
         num("fWrapAround", self.wrap_around as i32);
         num("iSearchMode", self.search_mode as i32);
         num("fDotNewline", self.dot_newline as i32);
@@ -906,7 +910,7 @@ mod tests {
 
     /// The old "fReverse" does not count: who searched up or down before gets All.
     #[test]
-    fn the_search_direction_starts_with_all_and_roundtrips() {
+    fn the_search_direction_starts_with_all_and_roundtrips_with_whole_word() {
         use crate::text::Direction;
         let subkey = format!(r"Software\RENotepad.Test.FindDirection.{}", std::process::id());
         if let Some(k) = Key::open_at(&subkey, true) {
@@ -914,8 +918,10 @@ mod tests {
         }
         assert_eq!(Settings::load_from(&subkey).search_direction, Direction::All);
         for want in [Direction::Up, Direction::Down, Direction::All] {
-            Settings { search_direction: want, ..Default::default() }.save_to(&subkey);
-            assert_eq!(Settings::load_from(&subkey).search_direction, want);
+            let whole_word = want == Direction::Up;
+            Settings { search_direction: want, whole_word, ..Default::default() }.save_to(&subkey);
+            let got = Settings::load_from(&subkey);
+            assert_eq!((got.search_direction, got.whole_word), (want, whole_word));
         }
         unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, wide(&subkey).as_ptr()) };
     }

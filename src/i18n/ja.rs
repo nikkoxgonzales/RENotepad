@@ -252,6 +252,7 @@ pub const JA: Strings = Strings {
     find_what: "検索する文字列:",
     replace_with: "置換後の文字列(&P):",
     find_match_case: "大文字と小文字を区別する(&C)",
+    find_whole_word: "単語単位で検索する(&O)",
     find_wrap_around: "折り返しあり(&G)",
     find_direction: "検索する方向",
     find_all: "すべて(&L)",

@@ -73,6 +73,7 @@ impl App {
             wrap: self.settings.wrap_around || self.settings.search_direction == text::Direction::All,
             mode: self.settings.search_mode,
             dot_matches_newline: self.settings.dot_newline,
+            whole_word: self.settings.whole_word,
         }
     }
 
@@ -184,9 +185,8 @@ impl App {
         self.record_search_history(true);
         let (s, e) = self.sel();
         let content = get_edit_text(self.edit());
-        let selected = &content[s.min(content.len())..e.min(content.len())];
         let (opts, down) = (self.search_opts(), self.search_down());
-        match text::replace_selection_with_mode(selected, &self.settings.search, &self.settings.replace, opts) {
+        match text::replace_selection_with_mode(&content, (s, e), &self.settings.search, &self.settings.replace, opts) {
             Ok(Some(with)) => {
                 self.replace_sel(&text::sanitize_for_edit(&with));
                 if !down {
@@ -295,7 +295,7 @@ pub(super) fn find_template(replace: bool) -> Template {
     let r = dialogs::Ruler::new();
     let label = 54.max(r.text(tr.find_what)).max(if replace { r.text(tr.replace_with) } else { 0 });
     let wide_combo = 62 + (label - 54);
-    let left = [tr.find_match_case, tr.find_wrap_around, tr.find_in_selection].into_iter().map(|t| r.check(t, 100)).max().unwrap_or(100);
+    let left = [tr.find_match_case, tr.find_whole_word, tr.find_wrap_around, tr.find_in_selection].into_iter().map(|t| r.check(t, 100)).max().unwrap_or(100);
     let col2 = 6 + left + 6;
     let (all, up, down) = (r.check(tr.find_all, 30), r.check(tr.find_up, 30), r.check(tr.find_down, 30));
     let normal = r.check(tr.find_mode_normal, 66);
@@ -310,7 +310,7 @@ pub(super) fn find_template(replace: bool) -> Template {
         captions.splice(1..1, [(tr.find_replace_btn, IDC_REPLACE_ONE), (tr.find_replace_all_btn, IDC_REPLACE_ALL)]);
     }
     let button = captions.iter().map(|(text, _)| r.button(text, 66)).max().unwrap_or(66);
-    let (width, height) = (edge + 6 + button + 6, if replace { 144 } else { 126 });
+    let (width, height) = (edge + 6 + button + 6, if replace { 157 } else { 139 });
 
     let mut t = Template::new(if replace { tr.replace_title } else { tr.find_title }, 0, width, height);
     t.label(tr.find_what, 6, 9, label, 9);
@@ -321,14 +321,15 @@ pub(super) fn find_template(replace: bool) -> Template {
     }
     let top = if replace { 46 } else { 28 };
     t.check(tr.find_match_case, IDC_MATCH_CASE, false, true, 6, top, left);
-    t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, top + 13, left);
-    t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, top + 26, left);
+    t.check(tr.find_whole_word, IDC_WHOLE_WORD, false, true, 6, top + 13, left);
+    t.check(tr.find_wrap_around, IDC_WRAP_AROUND, false, true, 6, top + 26, left);
+    t.check(tr.find_in_selection, IDC_IN_SELECTION, false, true, 6, top + 39, left);
 
     t.label(tr.find_direction, col2, top, r.text(tr.find_direction), 9);
     t.check(tr.find_all, IDC_ALL, true, true, col2, top + 13, all);
     t.check(tr.find_up, IDC_UP, true, false, col2 + all + 2, top + 13, up);
     t.check(tr.find_down, IDC_DOWN, true, false, col2 + all + 2 + up + 2, top + 13, down);
-    let y = top + 42;
+    let y = top + 55;
     t.label(tr.find_search_mode, 6, y, 100.max(r.text(tr.find_search_mode)), 9);
     t.check(tr.find_mode_normal, IDC_MODE_NORMAL, true, true, 6, y + 12, normal);
     t.check(tr.find_mode_extended, IDC_MODE_EXTENDED, true, false, 6 + normal + 2, y + 12, extended);
@@ -352,6 +353,7 @@ unsafe fn read_find_dialog(dlg: HWND) {
     }
     a.settings.search_direction = read_direction(dlg);
     a.settings.match_case = checked(IDC_MATCH_CASE);
+    a.settings.whole_word = checked(IDC_WHOLE_WORD);
     if a.settings.search_direction != text::Direction::All {
         a.settings.wrap_around = checked(IDC_WRAP_AROUND);
     }
@@ -424,6 +426,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             }
             CheckRadioButton(dlg, IDC_ALL as i32, IDC_DOWN as i32, IDC_ALL as i32 + s.search_direction as i32);
             CheckDlgButton(dlg, IDC_MATCH_CASE as i32, if s.match_case { BST_CHECKED } else { BST_UNCHECKED });
+            CheckDlgButton(dlg, IDC_WHOLE_WORD as i32, if s.whole_word { BST_CHECKED } else { BST_UNCHECKED });
             update_wrap_around(dlg);
             CheckDlgButton(dlg, IDC_IN_SELECTION as i32, if a.in_selection { BST_CHECKED } else { BST_UNCHECKED });
             CheckDlgButton(dlg, IDC_DOT_NEWLINE as i32, if a.settings.dot_newline { BST_CHECKED } else { BST_UNCHECKED });

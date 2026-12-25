@@ -252,6 +252,7 @@ pub const ES: Strings = Strings {
     find_what: "Buscar:",
     replace_with: "Reemplazar &por:",
     find_match_case: "&Coincidir mayúsculas y minúsculas",
+    find_whole_word: "Solo palabras co&mpletas",
     find_wrap_around: "Continuar &desde el inicio",
     find_direction: "Dirección",
     find_all: "&Ambas",
