@@ -42,14 +42,34 @@ $many = "fn main() {$N$($T)let a = 1;$N    b();$N$N}"
 $long = 'echo ' + ('abcdefghi ' * 30) + 'end'
 $md = "Intro with $($F[0])npm run dev$($F[0]) inline.$N$N$F$($N)ls -la$N$F$N$($N)Middle text.$N$N$($F)rust$N$many$N$F$N$($N)Long line:$N$N$F$N$long$($N)next$N$F$N$N> Quoted$N>$N> $F$N> git status$N> $F$N$N- item$N$N  $F$N  cargo run$N  $F$N$($N)End para.$N"
 function Esc($s) { if ($null -eq $s) { return '(nothing)' }; $s.Replace([string][char]13, '\r').Replace($N, '\n').Replace($T, '\t').Replace([string][char]0xA0, '\xA0').Replace([string][char]11, '\v') }
-function Preview-Of { (Kids 'RICHEDIT50W')[0] }
+# The preview draws itself again 150 ms after its scrollbar comes, for the width that is
+# left, and that clears the selection. It keeps the width of its last drawing, in twips, as
+# its user data (preview::width_changed): wait until that is the width of now. The order
+# counts: the width is stored first, and the app answers EM_GETRECT only after the new text.
+# The window of the app comes before the text of its file: a command for the preview that
+# comes earlier shows none.
+function Wait-Text { Wait-For { (Msg (Editor) 0x0E) -gt 0 } 20; if ((Msg (Editor) 0x0E) -le 0) { throw 'The editor shows no text' }; Quiet $main }
+function Preview-Of {
+  $r = New-Object int[] 4; $clock = [Diagnostics.Stopwatch]::StartNew()
+  while (-not ($pv = (Kids 'RICHEDIT50W')[0])) {
+    if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'The file has no preview' }
+    Start-Sleep -Milliseconds 10
+  }
+  while ($true) {
+    $drawn = [int][Q]::GetWindowLongPtrW($pv, -21); [Q]::SendMessageW($pv, 0xB2, [IntPtr]::Zero, $r) | Out-Null
+    $now = [Math]::Max(1500, [Math]::Truncate(($r[2] - $r[0]) * 1440 / [Lib.Dpi]::GetDpiForWindow($pv)) - 30)
+    if ($drawn -eq $now) { return $pv }
+    if ($clock.Elapsed.TotalSeconds -gt 20) { throw "The preview is drawn for a width of $drawn twips and has $now" }
+    Start-Sleep -Milliseconds 10
+  }
+}
 # Positions in the control: a line end is one character there, and two in the text.
 function Shown($pv) { $len = [int](Msg $pv 0x0E); $sb = New-Object Text.StringBuilder ($len + 1); [Q]::SendMessageW($pv, 0x0D, [IntPtr]($len + 1), $sb) | Out-Null; $sb.ToString().Replace("$([char]13)$N", [string][char]13) }
 function Select-Range($pv, $from, $to) { Msg $pv 0xB1 $from $to | Out-Null }
 function Copied([scriptblock]$how) { [Clip]::Clear(); & $how | Out-Null; Start-Sleep -Milliseconds 300; Esc ([Clip]::Text()) }
 try {
   $file = File 'copy.md' $md
-  Start-App @($file) 900 700
+  Start-App @($file) 900 700; Wait-Text
   Cmd $main 54 # View > Markdown preview
   $pv = Preview-Of
   $s = Shown $pv
@@ -92,7 +112,7 @@ try {
   Stop-App
   # Org files go through the same writer.
   $org = File 'copy.org' "Head.$N$N#+BEGIN_SRC sh$($N)ls -la$($N)pwd$N#+END_SRC$N$($N)Tail.$N"
-  Start-App @($org) 900 700
+  Start-App @($org) 900 700; Wait-Text
   Cmd $main 54; $pv = Preview-Of; $s = Shown $pv
   Select-Range $pv (At 'ls -la') ((At 'pwd') + 3)
   $got = Copied $menu
