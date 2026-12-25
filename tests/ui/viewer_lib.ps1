@@ -34,7 +34,8 @@ function Make-Fixtures($out, [string[]]$only) { foreach ($n in $only) { & $Gen -
 $Views = [ordered]@{ RENotepadGate = 'gate'; RENotepadPdfView = 'pdf'; RENotepadTableView = 'table'; RENotepadImageView = 'image'; RICHEDIT50W = 'preview'; Edit = 'text' }
 function View($main) { foreach ($k in $Views.Keys) { if ([T.VR]::Find($main, $k, $true) -ne [IntPtr]::Zero) { return $Views[$k] } }; 'none' }
 # The view once it is $want, or what shows after 6 s: a slow codec loads after the window appears.
-function Wait-View($main, $want) { for ($i = 0; $i -lt 300 -and (View $main) -ne $want; $i++) { Start-Sleep -Milliseconds 20 }; View $main }
+# The app is then done with the message that showed it: it sets, for example, read-only after that.
+function Wait-View($main, $want) { for ($i = 0; $i -lt 300 -and (View $main) -ne $want; $i++) { Start-Sleep -Milliseconds 20 }; Quiet $main 0; View $main }
 function Rows($main) { [int][Q]::SendMessageW([T.VR]::Find($main, 'SysListView32', $true), 0x1004, [IntPtr]::Zero, [IntPtr]::Zero) } # LVM_GETITEMCOUNT
 function Hash($f) { if (Test-Path $f) { (Get-FileHash $f).Hash.Substring(0, 12) + " $((Get-Item $f).Length) B" } else { 'gone' } }
 # The app's own dialog, or a system one (Save As): its handle, or zero after the wait.
