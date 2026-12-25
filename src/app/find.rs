@@ -28,6 +28,47 @@ const PLACE_PAUSE_MS: u32 = 150;
 /// To the dialog: LPARAM = Box<Counted>.
 const WM_FIND_PLACE: u32 = WM_APP + 1;
 
+/// To the dialog, after a search selected a match: go out of its way.
+const WM_FIND_CLEAR: u32 = WM_APP + 2;
+
+/// The place for a window of the size of r that lies on the screen part work.
+fn on_screen(r: RECT, work: RECT) -> (i32, i32) {
+    let fit = |at: i32, size: i32, lo: i32, hi: i32| at.min(hi - size).max(lo);
+    (fit(r.left, r.right - r.left, work.left, work.right), fit(r.top, r.bottom - r.top, work.top, work.bottom))
+}
+
+/// The nearest place for the dialog where it does not cover hit: above, below, left or
+/// right of it. None: it does not cover it, or no place is free.
+fn clear_of(dlg: RECT, hit: RECT, work: RECT) -> Option<(i32, i32)> {
+    if dlg.left >= hit.right || hit.left >= dlg.right || dlg.top >= hit.bottom || hit.top >= dlg.bottom {
+        return None;
+    }
+    let (w, h) = (dlg.right - dlg.left, dlg.bottom - dlg.top);
+    let (x, y) = on_screen(dlg, work);
+    [(x, hit.top - h), (x, hit.bottom), (hit.left - w, y), (hit.right, y)]
+        .into_iter()
+        .filter(|&(x, y)| on_screen(RECT { left: x, top: y, right: x + w, bottom: y + h }, work) == (x, y))
+        .min_by_key(|&(x, y)| (x - dlg.left).abs() + (y - dlg.top).abs())
+}
+
+/// The part of the nearest screen that the taskbar leaves free.
+unsafe fn work_area(near: RECT) -> RECT {
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromRect(&near, MONITOR_DEFAULTTONEAREST), &mut mi);
+    mi.rcWork
+}
+
+unsafe fn window_rect(h: HWND) -> RECT {
+    let mut r: RECT = std::mem::zeroed();
+    GetWindowRect(h, &mut r);
+    r
+}
+
+unsafe fn move_to(h: HWND, (x, y): (i32, i32)) {
+    SetWindowPos(h, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 struct Counted {
     id: u64,
     place: Result<Option<text::Place>, String>,
@@ -322,7 +363,11 @@ impl App {
                 self.set_message(msg);
                 if !self.find_dlg.is_null() {
                     self.find_note = msg;
-                    unsafe { count_soon(self.find_dlg) };
+                    unsafe {
+                        count_soon(self.find_dlg);
+                        // Posted: a second pane gets its selection only after this.
+                        PostMessageW(self.find_dlg, WM_FIND_CLEAR, 0, 0);
+                    }
                 }
                 true
             }
@@ -334,6 +379,55 @@ impl App {
                 let msg = text::regex_error(&err);
                 self.set_find_status(&msg);
                 false
+            }
+        }
+    }
+
+    /// The selection of the editor on the screen, with some room around it, and the height
+    /// of its first line. Only the part that the editor shows.
+    fn match_on_screen(&mut self, edit: HWND) -> Option<(RECT, i32)> {
+        let (s, e) = dialogs::edit_sel(edit);
+        let font = self.syntax_font(edit);
+        let room = self.s(8);
+        unsafe {
+            let at = |i: usize| {
+                let r = SendMessageW(edit, EM_POSFROMCHAR, i, 0) as i32;
+                (r != -1).then_some(((r & 0xFFFF) as i16 as i32, (r >> 16) as i16 as i32))
+            };
+            let dc = GetDC(edit);
+            let old = SelectObject(dc, font);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut tm);
+            SelectObject(dc, old);
+            ReleaseDC(edit, dc);
+            let mut view: RECT = std::mem::zeroed();
+            SendMessageW(edit, EM_GETRECT, 0, &mut view as *mut RECT as isize);
+            let (x, y) = at(s)?;
+            // The end of the text has no place: a wide letter behind the last one.
+            let (right, last) = at(e).or_else(|| at(e.max(1) - 1).map(|p| (p.0 + 2 * tm.tmAveCharWidth, p.1)))?;
+            let (left, right) = if last == y { (x, right) } else { (view.left, view.right) };
+            let mut r = RECT {
+                left: left.max(view.left) - room,
+                top: y.max(view.top) - room,
+                right: right.min(view.right) + room,
+                bottom: (last + tm.tmHeight).min(view.bottom) + room,
+            };
+            MapWindowPoints(edit, std::ptr::null_mut(), (&mut r as *mut RECT).cast(), 2);
+            Some((r, tm.tmHeight + 2 * room))
+        }
+    }
+
+    /// WM_FIND_CLEAR: the dialog never covers the match that it found.
+    fn clear_the_match(&mut self) {
+        let edit = self.pane_edit();
+        let Some((hit, line)) = self.match_on_screen(edit) else { return };
+        unsafe {
+            let dlg = window_rect(self.find_dlg);
+            let work = work_area(dlg);
+            // Of a match that leaves no free place, the first line.
+            let first = RECT { bottom: hit.top + line, ..hit };
+            if let Some(at) = clear_of(dlg, hit, work).or_else(|| clear_of(dlg, first, work)) {
+                move_to(self.find_dlg, at);
             }
         }
     }
@@ -428,6 +522,7 @@ impl App {
                 }
             }
             self.keep_range_on_open();
+            let mut at = self.find_pos;
             if !self.find_dlg.is_null() {
                 if self.find_is_replace == replace {
                     let edit = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
@@ -436,11 +531,18 @@ impl App {
                     highlight(edit);
                     return;
                 }
+                // The other dialog opens where this one is.
+                let r = window_rect(self.find_dlg);
+                at = at.or(Some((r.left, r.top)));
                 DestroyWindow(self.find_dlg);
             }
             self.find_is_replace = replace;
             let tpl = find_template(replace).build();
             self.find_dlg = CreateDialogIndirectParamW(dialogs::hinstance(), tpl.as_ptr().cast(), self.hwnd, Some(find_proc), 0);
+            let r = window_rect(self.find_dlg);
+            let (x, y) = at.unwrap_or((r.left, r.top));
+            let r = RECT { left: x, top: y, right: x + r.right - r.left, bottom: y + r.bottom - r.top };
+            move_to(self.find_dlg, on_screen(r, work_area(r)));
             ShowWindow(self.find_dlg, SW_SHOW);
         }
     }
@@ -717,6 +819,16 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
             app().count_place();
             1
         }
+        WM_FIND_CLEAR => {
+            app().clear_the_match();
+            1
+        }
+        // The end of a drag by the user, not of a move by the app.
+        WM_EXITSIZEMOVE => {
+            let r = window_rect(dlg);
+            app().find_pos = Some((r.left, r.top));
+            1
+        }
         WM_FIND_PLACE => {
             app().show_place(*Box::from_raw(lparam as *mut Counted));
             1
@@ -756,6 +868,41 @@ pub(super) fn open_url(hwnd: HWND, url: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::{clear_of, on_screen, RECT};
+
+    /// Judge: the rule itself, on many places of the dialog, the match and the screen.
+    #[test]
+    fn the_dialog_leaves_the_match_free_and_stays_on_the_screen() {
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut n = |lo: i32, hi: i32| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            lo + (x % (hi - lo) as u64) as i32
+        };
+        let rect = |x: i32, y: i32, w: i32, h: i32| RECT { left: x, top: y, right: x + w, bottom: y + h };
+        let apart = |a: RECT, b: RECT| a.left >= b.right || b.left >= a.right || a.top >= b.bottom || b.top >= a.bottom;
+        let inside = |a: RECT, b: RECT| a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom;
+        for _ in 0..20_000 {
+            let work = rect(n(-1920, 1), n(-100, 100), 1280, 700);
+            let (w, h) = (n(200, 500), n(150, 300));
+            let dlg = rect(n(-3000, 3000), n(-3000, 3000), w, h);
+            let (left, top) = on_screen(dlg, work);
+            let shown = rect(left, top, w, h);
+            assert!(inside(shown, work));
+            assert!(!inside(dlg, work) || (left, top) == (dlg.left, dlg.top), "it moved with no need");
+            // A line of text always leaves room above or below.
+            let hit = rect(work.left + n(0, 1000), work.top + n(0, 660), n(10, 2000), n(15, 40));
+            match clear_of(shown, hit, work) {
+                None => assert!(apart(shown, hit)),
+                Some((x, y)) => {
+                    assert!(!apart(shown, hit), "it moved with no need");
+                    assert!(inside(rect(x, y, w, h), work) && apart(rect(x, y, w, h), hit), "{x} {y}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_text_of_find_or_replace_is_cut_in_any_language() {
         crate::i18n::in_each_language(|lang| {

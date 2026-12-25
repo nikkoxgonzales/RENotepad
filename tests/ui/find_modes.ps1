@@ -79,7 +79,7 @@ function Key($h, $vk, [int[]]$held = @()) {
   try { [Q]::PostMessageW($h, 0x100, [IntPtr]$vk, [IntPtr]1) | Out-Null; Quiet $h } finally { [Fk]::Release($main) }
 }
 $SHIFT = 0x10; $CTRL = 0x11; $ENTER = 0x0D; $F3 = 0x72
-Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);'
+Add-Type -Name Child -Namespace Lib -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w); [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, [In, Out] int[] p); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
 function Checked($dlg, $id) { [Q]::SendMessageW([Q]::GetDlgItem($dlg, $id), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1 } # BM_GETCHECK
 function Set-Sel($s, $t = $s) { [Q]::SendMessageW($e, $EM_SETSEL, [IntPtr]$s, [IntPtr]$t) | Out-Null }
 function Set-Doc($s) { Set-Sel 0 -1; Type-Text $e $s }
@@ -396,6 +396,34 @@ try {
   $dlg = Open-Dlg $IDM_REPLACE
   Click-Ctrl $dlg $IDCANCEL; Set-Doc 'cat cat'; $dlg = Open-Dlg $IDM_REPLACE
   Check 'G: a dialog that opens with nothing selected searches everywhere' (Checked $dlg $IDC_IN_SELECTION) $false
+  Click-Ctrl $dlg $IDCANCEL
+
+  # H. The dialog goes out of the way of the match, and opens where the user left it.
+  function Rect($h) { $r = New-Object int[] 4; [Q]::GetWindowRect($h, $r) | Out-Null; $r }
+  function Match-At { # the middle of the selected match on the screen
+    $s = [int]((Sel $e) -split '-')[0] + 1; $at = [Q]::SendMessageW($e, 0xD6, [IntPtr]$s, [IntPtr]::Zero).ToInt64() # EM_POSFROMCHAR
+    [int[]]$pt = @(($at -band 0xFFFF), ((($at -shr 16) -band 0xFFFF) + 8)); [Lib.Child]::ClientToScreen($e, $pt) | Out-Null; $pt
+  }
+  function Covers { $r = Rect $dlg; $m = Match-At; $m[0] -ge $r[0] -and $m[0] -lt $r[2] -and $m[1] -ge $r[1] -and $m[1] -lt $r[3] }
+  function Put-Dlg($x, $y) { [Q]::SetWindowPos($dlg, [IntPtr]::Zero, $x, $y, 0, 0, 0x15) | Out-Null; Quiet $dlg } # NOSIZE | NOZORDER | NOACTIVATE
+  Set-Doc ((1..14 | ForEach-Object { if ($_ -in 4, 5) { "row $_ cat" } else { "row $_" } }) -join "`r`n"); Set-Sel 0
+  $dlg = Open-Dlg $IDM_FIND
+  Set-Ctrl $dlg $IDC_FIND_TEXT 'cat'; Cmd $dlg 1
+  $m = Match-At; Put-Dlg ($m[0] - 60) ($m[1] - 60); $was = Covers
+  Cmd $dlg 1
+  $now = Covers; $r = Rect $dlg
+  Check 'H: the dialog goes out of the way of the match' "$was $now" 'True False'
+  Cmd $dlg 1
+  Check 'H: and stays where it is when it covers nothing' "$(Covers) $((Rect $dlg) -join ',')" "False $($r -join ',')"
+  Put-Dlg 300 420; [Q]::SendMessageW($dlg, 0x232, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_EXITSIZEMOVE: the end of a drag
+  $dragged = (Rect $dlg)[0..1] -join ','
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_FIND; $again = (Rect $dlg)[0..1] -join ','
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_REPLACE
+  Check 'H: after a drag both dialogs open there again' "$again $((Rect $dlg)[0..1] -join ',')" "$dragged $dragged"
+  Put-Dlg -30000 -30000; [Q]::SendMessageW($dlg, 0x232, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Click-Ctrl $dlg $IDCANCEL; $dlg = Open-Dlg $IDM_FIND; $r = Rect $dlg
+  $screen = 76..79 | ForEach-Object { [Lib.Child]::GetSystemMetrics($_) } # the box around all screens
+  Check 'H: but always on a screen' ($r[0] -ge $screen[0] -and $r[1] -ge $screen[1] -and $r[2] -le $screen[0] + $screen[2] -and $r[3] -le $screen[1] + $screen[3]) $true
   Click-Ctrl $dlg $IDCANCEL
   # (next step)
 } finally {

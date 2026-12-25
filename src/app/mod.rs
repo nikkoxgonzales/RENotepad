@@ -553,6 +553,8 @@ pub struct App {
     in_selection: bool,
     /// The part of the text that "In selection" searches.
     find_range: Option<find::FindRange>,
+    /// Where the user dragged Find or Replace, in screen pixels: it opens there again.
+    find_pos: Option<(i32, i32)>,
     /// What the last search said ("Found next from the top"), for the line of the dialog.
     find_note: &'static str,
     font: HFONT,
@@ -702,6 +704,7 @@ impl App {
             in_selection: false,
             find_note: "",
             find_range: None,
+            find_pos: None,
             font: std::ptr::null_mut(),
             dpi: 96,
             settings: Settings::default(),
@@ -826,6 +829,7 @@ pub fn create(cmd_show: i32, args: &text::Args, settings: Settings) -> Option<()
             in_selection: false,
             find_note: "",
             find_range: None,
+            find_pos: None,
             font: std::ptr::null_mut(),
             dpi: 96,
             settings,
