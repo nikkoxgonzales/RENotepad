@@ -13,6 +13,10 @@ $env:RENOTEPAD_PINS_FROM = 'RENotepad.Test.NoSuchList'
 Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 
 Add-Type -AssemblyName System.Drawing
+# Real pixels, also on a display with a scale of 125 %: without this Windows gives
+# PowerShell scaled sizes, and the app, DWM and PrintWindow use real ones.
+Add-Type -Name Dpi -Namespace Lib -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); [DllImport("user32.dll")] public static extern uint GetDpiForSystem();'
+[Lib.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null # PER_MONITOR_AWARE_V2
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
 public static class Q {
@@ -118,7 +122,8 @@ function Show-Ghost($h, $w = 952, $hgt = 607) {
   $ex = [Q]::GetWindowLongPtrW($h, -20).ToInt64() -bor 0x80000 -bor 0x20 -bor 0x80 # LAYERED | TRANSPARENT | TOOLWINDOW
   [Q]::SetWindowLongPtrW($h, -20, [IntPtr]$ex) | Out-Null
   [Q]::SetLayeredWindowAttributes($h, 0, 1, 2) | Out-Null # LWA_ALPHA
-  [Q]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $w, $hgt, 0x0040 -bor 0x0010 -bor 0x0004) | Out-Null # SHOWWINDOW|NOACTIVATE|NOZORDER
+  $s = [Lib.Dpi]::GetDpiForWindow($h) / 96.0 # the size is the one at 100 %
+  [Q]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, [int]($w * $s), [int]($hgt * $s), 0x0040 -bor 0x0010 -bor 0x0004) | Out-Null # SHOWWINDOW|NOACTIVATE|NOZORDER
   Start-Sleep -Milliseconds 700
 }
 # Crop a Snap of $h to what's visible on screen (drops the invisible resize borders).

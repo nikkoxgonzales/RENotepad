@@ -183,7 +183,7 @@ try {
 
   $hx = [int](($rs[0][0] + $rs[0][2]) / 2)
   # The handle sits above the lower pane's header (28 px) and frame (2 px) at 96 DPI.
-  $hy = [int]$rs[1][1] - 28 - 2 - 3
+  $hy = [int]($rs[1][1] - (28 + 2 + 3) * [Lib.Dpi]::GetDpiForWindow($main) / 96.0)
   Drag-Point $main $hx $hy $hx ($hy + 90)
   $rs2 = Get-Rects $main ([Z.SplitHelp]::VisibleByClass($main, 'Edit')) 1
   Assert-NoOverlap 'rows post-drag non-overlapping' $rs2
