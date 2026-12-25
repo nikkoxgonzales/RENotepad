@@ -28,6 +28,15 @@ public sealed class GateJob : IDisposable {
   [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr p, uint code);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
+  [DllImport("dwmapi.dll")] static extern int DwmFlush();
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int i);
+  /// The frames that the desktop shows in a second, measured over 12 frames.
+  public static double FrameRate() { DwmFlush(); var t = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 12; i++) DwmFlush(); return 12 / t.Elapsed.TotalSeconds; }
+  /// The refresh rate that the display is set to.
+  public static int RefreshRate() { IntPtr dc = GetDC(IntPtr.Zero); int r = GetDeviceCaps(dc, 116); ReleaseDC(IntPtr.Zero, dc); return r; }
+
   IntPtr station, desktop, job, process;
 
   /// ownStation: for station.ps1. Without low the priority is the one of the caller.

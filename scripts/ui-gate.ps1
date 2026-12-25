@@ -106,7 +106,9 @@ try {
     foreach ($f in 'RENotepad-0.28.0-setup.exe', 'RENotepad-0.28.0-portable.zip', 'SHA256SUMS.txt') { Invoke-WebRequest "https://github.com/nikkoxgonzales/RENotepad/releases/download/v0.28.0/$f" -OutFile "$Old\$f" }
   }
   Run-All @($jobs | Where-Object Run -ne 'alone') $Lanes
+  $rate = [GateJob]::FrameRate()
   Run-All @($jobs | Where-Object Run -eq 'alone') 1
+  $rate = [Math]::Min($rate, [GateJob]::FrameRate()); $refresh = [GateJob]::RefreshRate() # also when the display goes off in between
   $table = foreach ($r in $rows | Sort-Object script) {
     $mine = @($jobs | Where-Object Script -eq $r.script); $sum = @{}; foreach ($k in 'Checks', 'Fails') { $sum[$k] = [int]($mine | Measure-Object $k -Sum).Sum }
     if ($sum.Fails) { $bad += "$($r.script): $($sum.Fails) checks fail" }
@@ -118,11 +120,16 @@ try {
   foreach ($r in $table | Where-Object { $_.checks + $_.fails -lt $_.known }) { foreach ($j in $jobs | Where-Object { $_.Script -eq $r.script -and "$($_.Code)" -eq '0' -and -not $_.Fails }) { "---- $($j.Name)"; $j.Text } }
   $table | Format-Table script, checks, known, fails, seconds, parts | Out-String -Width 120
   if ($LogDir) { $table | Export-Csv (Join-Path $LogDir 'results.csv') }
+  "The desktop shows $([Math]::Round($rate, 1)) frames a second, the display is set to $refresh Hz"
+  # With the display off Windows shows about 4 frames a second: no proof of a smooth glide.
+  $again = @($rows.script | Where-Object { $_ -in 'scroll_pacing', 'smooth_scroll', 'smooth_lists', 'scroll_pixels', 'wheel_scroll' })
+  if ($rate -ge $refresh / 3) { $again = @() }
   "$(@($table).Count) scripts, $(($table | Measure-Object checks -Sum).Sum) checks pass, $(($table | Measure-Object fails -Sum).Sum) fail, $([int]$clock.Elapsed.TotalSeconds) s with $Lanes lanes"
 } finally {
   foreach ($j in $running) { $j.Process.Dispose() }
   Remove-Run $PID
 }
 if ($bad) { ''; $bad | ForEach-Object { "GATE FAIL $_" }; exit 1 }
+if ($again) { "GATE PASS, BUT THE DISPLAY WAS OFF: the timing checks prove nothing about a normal frame rate. Run them again with the display on: -Only $($again -join ',')"; exit 0 }
 'GATE PASS'
 exit 0
