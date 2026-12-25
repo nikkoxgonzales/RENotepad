@@ -99,3 +99,11 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Daily work and the UI scripts: cargo build --profile daily, then
+# -Exe target\daily\RENotepad.exe. The last check and the release use --release.
+[profile.daily]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
