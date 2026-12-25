@@ -18,8 +18,16 @@ function Launch($name, $content) {
   $f = Join-Path $Dir $name
   [IO.File]::WriteAllText($f, $content)
   $script:p = Start-Process $Exe -ArgumentList "`"$f`"" -WindowStyle Hidden -PassThru
-  $script:main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Start-Sleep -Milliseconds 300
-  $script:e = [Q]::VisibleEdit($main)
+  $script:main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value)
+  if ($main -eq [IntPtr]::Zero) { throw "No window for $name" }
+  # The window comes before the text of its file. No file here is empty.
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $script:e = [Q]::VisibleEdit($main)
+    if ($e -ne [IntPtr]::Zero -and [Q]::SendMessageW($e, 0x0E, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero) { Quiet $main; return } # WM_GETTEXTLENGTH
+    Start-Sleep -Milliseconds 10
+  } while ($clock.Elapsed.TotalSeconds -lt 20)
+  throw "The editor shows no text of $name"
 }
 function Quit {
   [void][Q]::SendMessageW($e, 0xB9, [IntPtr]0, [IntPtr]0) # EM_SETMODIFY: no save prompt
