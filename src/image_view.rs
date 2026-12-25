@@ -1791,11 +1791,10 @@ mod tests {
         // 32 x 16, red at the left. Orientation 6: the left side is the top.
         let mut c = image_edit::Canvas::new(32, 16, [255, 0, 0, 255]);
         c.fill_rect(image_edit::Rect::new(0, 0, 16, 16), [0, 0, 255, 255]);
-        let path = std::env::temp_dir().join(format!("renotepad-exif-{}.jpg", std::process::id()));
-        let p = path.to_string_lossy().into_owned();
+        let dir = crate::test_dir::TestDir::new("exif");
+        let p = dir.file("photo.jpg");
         image_edit::save_atomic(&c, &p, image_edit::SaveFormat::Jpeg).unwrap();
-        let mut bytes = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        let mut bytes = std::fs::read(&p).unwrap();
         let mut app1 = vec![0xFF, 0xE1, 0, 34];
         app1.extend(b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
         bytes.splice(2..2, app1);

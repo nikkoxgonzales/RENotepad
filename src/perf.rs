@@ -197,7 +197,7 @@ mod tests {
 
         // Find in files: 5,000 small files in 50 folders, warm. The allocations are of
         // this thread only: the walk, with the names and paths of the files.
-        let dir = std::env::temp_dir().join(format!("renotepad_perf_files_{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("perf-files");
         for i in 0..5000 {
             let d = dir.join(format!("d{}", i % 50));
             std::fs::create_dir_all(&d).unwrap();
@@ -211,7 +211,6 @@ mod tests {
         let (_, a) = allocs(|| find("needle", false));
         row("files_5000_text", min_ms(5, || find("needle", false)), a);
         row("files_5000_regex", min_ms(3, || find("need\\w+", true)), 0);
-        let _ = std::fs::remove_dir_all(&dir);
 
         unsafe {
             let null = std::ptr::null_mut();

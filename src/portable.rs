@@ -188,15 +188,10 @@ impl Drop for Ini {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("renotepad_ini_{name}_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&d);
-        d.join(FILE)
-    }
-
     #[test]
     fn any_text_comes_back_and_unknown_lines_stay() {
-        let p = temp("text");
+        let dir = crate::test_dir::TestDir::new("ini-text");
+        let p = dir.join(FILE);
         std::fs::write(&p, "; my notes\r\n[x]\r\nfuture=1\r\niZoom=90").unwrap();
         let odd = " a=b\\t\t\"x\"\r\n\u{65E5}\u{1F600}; ";
         let files = vec![r"C:\new\tab.txt".to_string(), "D:\\\u{4E2D}=\\a b.md".to_string()];
@@ -214,25 +209,25 @@ mod tests {
         drop(k);
         let raw = std::fs::read_to_string(&p).unwrap();
         assert!(raw.starts_with("; my notes\r\n[x]\r\nfuture=1\r\niZoom=150\r\n"), "{raw}");
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
     #[test]
     fn an_empty_or_utf16_file_works_and_a_read_writes_nothing() {
-        let p = temp("empty");
+        let dir = crate::test_dir::TestDir::new("ini-empty");
+        let p = dir.join(FILE);
         std::fs::write(&p, b"").unwrap();
         assert_eq!(Ini::open(&p, false).unwrap().get("iZoom"), None);
         assert_eq!(std::fs::read(&p).unwrap(), b"");
         let utf16: Vec<u8> = [0xFFu8, 0xFE].into_iter().chain("fWrap=1\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         std::fs::write(&p, utf16).unwrap();
         assert_eq!(Ini::open(&p, false).unwrap().get("fWrap").as_deref(), Some("1"));
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
     /// Windows that write at the same time lose no value of each other.
     #[test]
     fn parallel_writers_keep_all_values() {
-        let p = temp("parallel");
+        let dir = crate::test_dir::TestDir::new("ini-parallel");
+        let p = dir.join(FILE);
         std::fs::write(&p, b"").unwrap();
         std::thread::scope(|s| {
             for t in 0..4 {
@@ -243,6 +238,5 @@ mod tests {
         let k = Ini::open(&p, false).unwrap();
         assert!((0..4).all(|t| (0..10).all(|i| k.get(&format!("v{t}_{i}")).is_some())));
         drop(k);
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

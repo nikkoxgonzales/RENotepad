@@ -651,8 +651,7 @@ mod tests {
 
     #[test]
     fn collect_files_skips_git_and_hidden() {
-        let dir = std::env::temp_dir().join(format!("renotepad-qo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("quick-open");
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join(".git/config"), "x").unwrap();
@@ -665,7 +664,5 @@ mod tests {
 
         let with_hidden = collect_files(&dir, true, 100);
         assert_eq!(with_hidden, vec![".hidden", "README.md", "src/main.rs"]);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

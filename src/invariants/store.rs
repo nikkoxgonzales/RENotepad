@@ -143,7 +143,7 @@ fn prop_a_damaged_session_is_safe_or_nothing() {
 #[test]
 fn prop_each_draft_of_a_dead_window_comes_back_one_time() {
     use std::os::windows::fs::OpenOptionsExt;
-    let root = std::env::temp_dir().join(format!("renotepad-drafts-{}", std::process::id()));
+    let root = crate::test_dir::TestDir::new("drafts");
     check(0x300D_0000, 25, &[], 0, 5, |c| {
         let _ = std::fs::remove_dir_all(&root);
         let (dead, first, second) = (3_000_000_000u32, 3_100_000_000u32, 3_200_000_000u32);
@@ -182,7 +182,6 @@ fn prop_each_draft_of_a_dead_window_comes_back_one_time() {
         got.sort();
         same("drafts", &got, &want)
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

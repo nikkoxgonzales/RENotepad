@@ -1558,7 +1558,7 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let dir = std::env::temp_dir().join(format!("renotepad-setup-lnk-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("setup");
         let lnk = dir.join("sub").join("RENotepad.lnk");
         let target = std::env::current_exe().unwrap();
         create_shortcut(&lnk, &target).unwrap();
@@ -1570,13 +1570,11 @@ mod tests {
         };
         assert_eq!(id, "NikkoGonzales.RENotepad");
         assert!(remove_file_any(&lnk));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn place_exe_replaces_and_leaves_no_temp() {
-        let dir = std::env::temp_dir().join(format!("renotepad-setup-place-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("setup");
         let src = dir.join("src.bin");
         std::fs::write(&src, b"new").unwrap();
         let dst = dir.join(EXE);
@@ -1589,6 +1587,5 @@ mod tests {
         std::fs::write(dir.join(format!("{EXE}.old-1")), b"x").unwrap();
         remove_leftovers(&dir);
         assert!(!dir.join(format!("{EXE}.old-1")).exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

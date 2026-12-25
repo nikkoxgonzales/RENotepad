@@ -2161,11 +2161,6 @@ mod tests {
         ShapeStyle { outline: true, fill, size: 1, outline_color: RED, fill_color: BLUE }
     }
 
-    fn temp(name: &str) -> String {
-        let d = std::env::temp_dir().join(format!("renotepad-imgedit-{}-{name}", std::process::id()));
-        d.to_string_lossy().into_owned()
-    }
-
     #[test]
     fn premul_roundtrip_and_colorref() {
         for c in [RED, rgba(10, 200, 30, 128), rgba(0, 0, 0, 0), WHITE] {
@@ -2507,7 +2502,8 @@ mod tests {
         c.fill_rect(Rect::new(0, 0, 8, 8), premul(RED));
         c.put(15, 7, [0, 0, 0, 0]);
         for (ext, fmt) in [("png", SaveFormat::Png), ("jpg", SaveFormat::Jpeg), ("bmp", SaveFormat::Bmp)] {
-            let path = temp(&format!("rt.{ext}"));
+            let dir = crate::test_dir::TestDir::new("image");
+            let path = dir.file(&format!("rt.{ext}"));
             assert_eq!(format_for_path(&path), Some(fmt));
             std::fs::write(&path, b"old contents").unwrap();
             save_atomic(&c, &path, fmt).unwrap();
@@ -2530,7 +2526,6 @@ mod tests {
             let dir = std::path::Path::new(&path).parent().unwrap();
             let leftover = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().ends_with(&tmp_name));
             assert!(!leftover, "temp file left behind");
-            let _ = std::fs::remove_file(&path);
         }
         assert_eq!(format_for_path("a.gif"), None);
         assert_eq!(format_for_path("a.svg"), None);
@@ -2744,7 +2739,8 @@ mod tests {
         e.canvas.fill_rect(Rect::new(0, 0, 16, 8), premul(BLUE));
         e.set_layer_visible(2, false);
         for (ext, fmt) in [("png", SaveFormat::Png), ("jpg", SaveFormat::Jpeg)] {
-            let path = temp(&format!("layers.{ext}"));
+            let dir = crate::test_dir::TestDir::new("image");
+            let path = dir.file(&format!("layers.{ext}"));
             let flat = e.flatten().into_owned();
             save_atomic(&flat, &path, fmt).unwrap();
             let dec = crate::image_view::decode_raster(&std::fs::read(&path).unwrap()).unwrap();
@@ -2760,7 +2756,6 @@ mod tests {
             } else {
                 assert!(right & 0xFF > 230 && (right >> 16) & 0xFF > 230, "JPEG flattens on white: {right:08x}");
             }
-            let _ = std::fs::remove_file(&path);
         }
         assert_eq!(e.layer_count(), 3, "Save keeps the layers");
     }

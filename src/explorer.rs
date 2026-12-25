@@ -2362,7 +2362,7 @@ mod tests {
     fn a_rename_during_a_listing_lists_again_under_the_new_path() {
         // v0.22.0: the in-flight result came back under the old path, was
         // dropped, and left `listing` set: every later relist coalesced.
-        let dir = scratch("rename-listing");
+        let dir = crate::test_dir::TestDir::new("rename-listing");
         std::fs::create_dir(dir.join("old")).unwrap();
         let mut ex = Explorer::empty();
         ex.nodes.insert(3, Node { item: 0, path: dir.join("old"), wname: wide("old"), name: "old".into(), kind: Kind::Dir, load: Load::Done, want: 0, listing: false, pending_relist: false });
@@ -2375,7 +2375,6 @@ mod tests {
         assert!(n.listing && n.want != seq_old && !n.pending_relist, "a fresh listing for the new path");
         // The old listing's result is stale: find() misses its path.
         assert!(ex.find(&dir.join("old")).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2396,27 +2395,20 @@ mod tests {
         assert!(ex.watch_thread.is_none() && ex.watch_stop.is_none());
         ex.shutdown(); // second call: no-op, no panic
     }
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("renotepad-explorer-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn unique_name_counts_up_from_two() {
-        let dir = scratch("unique");
+        let dir = crate::test_dir::TestDir::new("unique");
         assert_eq!(unique_name(&dir, "New Text Document", ".txt"), dir.join("New Text Document.txt"));
         std::fs::write(dir.join("New Text Document.txt"), b"").unwrap();
         assert_eq!(unique_name(&dir, "New Text Document", ".txt"), dir.join("New Text Document (2).txt"));
         std::fs::write(dir.join("New Text Document (2).txt"), b"").unwrap();
         assert_eq!(unique_name(&dir, "New Text Document", ".txt"), dir.join("New Text Document (3).txt"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn list_dir_sorts_filters_and_caps() {
-        let dir = scratch("list");
+        let dir = crate::test_dir::TestDir::new("list");
         std::fs::create_dir(dir.join("sub")).unwrap();
         for i in 0..(MAX_ITEMS + 5) {
             std::fs::write(dir.join(format!("f{i}.txt")), b"").unwrap();
@@ -2431,7 +2423,6 @@ mod tests {
         assert_eq!(v[1].name, "f0.txt");
         assert_eq!(v[2].name, "f1.txt");
         assert_eq!(list_dir(&dir, true).unwrap().1, MAX_ITEMS + 7);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2470,7 +2461,7 @@ mod tests {
 
     #[test]
     fn create_named_creates_files_and_folders_and_refuses_duplicates() {
-        let dir = scratch("create_named");
+        let dir = crate::test_dir::TestDir::new("create_named");
         let mut ex = Explorer::empty();
         let f = ex.create_named(&dir, "hello.rs", false).unwrap();
         assert!(f.is_file());
@@ -2478,7 +2469,6 @@ mod tests {
         let d = ex.create_named(&dir, "nested", true).unwrap();
         assert!(d.is_dir());
         assert!(ex.create_named(&dir, "nested", true).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn files(v: &[&str]) -> Vec<String> {

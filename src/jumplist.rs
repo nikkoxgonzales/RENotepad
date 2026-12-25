@@ -655,8 +655,7 @@ mod tests {
     fn add_recent_and_pin_historical_item_with_test_app_id() {
         let stamp = format!("{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
         let test_id = format!("RENotepad.UnitTest.JL.{stamp}");
-        let dir = std::env::temp_dir().join(format!("renotepad-jl-unit-{stamp}"));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("jump-list");
         let f1 = dir.join("history_one.txt");
         let f2 = dir.join("history_two.txt");
         std::fs::write(&f1, "one").unwrap();
@@ -714,6 +713,5 @@ mod tests {
                 .join(format!("{c:x}.automaticDestinations-ms"));
             let _ = std::fs::remove_file(ad);
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

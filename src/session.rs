@@ -518,16 +518,6 @@ pub fn clear_session(dir: &Path) {
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "renotepad_session_test_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn a_stamp_survives_the_manifest_and_an_old_manifest_has_none() {
         let stamp = Some((UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700), 42u64));
@@ -592,13 +582,12 @@ mod tests {
         snap.split = Some(SplitSnap { mode: "rows".into(), panes: vec![1, 0], active_pane: 1, ratios: vec![-1, 4200, -1, -1, 5000] });
         assert_eq!(parse_snapshot(&serialize_snapshot(&snap)), Some(snap.clone()));
 
-        let root = temp_dir("adopt_split");
+        let root = crate::test_dir::TestDir::new("adopt_split");
         let one = SessionSnapshot { split: None, active_tab: 0, tabs: vec![snap.tabs[0].clone()] };
         save_snapshot_to(&process_session_dir(&root, 43001), &one, &[]).unwrap();
         save_snapshot_to(&process_session_dir(&root, 43002), &snap, &[]).unwrap();
         let merged = adopt_orphaned_sessions(&root, 43099, |_| false).unwrap();
         assert_eq!(merged.split.unwrap().panes, vec![2, 1]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -610,7 +599,7 @@ mod tests {
 
     #[test]
     fn save_restore_prune_and_cleanup() {
-        let dir = temp_dir("roundtrip");
+        let dir = crate::test_dir::TestDir::new("roundtrip");
         let snap1 = SessionSnapshot { split: None,
             active_tab: 1,
             tabs: vec![
@@ -674,7 +663,6 @@ mod tests {
 
         clear_session(&dir);
         assert!(load_snapshot_from(&dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Real multi-window regression at the session layer: two windows write
@@ -682,7 +670,7 @@ mod tests {
     /// clearing one window must never touch the other's buffers.
     #[test]
     fn sibling_windows_never_touch_each_other_buffers() {
-        let root = temp_dir("multiwindow_isolation");
+        let root = crate::test_dir::TestDir::new("multiwindow_isolation");
         let a = process_session_dir(&root, 41001);
         let b = process_session_dir(&root, 41002);
         let snap_a = SessionSnapshot { split: None,
@@ -730,7 +718,6 @@ mod tests {
         assert!(!a.exists(), "A's subdir removed on clean close");
         assert_eq!(load_snapshot_from(&b), Some(snap_b));
         assert_eq!(read_buffer(&b, &buffer_filename(1)).as_deref(), Some("window B draft"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Adoption: a dead sibling's session and the legacy flat session are
@@ -738,7 +725,7 @@ mod tests {
     /// is never adopted or removed. Uses a fake liveness predicate.
     #[test]
     fn adopt_merges_dead_and_legacy_but_never_live() {
-        let root = temp_dir("adopt_orphans");
+        let root = crate::test_dir::TestDir::new("adopt_orphans");
         // Dead sibling p42001: two tabs (one dirty buffer, one clean file).
         let dead = process_session_dir(&root, 42001);
         let dead_snap = SessionSnapshot { split: None,
@@ -779,16 +766,14 @@ mod tests {
         assert_eq!(read_buffer(&live, &buffer_filename(1)).as_deref(), Some("live window draft"));
         // A second adoption finds nothing new.
         assert_eq!(adopt_orphaned_sessions(&root, 42099, |pid| pid == 42002), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn rejects_path_traversal_buffer_names() {
-        let dir = temp_dir("traversal");
+        let dir = crate::test_dir::TestDir::new("traversal");
         assert_eq!(read_buffer(&dir, "../secret.txt"), None);
         assert_eq!(read_buffer(&dir, r"..\secret.txt"), None);
         assert_eq!(read_buffer(&dir, "not_a_tab.txt"), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -800,7 +785,7 @@ mod tests {
             Some("RENotepad")
         );
 
-        let dir = temp_dir("escape_and_clear");
+        let dir = crate::test_dir::TestDir::new("escape_and_clear");
         let special_path = "C:\\work\\tab\tline\r\nname.txt".to_string();
         let snap = SessionSnapshot { split: None,
             active_tab: 0,
@@ -848,40 +833,36 @@ mod tests {
         assert!(!dir.join(buffer_filename(1)).exists());
         assert!(!dir.join("session.dat.tmp").exists());
         assert!(dir.join("keep.txt").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_atomic_creates_new_file() {
-        let dir = temp_dir("atomic_new");
+        let dir = crate::test_dir::TestDir::new("atomic_new");
         let target = dir.join("session.dat");
         write_atomic(&target, b"fresh manifest").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"fresh manifest");
         assert!(!dir.join("session.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_atomic_replaces_existing_file() {
-        let dir = temp_dir("atomic_replace");
+        let dir = crate::test_dir::TestDir::new("atomic_replace");
         let target = dir.join("session.dat");
         std::fs::write(&target, b"old manifest content").unwrap();
         write_atomic(&target, b"new").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!dir.join("session.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_atomic_preserves_old_content_on_write_failure() {
-        let dir = temp_dir("atomic_fail");
+        let dir = crate::test_dir::TestDir::new("atomic_fail");
         let target = dir.join("session.dat");
         std::fs::write(&target, b"precious old manifest").unwrap();
         let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
         let r = write_atomic_with(&target, b"new", |_, _| Err(full));
         assert!(r.is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"precious old manifest");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

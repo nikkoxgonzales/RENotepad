@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn resolve_reads_the_disk_and_stops_at_root() {
-        let base = std::env::temp_dir().join(format!("renotepad-ec-{}", std::process::id()));
+        let base = crate::test_dir::TestDir::new("editorconfig");
         let deep = base.join("top").join("mid").join("leaf");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(base.join(".editorconfig"), "[*]\ncharset = utf-16le\n").unwrap();
@@ -502,6 +502,5 @@ mod tests {
         assert_eq!(p.charset, None, "root = true stops the search before the base folder");
         let p = resolve(&base.join("top").join("x.txt").to_string_lossy());
         assert_eq!(p.charset, Some(Encoding::Utf16Le));
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

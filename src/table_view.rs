@@ -2794,7 +2794,8 @@ mod tests {
     #[test]
     fn calamine_extracts_multi_sheet_xlsx_lazily() {
         use std::io::Write;
-        let tmp = std::env::temp_dir().join("renotepad_test_sheets.xlsx");
+        let dir = crate::test_dir::TestDir::new("sheets");
+        let tmp = dir.join("sheets.xlsx");
         {
             let file = std::fs::File::create(&tmp).unwrap();
             let mut zw = zip::ZipWriter::new(file);
@@ -2865,7 +2866,6 @@ mod tests {
         assert_eq!(model.sheets[0].right_align, vec![false, true]);
 
         model.ensure_sheet_loaded(1);
-        let _ = std::fs::remove_file(&tmp);
         assert!(model.sheets[1].loaded);
         assert_eq!(model.sheets[1].name, "Detail");
         assert_eq!(model.sheets[1].cell(0, 0), Some("North"));

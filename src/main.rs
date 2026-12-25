@@ -47,6 +47,8 @@ mod portable;
 mod perf;
 #[cfg(test)]
 mod invariants;
+#[cfg(test)]
+mod test_dir;
 mod preview;
 mod print;
 mod quick_open;
