@@ -1,5 +1,7 @@
-# The UI gate: runs the scripts of tests/ui side by side and exits 1 when a check fails,
-# a script is missing or ends early, or gives fewer checks than tests/ui/gate.csv says.
+# The UI gate: runs the scripts of tests/ui side by side.
+# Exit code 0: all checks pass. 1: a check fails, a script is missing or ends early, or
+# gives fewer checks than tests/ui/gate.csv says. 2: all checks pass, but the display was
+# off, so the timing checks prove nothing: run them again with the display on.
 # Usage: pwsh scripts/ui-gate.ps1 -Exe target\release\RENotepad.exe
 #   -Lanes n      how many scripts run at the same time
 #   -Only names   a part of the scripts, for example -Only smoke,viewer_*
@@ -122,14 +124,15 @@ try {
   if ($LogDir) { $table | Export-Csv (Join-Path $LogDir 'results.csv') }
   "The desktop shows $([Math]::Round($rate, 1)) frames a second, the display is set to $refresh Hz"
   # With the display off Windows shows about 4 frames a second: no proof of a smooth glide.
+  # The refresh rate can read 0 or 1 (the default rate, a remote session): take at least 60.
   $again = @($rows.script | Where-Object { $_ -in 'scroll_pacing', 'smooth_scroll', 'smooth_lists', 'scroll_pixels', 'wheel_scroll' })
-  if ($rate -ge $refresh / 3) { $again = @() }
+  if ($rate -ge [Math]::Max(60, $refresh) / 3) { $again = @() }
   "$(@($table).Count) scripts, $(($table | Measure-Object checks -Sum).Sum) checks pass, $(($table | Measure-Object fails -Sum).Sum) fail, $([int]$clock.Elapsed.TotalSeconds) s with $Lanes lanes"
 } finally {
   foreach ($j in $running) { $j.Process.Dispose() }
   Remove-Run $PID
 }
 if ($bad) { ''; $bad | ForEach-Object { "GATE FAIL $_" }; exit 1 }
-if ($again) { "GATE PASS, BUT THE DISPLAY WAS OFF: the timing checks prove nothing about a normal frame rate. Run them again with the display on: -Only $($again -join ',')"; exit 0 }
+if ($again) { "GATE NOT PROVEN, THE DISPLAY WAS OFF: all checks pass, but the timing checks prove nothing about a normal frame rate. Run them again with the display on: -Only $($again -join ',')"; exit 2 }
 'GATE PASS'
 exit 0
