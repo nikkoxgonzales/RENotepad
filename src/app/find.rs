@@ -539,6 +539,8 @@ impl App {
             let mut at = self.find_pos;
             if !self.find_dlg.is_null() {
                 if self.find_is_replace == replace {
+                    self.find_note = ""; // it belongs to the search before
+                    count_soon(self.find_dlg);
                     let edit = GetDlgItem(self.find_dlg, IDC_FIND_TEXT as i32);
                     dialogs::set_text(edit, &self.settings.search);
                     SetFocus(edit);
@@ -843,6 +845,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
         // The text or the caret can be another one since the dialog had the focus.
         WM_ACTIVATE => {
             if wparam & 0xFFFF != 0 {
+                app().find_note = "";
                 count_soon(dlg);
             }
             0
