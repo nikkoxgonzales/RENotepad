@@ -356,7 +356,7 @@ try {
   Check 'a word delete in 500 KB with word wrap does not wrap the whole text again' ($wm -lt 60 -and $dm -lt 60) $true
 } finally {
   Stop-App
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

@@ -329,6 +329,6 @@ try {
   Snap $main (Join-Path $Shots 'split-display-in-split-table.png')
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }

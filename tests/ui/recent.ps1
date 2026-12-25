@@ -85,7 +85,7 @@ try {
   [Pins.L]::ClearRecent($from)
   $file = Join-Path $env:APPDATA "Microsoft\Windows\Recent\AutomaticDestinations\$([Pins.L]::FileName($from)).automaticDestinations-ms"
   Remove-Item $file -EA SilentlyContinue
-  Remove-Item $dir -Recurse -EA SilentlyContinue
+  Remove-Dir $dir
   Remove-Item $Key -Recurse -EA SilentlyContinue
 }
 if ($script:failed) { exit 1 }

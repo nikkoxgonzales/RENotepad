@@ -96,6 +96,6 @@ try {
   # Each list is a file named by the ID's hash; delete the two test ones.
   $ad = Join-Path $env:APPDATA 'Microsoft\Windows\Recent\AutomaticDestinations'
   foreach ($id in $from, $to) { Remove-Item (Join-Path $ad "$([Pins.L]::FileName($id)).automaticDestinations-ms") -ErrorAction SilentlyContinue }
-  Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $dir
 }
 if ($script:failed) { exit 1 }

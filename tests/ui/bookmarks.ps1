@@ -258,7 +258,7 @@ Check 'bookmark on line 2 survives LF -> CRLF' (Caret-Line $edit) 2
   $p.WaitForExit(5000) | Out-Null
 } finally {
   if ($p) { Get-Process -Id $p.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
-  Remove-Item $fixtureDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $fixtureDir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

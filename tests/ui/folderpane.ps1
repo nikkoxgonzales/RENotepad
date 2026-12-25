@@ -259,6 +259,6 @@ Check 'the window closes again' ($p.WaitForExit(4000)) $true
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill() }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }

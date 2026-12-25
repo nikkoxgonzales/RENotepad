@@ -285,7 +285,7 @@ try {
 } finally {
   Remove-Item Env:RENOTEPAD_LARGE_FILE_BYTES -ErrorAction SilentlyContinue
   if ($script:p) { Get-Process -Id $script:p.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }

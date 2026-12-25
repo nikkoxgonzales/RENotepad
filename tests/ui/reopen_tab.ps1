@@ -37,7 +37,7 @@ function IndexOf($name) { for ($k = 0; $k -lt (T 3); $k++) { if ((NameOf $k) -eq
 function Snapshot($k) { $e = Ed $k; [pscustomobject]@{ name = (NameOf $k); index = $k; sel = (Sel $e); top = (Top $e); pane = (T 2 $k) } }
 
 $Dir = Join-Path $env:TEMP 'renotepad-reopen-tab'
-Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Dir $Dir
 New-Item -ItemType Directory -Force $Dir | Out-Null
 $names = 'a1', 'b2', 'c3', 'd4', 'e5', 'f6'
 $files = foreach ($n in $names) {
@@ -128,6 +128,6 @@ try {
   Check 'gone file: no tab added' (IndexOf 'f6') -1
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }

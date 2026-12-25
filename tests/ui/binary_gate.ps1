@@ -104,6 +104,6 @@ try {
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
   Remove-Item $TestKey -Recurse -ErrorAction SilentlyContinue
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }

@@ -65,7 +65,7 @@ $sep = [char]0x203A
 
 New-Item -ItemType Directory -Force $ShotDir | Out-Null
 $Dir = Join-Path $env:TEMP 'renotepad-cmdsearch'
-Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Dir $Dir
 New-Item -ItemType Directory -Force $Dir | Out-Null
 $File = Join-Path $Dir 'notes.txt'
 [IO.File]::WriteAllText($File, "hello world`r`nline two`r`n")
@@ -180,6 +180,6 @@ try {
   Check 'no folder: Esc closes the box' (Wait-Closed) $true
 } finally {
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-  Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Dir $Dir
 }
 if ($script:failed) { exit 1 }
