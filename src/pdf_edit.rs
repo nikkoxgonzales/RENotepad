@@ -1060,16 +1060,6 @@ pub fn write_annotations(mut doc: Document, dst_path: &str, page_sizes_dips: &[(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
-
-    fn temp_test_dir(tag: &str) -> std::path::PathBuf {
-        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("renotepad_pdf_edit_{tag}_{}_{seq}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        dir
-    }
 
     fn make_minimal_pdf(path: &Path) {
         let mut doc = Document::with_version("1.5");
@@ -1106,7 +1096,7 @@ mod tests {
     #[test]
     fn a_password_protected_pdf_is_never_overwritten() {
         use lopdf::{EncryptionState, EncryptionVersion, Permissions, StringFormat};
-        let dir = temp_test_dir("password");
+        let dir = crate::test_dir::TestDir::new("password");
         let file = dir.join("in.pdf");
         make_minimal_pdf(&file);
         let mut doc = Document::load(&file).unwrap();
@@ -1120,7 +1110,6 @@ mod tests {
         let p = file.to_str().unwrap();
         let res = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("hi")]);
         let after = std::fs::read(&file).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((before.len(), res.is_err()), (after.len(), true));
         assert_eq!(before, after);
     }
@@ -1129,7 +1118,7 @@ mod tests {
     /// and the typed text was gone.
     #[test]
     fn text_that_the_pdf_cannot_hold_is_not_saved_as_question_marks() {
-        let dir = temp_test_dir("letters");
+        let dir = crate::test_dir::TestDir::new("letters");
         let file = dir.join("in.pdf");
         make_minimal_pdf(&file);
         let before = std::fs::read(&file).unwrap();
@@ -1137,14 +1126,13 @@ mod tests {
         let res = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("\u{41f}\u{440}\u{438}")]);
         let after = std::fs::read(&file).unwrap();
         let ok = save_annotations_to_pdf(p, p, &[(816.0, 1056.0)], &[text_annotation("caf\u{e9} \u{20ac}")]);
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(res.is_err() && ok.is_ok());
         assert_eq!(before, after);
     }
 
     #[test]
     fn save_and_reload_annotations_roundtrip() {
-        let dir = temp_test_dir("basic");
+        let dir = crate::test_dir::TestDir::new("basic");
         let src = dir.join("in.pdf");
         let dst = dir.join("out.pdf");
         make_minimal_pdf(&src);
@@ -1203,13 +1191,11 @@ mod tests {
         let res = page_dict.get(b"Resources").unwrap().as_dict().unwrap();
         assert!(res.get(b"Font").unwrap().as_dict().unwrap().has(b"F_RENotepad"));
         assert!(res.get(b"ExtGState").unwrap().as_dict().unwrap().has(b"GS_REHL"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn transparent_image_xobject_and_smask_roundtrip() {
-        let dir = temp_test_dir("img_smask");
+        let dir = crate::test_dir::TestDir::new("img_smask");
         let src = dir.join("in.pdf");
         let dst = dir.join("out.pdf");
         let dst2 = dir.join("out2.pdf");
@@ -1293,13 +1279,11 @@ mod tests {
         assert!(xobjs2.has(b"Im_RE0"));
         assert!(xobjs2.has(b"Im_RE1"));
         assert!(xobjs2.has(b"Im_RE2"), "second save must allocate Im_RE2 without colliding");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rotated_page_nonzero_cropbox_inherited_resources_and_indirect_contents_array() {
-        let dir = temp_test_dir("edge_cases");
+        let dir = crate::test_dir::TestDir::new("edge_cases");
         let src = dir.join("edge.pdf");
         let dst = dir.join("edge_out.pdf");
 
@@ -1376,13 +1360,11 @@ mod tests {
         assert!(s.contains("0.0000 1.0000 -1.0000 0.0000 550.0000 100.0000 cm"), "rotate+cropbox CTM missing: {s}");
         // WinAnsi encoding checks: é=0xE9 (\351), €=0x80 (\200), —=0x97 (\227), “=0x93 (\223), ”=0x94 (\224)
         assert!(s.contains("Caf\\351 \\20050 \\227 \\223ok\\224"), "WinAnsi escaping failed: {s}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn missing_contents_page_succeeds() {
-        let dir = temp_test_dir("missing_contents");
+        let dir = crate::test_dir::TestDir::new("missing_contents");
         let src = dir.join("empty.pdf");
         let dst = dir.join("empty_out.pdf");
 
@@ -1423,8 +1405,6 @@ mod tests {
         let ov_ref = pd.get(b"Contents").unwrap().as_reference().unwrap();
         let ov = reloaded.get_object(ov_ref).unwrap().as_stream().unwrap();
         assert!(ov.content.starts_with(b"q "), "no stray leading Q when original Contents was absent");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1512,8 +1492,7 @@ mod tests {
 
     #[test]
     fn save_annotations_guards_page_overflow_image_overflow_and_non_finite_coords() {
-        let tmp = std::env::temp_dir().join("renotepad_pdf_edit_guards");
-        let _ = std::fs::create_dir_all(&tmp);
+        let tmp = crate::test_dir::TestDir::new("guards");
         let src = tmp.join("min.pdf");
         let dst = tmp.join("out.pdf");
 
@@ -1572,8 +1551,6 @@ mod tests {
         let content = out_doc.get_page_content(p_id);
         let text = String::from_utf8_lossy(&content);
         assert!(!text.contains("NaN") && !text.contains("inf"), "unexpected non-finite stream: {text}");
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1609,7 +1586,7 @@ mod tests {
 
     #[test]
     fn shapes_save_as_clean_stroked_paths() {
-        let dir = temp_test_dir("shapes");
+        let dir = crate::test_dir::TestDir::new("shapes");
         let src = dir.join("in.pdf");
         let dst = dir.join("out.pdf");
         make_minimal_pdf(&src);
@@ -1644,8 +1621,6 @@ mod tests {
         let q = s.matches("q ").count() + s.matches("q\n").count();
         let big_q = s.matches("Q").count();
         assert_eq!(big_q, q + 1, "every q has its Q, plus the Q that closes the page's own q: {s}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

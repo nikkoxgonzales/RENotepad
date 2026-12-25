@@ -587,7 +587,7 @@ pub mod tests {
 
     #[test]
     fn a_folder_is_searched_in_order_and_skips_what_is_not_text() {
-        let dir = std::env::temp_dir().join(format!("renotepad_files_{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("find-in-files");
         for d in ["sub", "node_modules"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -605,6 +605,5 @@ pub mod tests {
         w("many.txt", "foo\n".repeat(MAX_HITS + 5).as_bytes());
         let (files, done) = search(&dir, &q("foo"));
         assert!(done.capped && files.iter().map(FileHits::len).sum::<usize>() == MAX_HITS);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

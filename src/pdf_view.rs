@@ -4034,8 +4034,7 @@ mod tests {
     #[test]
     fn d2d_engine_renders_a_multi_image_pdf_cleanly() {
         let _com = crate::TestCom::start();
-        let dir = std::env::temp_dir().join(format!("renotepad_pdf_view_render_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("pdf-render");
         let path = dir.join("multi-image.pdf");
         let boxes = write_multi_image_pdf(&path);
         let doc = open_pdf(&path);
@@ -4086,7 +4085,6 @@ mod tests {
         }
         assert!(engine.render_region(&doc, 99, full, 10, 10).is_err(), "a page past the end is an error");
         drop(doc);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -8150,15 +8150,10 @@ mod tests {
         assert_eq!(super::group(1234567), "1,234,567");
     }
 
-    fn scratch(name: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("renotepad-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name).to_string_lossy().into_owned()
-    }
-
     #[test]
     fn save_replaces_an_existing_file_and_leaves_no_temp() {
-        let path = scratch("replace.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("replace.txt");
         std::fs::write(&path, b"old content that is longer").unwrap();
         super::write_file(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
@@ -8169,7 +8164,8 @@ mod tests {
     fn save_keeps_the_hidden_attribute() {
         use std::os::windows::fs::MetadataExt;
         const HIDDEN: u32 = 0x2;
-        let path = scratch("hidden.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("hidden.txt");
         std::fs::write(&path, b"old").unwrap();
         let mut perms_cmd = std::process::Command::new("attrib");
         assert!(perms_cmd.args(["+h", &path]).status().unwrap().success());
@@ -8180,7 +8176,8 @@ mod tests {
 
     #[test]
     fn a_failed_staged_write_leaves_the_old_file() {
-        let path = scratch("diskfull.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("diskfull.txt");
         std::fs::write(&path, b"precious").unwrap();
         let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full");
         // The copy was made, then its write failed.
@@ -8194,7 +8191,8 @@ mod tests {
     fn a_staged_copy_that_cannot_be_made_falls_back_to_a_write_in_place() {
         // Any kind of create error, not only access denied: a name too long, a share.
         for kind in [std::io::ErrorKind::InvalidFilename, std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other] {
-            let path = scratch("nocopy.txt");
+            let dir = crate::test_dir::TestDir::new("save");
+            let path = dir.file("nocopy.txt");
             std::fs::write(&path, b"old").unwrap();
             let r = super::write_file_with(&path, b"new", |_| Err::<std::fs::File, _>(std::io::Error::from(kind)), |_, _| unreachable!(), |_, _| unreachable!());
             assert!(r.is_ok(), "{kind:?}");
@@ -8204,7 +8202,8 @@ mod tests {
 
     #[test]
     fn a_new_file_is_saved_through_the_staged_copy_and_leaves_no_temp() {
-        let path = scratch("newfile.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("newfile.txt");
         let _ = std::fs::remove_file(&path);
         let tmp = format!("{path}.{}.tmp", std::process::id());
         let _ = std::fs::remove_file(&tmp);
@@ -8215,7 +8214,8 @@ mod tests {
 
     #[test]
     fn a_failed_new_file_write_leaves_no_target_and_no_temp() {
-        let path = scratch("newfile-fail.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("newfile-fail.txt");
         let _ = std::fs::remove_file(&path);
         let tmp = format!("{path}.{}.tmp", std::process::id());
         let _ = std::fs::remove_file(&tmp);
@@ -8228,7 +8228,8 @@ mod tests {
 
     #[test]
     fn a_failed_swap_returns_the_error_and_never_truncates_the_old_file() {
-        let path = scratch("swapfail.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("swapfail.txt");
         std::fs::write(&path, b"precious longer old content").unwrap();
         let swap = std::io::Error::other("swap failed");
         let r = super::write_file_with(
@@ -8295,7 +8296,7 @@ mod tests {
 
     #[test]
     fn same_file_sees_through_case_and_dots() {
-        let dir = std::env::temp_dir().join(format!("renotepad-same-file-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("same-file");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
         std::fs::write(at("a.bin"), b"a").unwrap();
@@ -8304,7 +8305,6 @@ mod tests {
         assert!(super::same_file(&at("a.bin"), &at(r"sub\..\a.bin")));
         assert!(!super::same_file(&at("a.bin"), &at("b.bin")));
         assert!(!super::same_file(&at("a.bin"), &at("missing.bin")));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -8342,9 +8342,7 @@ mod tests {
         unsafe { SendMessageW(e, EM_GETMODIFY, 0, 0) };
         let mut app = super::App::from_raw_parts_for_test(vec![doc]);
         app.session_dirty = true;
-        let base = std::env::temp_dir().join(format!("renotepad_flush_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let base = crate::test_dir::TestDir::new("flush");
         let ro = base.join("ro");
         std::fs::create_dir_all(&ro).unwrap();
         // A file where the session dir should be makes create_dir_all fail.
@@ -8359,7 +8357,6 @@ mod tests {
         let loaded = super::session::load_snapshot_from(&ro).expect("manifest saved");
         assert_eq!(loaded.tabs.len(), 1);
         assert_eq!(super::session::read_buffer(&ro, &super::session::buffer_filename(424242)).as_deref(), Some("unsaved draft"));
-        let _ = std::fs::remove_dir_all(&base);
         unsafe { DestroyWindow(e) };
     }
 
@@ -8411,7 +8408,8 @@ mod tests {
 
     #[test]
     fn save_creates_a_new_file() {
-        let path = scratch("fresh.txt");
+        let dir = crate::test_dir::TestDir::new("save");
+        let path = dir.file("fresh.txt");
         let _ = std::fs::remove_file(&path);
         super::write_file(&path, b"hello").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");

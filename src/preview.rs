@@ -833,8 +833,7 @@ pub(crate) mod tests {
         let parent = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 600, 400, null, null, null, std::ptr::null()) };
         let h = create(parent, 1);
         // Written at run time, so the test exe also runs on a PC without the source tree.
-        let docs = std::env::temp_dir().join("renotepad-preview-test");
-        std::fs::create_dir_all(&docs).unwrap();
+        let docs = crate::test_dir::TestDir::new("preview");
         std::fs::write(docs.join("icon.png"), include_bytes!("../docs/icon.png")).unwrap();
         render(h, "a ![Logo](icon.png) b", Some(&docs), &[]);
         let t = plain_text(h);
