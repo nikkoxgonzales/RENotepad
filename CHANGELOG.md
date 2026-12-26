@@ -2,6 +2,12 @@
 
 <!-- Newest on top. Format: `YYYY-MM-DD — version: what changed`. -->
 
+- 2026-12-26 — 0.31.0:
+  - **New**:
+    - **Arabic**: the app and its installer are now in Arabic too, and there is an Arabic README. The app follows the language of Windows, or you choose it in *Settings › Language*. By @jhsaas-code (#165).
+    - **Right-to-left text** for Arabic, Hebrew and Persian: *View › Right-to-left text* starts each line at the right edge, in all tabs, with the line numbers at the right. It is off by default, and your text does not change. While it is on, syntax colors, whitespace marks, arrows, the marks of matches and brackets, and auto-complete do not show. By @jhsaas-code (#165).
+  - **Fixes**:
+    - **Beside the live Markdown preview**, all commands and keys for the text now work: undo, redo, cut, paste, find, replace, go to, the line commands, the bookmarks, `Ctrl+Backspace`, `Ctrl+Delete`, `Alt+Up`, `Alt+Down`, and the Vim and Helix keys. The line numbers show there too.
 - 2026-12-26 — 0.30.0:
   - **Find and Replace work as you know them from other editors**:
     - **The whole file is searched**: the new direction *All* is the default. The search goes down, and then on from the top. *Up* and *Down* are still there, and Replace has all three too.
