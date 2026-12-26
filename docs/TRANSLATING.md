@@ -16,6 +16,7 @@ Each language has one file in `src/i18n/`. It holds all texts of the app, of Set
 | Deutsch | `de.rs` | [README.de.md](../README.de.md) |
 | Español | `es.rs` | [README.es.md](../README.es.md) |
 | Português (Brasil) | `pt_br.rs` | [README.pt-BR.md](../README.pt-BR.md) |
+| العربية | `ar.rs` | [README.ar.md](../README.ar.md) |
 
 A line has a name and a text:
 
@@ -39,7 +40,7 @@ Change only the text between the quotes. Keep the name. `en.rs` has the same nam
 - **`&`:** the letter after it is the access key. The user presses it to choose the item.
   - Use a letter from A to Z or a digit.
   - Use each letter only once in a menu or dialog.
-  - In Chinese and Japanese, put it at the end: `保存(&S)`.
+  - In Chinese, Japanese and Arabic, put it at the end: `保存(&S)`.
 - **`\t`:** the shortcut comes after it. Do not change the shortcut itself. Write the key names as Windows shows them in your language, for example `Strg` for `Ctrl`. The `key_...` texts at the end of the file have the same names.
 - **`...`:** keep it at the end of a menu text when the English text has it.
 - **`|`:** it separates the items of a list. Keep the number and the order of the items.

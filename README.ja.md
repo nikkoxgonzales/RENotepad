@@ -4,7 +4,7 @@
 
 **毎日開くファイルのための、軽くて速い Windows 10 / 11 用のメモ帳です。**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [العربية](README.ar.md)
 
 [![最新リリース](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=%E3%83%AA%E3%83%AA%E3%83%BC%E3%82%B9)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![総ダウンロード数](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89)](https://github.com/nikkoxgonzales/RENotepad/releases)

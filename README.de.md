@@ -4,7 +4,7 @@
 
 **Ein kleiner, schneller Texteditor für Windows 10 und 11, für die Dateien, die Sie jeden Tag öffnen.**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Deutsch** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Deutsch** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [العربية](README.ar.md)
 
 [![Neueste Version](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=Version)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![Downloads insgesamt](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=Downloads)](https://github.com/nikkoxgonzales/RENotepad/releases)
