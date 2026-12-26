@@ -1410,9 +1410,9 @@ impl App {
             // At the editor's size before the text goes in: at width 0 a wrapped
             // text breaks after each character, and 500 KB took 9 s to wrap.
             let (x, y, w, h) = self.edit_rect();
-            // Right-to-left editing: a mirrored control starts the text at the
-            // right margin, the caret at the right, and keeps bidi paragraphs
-            // right to left, like Notepad's right-to-left reading order.
+            // Right-to-left editing. The control does not mirror itself: it turns this
+            // style into right-aligned text, right-to-left reading and a scrollbar at
+            // the left. Its client coordinates still start at the left.
             let ex_style = if self.settings.rtl { WS_EX_LAYOUTRTL } else { 0 };
             let edit = CreateWindowExW(ex_style, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
             SendMessageW(edit, EM_SETEXTENDEDSTYLE, ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE, (ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE) as isize);
@@ -1498,7 +1498,10 @@ impl App {
             let p = theme::palette();
             let (bg, _) = theme::syntax_colors();
             theme::fill(mem, &rc, bg);
-            theme::fill(mem, &RECT { left: rc.right - 1, top: 0, right: rc.right, bottom: rc.bottom }, p.separator);
+            // The line is at the side of the text, the bookmarks at the other side.
+            let rtl = self.settings.rtl;
+            let line_x = if rtl { 0 } else { rc.right - 1 };
+            theme::fill(mem, &RECT { left: line_x, top: 0, right: line_x + 1, bottom: rc.bottom }, p.separator);
 
             if !e.is_null() {
                 let font = self.syntax_font(e);
@@ -1523,7 +1526,8 @@ impl App {
                     None
                 };
 
-                let right_pad = self.s(10) + 1;
+                let right_pad = if rtl { self.s(16) } else { self.s(10) + 1 };
+                let mark_x = if rtl { rc.right - self.s(4) - self.s(7) } else { self.s(4) };
                 let mut vis = first_vis;
                 while vis < total_vis {
                     let y = view.top + (vis - first_vis) as i32 * line_h;
@@ -1537,7 +1541,7 @@ impl App {
                     let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                     if prev_file_line != Some(file_line) && y + line_h > 0 {
                         if self.doc().bookmarks.contains(file_line) {
-                            gutter::paint_bookmark_marker(mem, self.s(4), y, line_h, self.dpi, theme::is_dark());
+                            gutter::paint_bookmark_marker(mem, mark_x, y, line_h, self.dpi, theme::is_dark());
                         }
                         let mut label_buf = [0u16; 20];
                         let label_w = fmt_u32_u16(file_line + 1, &mut label_buf);
@@ -1811,12 +1815,14 @@ impl App {
             let left = area_left + gut_l;
             let pane_right = split_geo.map_or(rc.right, |g| g.left.0 + g.left.1);
             // An unneeded scrollbar is pushed past the window edge / under the status bar.
-            // In RTL the vertical bar is mirrored to the left, so widening the editor
-            // would only overlap the gutter on the right: keep the exact width.
             let (v, h) = self.bars;
-            let extra_w = if self.settings.rtl || v || split_geo.is_some() { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
+            // RTL has the vertical bar at the left. Beside the folder pane there is no
+            // window edge to push it past: there it stays, and shows disabled.
+            let no_edge = split_geo.is_some() || (self.settings.rtl && area_left > 0);
+            let extra_w = if v || no_edge { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
             let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-            (left, top, (pane_right - left - gut_r).max(0) + extra_w, height + extra_h)
+            let left = if self.settings.rtl { left - extra_w } else { left };
+            (left, top, (pane_right - area_left - self.gutter.width).max(0) + extra_w, height + extra_h)
         }
     }
 
@@ -2719,7 +2725,7 @@ impl App {
         };
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
-        self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
+        self.chrome.auto_complete = (self.settings.show_auto_complete_btn && self.layers() && !self.overlay_active()).then_some(self.settings.auto_complete);
         self.chrome.command_search = self.settings.show_command_search_btn;
         self.chrome.word_wrap = (self.settings.show_word_wrap_btn && !self.overlay_active()).then_some(self.settings.wrap);
         self.chrome.split_active = self.view_split.is_open();
@@ -5062,6 +5068,12 @@ impl App {
             }
             _ => self.set_zoom(z),
         }
+    }
+
+    /// The custom layers over the text (colors, marks, arrows, brackets, the gray hint)
+    /// can paint. They measure each row from the left, so not over right-to-left text.
+    pub(super) fn layers(&self) -> bool {
+        !self.settings.rtl
     }
 
     fn toggle_wrap(&mut self) {
@@ -7763,16 +7775,6 @@ fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
-    // Right-to-left mode: the control paints itself. Every custom layer
-    // (syntax colors, marks, arrows, the gray hint) computes left-to-right
-    // pixel positions, and in a mirrored control those would land on the
-    // wrong side of the text. The native paint shapes Arabic correctly and
-    // mirrors the whole line.
-    if let Some(a) = try_app() {
-        if a.settings.rtl {
-            return DefSubclassProc(hwnd, msg, wparam, lparam);
-        }
-    }
     hint::before(hwnd, msg, wparam);
     let r = edit_layers(hwnd, msg, wparam, lparam);
     if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {

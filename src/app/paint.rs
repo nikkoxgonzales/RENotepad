@@ -269,7 +269,7 @@ impl App {
 
     /// The editor cells of the outlined brackets that show, in client coordinates.
     pub(super) fn bracket_cells(&self, e: HWND) -> [Option<RECT>; 2] {
-        let Some((a, b)) = self.doc().brackets else { return [None, None] };
+        let Some((a, b)) = self.doc().brackets.filter(|_| self.layers()) else { return [None, None] };
         unsafe {
             let mut view: RECT = std::mem::zeroed();
             SendMessageW(e, EM_GETRECT, 0, &mut view as *mut RECT as isize);
@@ -440,6 +440,9 @@ impl App {
     fn compute_visible_word_rects(&mut self, e: HWND, sel_start: usize, sel_end: usize) {
         self.word_hl_key = Some(self.word_hl_key(e, (sel_start, sel_end)));
         self.word_hl_rects.clear();
+        if !self.layers() {
+            return;
+        }
         let shadow = &self.doc().shadow;
         let Some(word) = lines::selected_smart_word(shadow, sel_start, sel_end) else { return };
         unsafe {
@@ -536,7 +539,7 @@ impl App {
     /// text (no preview), its file has a colored type (`syntax::kind`), no
     /// IME composition runs and Windows high contrast is off.
     pub(super) fn colors_on(&self) -> bool {
-        self.settings.syntax && !self.doc().large_mode && !self.doc().image_hex_readonly && self.composing != self.edit() && !self.overlay_active() && self.syntax_kind().is_some() && !theme::high_contrast()
+        self.settings.syntax && self.layers() && !self.doc().large_mode && !self.doc().image_hex_readonly && self.composing != self.edit() && !self.overlay_active() && self.syntax_kind().is_some() && !theme::high_contrast()
     }
 
     /// Editor `e` (a tab's editor or the split clone) shows whitespace marks:
@@ -549,7 +552,7 @@ impl App {
 
     /// The tab of editor `e`, when marks can go over its text (`whitespace_for`).
     fn marked_doc(&self, e: HWND) -> Option<&Doc> {
-        if e.is_null() {
+        if e.is_null() || !self.layers() {
             return None;
         }
         let active = e == self.edit() || e == self.split_clone_edit;

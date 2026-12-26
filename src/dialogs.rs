@@ -338,7 +338,9 @@ pub unsafe fn word_key_range(edit: HWND, forward: bool) -> Option<(usize, usize)
     if s != e {
         return Some((s, e));
     }
-    DefSubclassProc(edit, WM_KEYDOWN, if forward { VK_RIGHT } else { VK_LEFT } as usize, 1);
+    // In right-to-left reading the control itself swaps the two keys: Left goes on in the text.
+    let rtl = GetWindowLongW(edit, GWL_EXSTYLE) as u32 & WS_EX_RTLREADING != 0;
+    DefSubclassProc(edit, WM_KEYDOWN, if forward != rtl { VK_RIGHT } else { VK_LEFT } as usize, 1);
     let stop = edit_sel(edit).0;
     crate::app::with_edit_text(edit, |t| crate::lines::word_range(t, s, stop, forward))
 }
