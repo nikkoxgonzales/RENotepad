@@ -115,7 +115,7 @@ const IDM_OPACITY_80: u16 = 75;
 const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
 /// The items of i18n::CHOICES.
-const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175];
+const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175, 181];
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 const IDM_SPLIT_OFF: u16 = 82;
@@ -1410,7 +1410,11 @@ impl App {
             // At the editor's size before the text goes in: at width 0 a wrapped
             // text breaks after each character, and 500 KB took 9 s to wrap.
             let (x, y, w, h) = self.edit_rect();
-            let edit = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
+            // Right-to-left editing: a mirrored control starts the text at the
+            // right margin, the caret at the right, and keeps bidi paragraphs
+            // right to left, like Notepad's right-to-left reading order.
+            let ex_style = if self.settings.rtl { WS_EX_LAYOUTRTL } else { 0 };
+            let edit = CreateWindowExW(ex_style, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
             SendMessageW(edit, EM_SETEXTENDEDSTYLE, ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE, (ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE) as isize);
             SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
             SendMessageW(edit, WM_SETFONT, self.font as usize, 0);
@@ -1667,10 +1671,12 @@ impl App {
             let gut_vis = !self.gutter.hwnd.is_null() && (GetWindowLongW(self.gutter.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if gw > 0 {
                 let gp = if self.view_split.is_multi() { self.view_split.active_pane().min(chromes.len().saturating_sub(1)) } else { 0 };
-                let (gx, gy, gh) = match chromes.get(gp) {
-                    Some(c) => (c.content.left, c.content.top, c.content.height()),
-                    None => (left, top, height),
+                let (gx, gy, gwid, gh) = match chromes.get(gp) {
+                    Some(c) => (c.content.left, c.content.top, c.content.width(), c.content.height()),
+                    None => (left, top, (rc.right - left).max(0), height),
                 };
+                // Right-to-left: the numbers sit at the edge the text starts from.
+                let gx = if self.settings.rtl { gx + (gwid - gw).max(0) } else { gx };
                 defer(self.gutter.hwnd, gx, gy, gw, gh, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
             } else if gut_vis {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
@@ -1693,7 +1699,9 @@ impl App {
                         }
                         if !h.is_null() {
                             let (ex, ew) = if pane_idx == active_pane && gw > 0 {
-                                (pr.left + gw, (pr.width() - gw).max(0))
+                                // The gutter takes the left edge, or the right edge in RTL.
+                                let x = if self.settings.rtl { pr.left } else { pr.left + gw };
+                                (x, (pr.width() - gw).max(0))
                             } else {
                                 (pr.left, pr.width())
                             };
@@ -1785,6 +1793,8 @@ impl App {
             let sh = if self.settings.status_bar { self.status.height() } else { 0 };
             let height = (rc.bottom - sh - top).max(0);
             let area_left = self.editor_left();
+            // RTL: the gutter sits on the right, so the editor keeps the left edge.
+            let (gut_l, gut_r) = if self.settings.rtl { (0, self.gutter.width) } else { (self.gutter.width, 0) };
             if let Some(mg) = self.multi_split_geo() {
                 let ap = if self.view_split.is_multi() {
                     self.view_split.active_pane().min(mg.panes.len().saturating_sub(1))
@@ -1792,19 +1802,21 @@ impl App {
                     0
                 };
                 let pr = self.pane_chromes().get(ap).map_or(mg.panes[ap], |c| c.content);
-                let left = pr.left + self.gutter.width;
+                let left = pr.left + gut_l;
                 let (_, h) = self.bars;
                 let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-                return (left, pr.top, (pr.right - left).max(0), pr.height() + extra_h);
+                return (left, pr.top, (pr.right - left - gut_r).max(0), pr.height() + extra_h);
             }
             let split_geo = self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
-            let left = area_left + self.gutter.width;
+            let left = area_left + gut_l;
             let pane_right = split_geo.map_or(rc.right, |g| g.left.0 + g.left.1);
             // An unneeded scrollbar is pushed past the window edge / under the status bar.
+            // In RTL the vertical bar is mirrored to the left, so widening the editor
+            // would only overlap the gutter on the right: keep the exact width.
             let (v, h) = self.bars;
-            let extra_w = if v || split_geo.is_some() { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
+            let extra_w = if self.settings.rtl || v || split_geo.is_some() { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
             let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-            (left, top, (pane_right - left).max(0) + extra_w, height + extra_h)
+            (left, top, (pane_right - left - gut_r).max(0) + extra_w, height + extra_h)
         }
     }
 
@@ -7751,6 +7763,16 @@ fn bookmark_key_command(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<u
 }
 
 unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    // Right-to-left mode: the control paints itself. Every custom layer
+    // (syntax colors, marks, arrows, the gray hint) computes left-to-right
+    // pixel positions, and in a mirrored control those would land on the
+    // wrong side of the text. The native paint shapes Arabic correctly and
+    // mirrors the whole line.
+    if let Some(a) = try_app() {
+        if a.settings.rtl {
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+    }
     hint::before(hwnd, msg, wparam);
     let r = edit_layers(hwnd, msg, wparam, lparam);
     if draws_at_once(hwnd, msg, wparam) && QUIET.with(|q| q.get()) == 0 {

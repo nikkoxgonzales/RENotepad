@@ -141,6 +141,9 @@ pub struct Settings {
     pub italic: bool,
     pub charset: u8,
     pub wrap: bool,
+    /// Right-to-left editing: the editor starts at the right margin and reads
+    /// RTL, like Notepad's right-to-left reading order (Arabic, Hebrew, Farsi).
+    pub rtl: bool,
     pub status_bar: bool,
     pub dark: bool,
     /// Ask GitHub for a newer release at startup.
@@ -250,6 +253,7 @@ impl Default for Settings {
             italic: false,
             charset: 1, // DEFAULT_CHARSET
             wrap: false,
+            rtl: false,
             status_bar: true,
             dark: true,
             check_updates: true,
@@ -449,6 +453,12 @@ impl Settings {
         s.italic = flag("lfItalic", s.italic);
         s.charset = k.dword("lfCharSet").map_or(s.charset, |v| v as u8);
         s.wrap = flag("fWrap", s.wrap);
+        s.rtl = flag("fRtl", s.rtl);
+        // RTL editing with no chosen font: an Arabic-capable face instead of
+        // Consolas (GDI would fall back for the Arabic letters anyway).
+        if s.rtl && k.string("lfFaceName").filter(|f| !f.is_empty()).is_none() {
+            s.face = "Segoe UI".into();
+        }
         s.status_bar = flag("StatusBar", s.status_bar);
         s.dark = flag("fDarkMode", s.dark);
         s.check_updates = flag("fCheckUpdates", s.check_updates);
@@ -572,6 +582,7 @@ impl Settings {
         num("lfItalic", self.italic as i32);
         num("lfCharSet", self.charset as i32);
         num("fWrap", self.wrap as i32);
+        num("fRtl", self.rtl as i32);
         num("StatusBar", self.status_bar as i32);
         num("fDarkMode", self.dark as i32);
         num("fCheckUpdates", self.check_updates as i32);

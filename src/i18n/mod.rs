@@ -2,6 +2,7 @@
 //! Zero external dependencies, zero heap allocations on lookup.
 //! docs/TRANSLATING.md tells how to change a text or add a language.
 
+mod ar;
 mod de;
 mod en;
 mod es;
@@ -9,6 +10,7 @@ mod ja;
 mod pt_br;
 mod zh_cn;
 
+pub use ar::AR;
 pub use de::DE;
 pub use en::EN;
 pub use es::ES;
@@ -30,17 +32,19 @@ pub enum LangPref {
     De = 4,
     Es = 5,
     PtBr = 6,
+    Ar = 7,
 }
 
 /// The languages of Settings > Language, each in its own name. The access keys
 /// differ from each other and from the A of settings_lang_auto.
-pub const CHOICES: [(LangPref, &str); 6] = [
+pub const CHOICES: [(LangPref, &str); 7] = [
     (LangPref::En, "&English"),
     (LangPref::ZhCn, "简体中文(&C)"),
     (LangPref::Ja, "日本語(&J)"),
     (LangPref::De, "&Deutsch"),
     (LangPref::Es, "E&spañol"),
     (LangPref::PtBr, "&Português (Brasil)"),
+    (LangPref::Ar, "العربية(&L)"),
 ];
 
 impl LangPref {
@@ -62,10 +66,11 @@ pub enum Lang {
     De,
     Es,
     PtBr,
+    Ar,
 }
 
 /// Each language, at the index of its number.
-pub const ALL: [Lang; 6] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr];
+pub const ALL: [Lang; 7] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr, Lang::Ar];
 
 static ACTIVE_LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
@@ -78,10 +83,13 @@ pub fn resolve_lang_from_langid(pref: LangPref, langid: u16) -> Lang {
         LangPref::De => Lang::De,
         LangPref::Es => Lang::Es,
         LangPref::PtBr => Lang::PtBr,
+        LangPref::Ar => Lang::Ar,
         LangPref::Auto => {
             let primary = langid & 0x03FF;
             let sub = (langid >> 10) & 0x3F;
             match primary {
+                // Arabic: any sublanguage (Egypt, Saudi Arabia, the Gulf...).
+                0x01 => Lang::Ar,
                 // SUBLANG_CHINESE_SIMPLIFIED (0x02) or SINGAPORE (0x04)
                 0x04 if sub == 0x02 || sub == 0x04 => Lang::ZhCn,
                 0x11 => Lang::Ja,
@@ -138,6 +146,7 @@ pub fn strings_for(lang: Lang) -> &'static Strings {
         Lang::De => &DE,
         Lang::Es => &ES,
         Lang::PtBr => &PT_BR,
+        Lang::Ar => &AR,
     }
 }
 
@@ -987,6 +996,7 @@ mod tests {
                 "view_zoom", "settings_backdrop_mica", "split_bsp", "status_ln", "status_col", "mode_vim_normal", "mode_vim_visual", "mode_helix_normal", "mode_helix_insert", "mode_helix_select", "dlg_ok",
                 "find_mode_normal", "explorer_link_suffix", "img_resize_pixels", "img_resize_horizontal", "img_resize_vertical", "assoc_col_status", "filter_bmp",
             ],
+            Lang::Ar => &["key_plus", "key_minus", "split_bsp"],
         });
         ok
     }
