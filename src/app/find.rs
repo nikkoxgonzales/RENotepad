@@ -277,7 +277,7 @@ impl App {
         self.marks.asked = Some(ask);
         let edit = self.pane_edit();
         let limit = place_limit(self.settings.search_mode);
-        let shown = self.preview().is_null() && self.table_view().is_null() && self.gate().is_null();
+        let shown = !self.preview_covers() && self.table_view().is_null() && self.gate().is_null();
         if self.settings.search.is_empty() || !shown || unsafe { GetWindowTextLengthW(edit) } as usize > limit {
             self.set_marks(ask, Vec::new());
             if !self.find_line_done {
@@ -822,7 +822,7 @@ pub(super) unsafe extern "system" fn find_proc(dlg: HWND, msg: u32, wparam: WPAR
                 return 1;
             }
             let searches = id == IDOK as u16 || id == IDC_REPLACE_ONE || id == IDC_REPLACE_ALL || id == IDC_COUNT || id == IDC_FIND_OTHER_WAY;
-            if searches && !app().preview().is_null() {
+            if searches && app().preview_covers() {
                 return 1;
             }
             let options = [IDC_MATCH_CASE, IDC_WHOLE_WORD, IDC_WRAP_AROUND, IDC_IN_SELECTION, IDC_ALL, IDC_UP, IDC_DOWN, IDC_MODE_NORMAL, IDC_MODE_EXTENDED, IDC_MODE_REGEX, IDC_DOT_NEWLINE];

@@ -1320,7 +1320,8 @@ impl App {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.edit)
     }
 
-    /// The active tab's Markdown preview, or null while it shows the editor.
+    /// The active tab's Markdown preview: over its editor, or beside it in the live split.
+    /// Null while the tab shows only the editor.
     fn preview(&self) -> HWND {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.preview)
     }
@@ -1341,8 +1342,14 @@ impl App {
         self.docs.get(self.cur).map_or(std::ptr::null_mut(), |d| d.gate)
     }
 
+    /// The preview stands over the editor. In the live split it stands beside the editor,
+    /// and the user edits the text there.
+    fn preview_covers(&self) -> bool {
+        !self.preview().is_null() && !self.view_split.is_markdown_live()
+    }
+
     fn overlay_active(&self) -> bool {
-        (!self.preview().is_null() && !self.view_split.is_markdown_live())
+        self.preview_covers()
             || !self.image_view().is_null()
             || !self.table_view().is_null()
             || !self.pdf_view().is_null()
@@ -1448,7 +1455,7 @@ impl App {
     }
 
     pub fn active_edit(&self) -> HWND {
-        if self.docs.is_empty() || !self.preview().is_null() {
+        if self.docs.is_empty() || self.preview_covers() {
             std::ptr::null_mut()
         } else {
             self.edit()
@@ -5528,11 +5535,7 @@ impl App {
             let e = self.edit();
             // Non-text viewers are read-only: only Copy (and Find on tables) act on them.
             let has_table = !self.table_view().is_null();
-            let editing = self.preview().is_null()
-                && !has_table
-                && self.pdf_view().is_null()
-                && self.image_view().is_null()
-                && self.gate().is_null();
+            let editing = !self.overlay_active();
             let (mut s, mut end) = (0u32, 0u32);
             if !has_table {
                 SendMessageW(self.view(), EM_GETSEL, &mut s as *mut u32 as usize, &mut end as *mut u32 as isize);
@@ -5729,7 +5732,7 @@ impl App {
             IDM_CUT, IDM_PASTE, IDM_DELETE, IDM_FIND, IDM_FIND_NEXT, IDM_FIND_PREV,
             IDM_REPLACE, IDM_GOTO, IDM_TIME_DATE, IDM_OUTLINE,
         ];
-        if !self.preview().is_null() && EDITING_ONLY.contains(&id) {
+        if self.preview_covers() && EDITING_ONLY.contains(&id) {
             return; // an accelerator: the menu items are greyed out
         }
         // The same behind a table or a gate: a change to the hidden text would be saved unseen.
@@ -8023,7 +8026,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         if msg == WM_KEYDOWN && wparam == VK_ESCAPE as usize && a.hint_mute(hwnd) && !a.settings.modal_mode.is_enabled() {
             return 0;
         }
-        if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && a.preview().is_null() {
+        if (hwnd == a.edit() || (!a.split_clone_edit.is_null() && hwnd == a.split_clone_edit)) && !a.preview_covers() {
             if msg == WM_KEYDOWN {
                 // GetKeyState: < 0 means the key is down.
                 if let Some(cmd) = bookmark_key_command(wparam as u16, GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) < 0, GetKeyState(VK_MENU as i32) < 0) {
@@ -8139,7 +8142,7 @@ unsafe fn edit_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
     if msg == WM_CHAR && wparam >= 32 {
-        // The editor beside its live preview.
+        // Half of a surrogate pair: the keys above leave it to the control.
         if let Some(a) = try_app() {
             a.hint_typed(hwnd, wparam as u16);
         }
