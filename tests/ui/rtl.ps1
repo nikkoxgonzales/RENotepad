@@ -6,6 +6,9 @@
 # - The gray auto-complete text is off, so Tab and Right type nothing that nobody sees.
 # - The switch turns all tabs at once and keeps text, selection, caret end, scroll place,
 #   undo, bookmarks, the unsaved mark, the line ending and the font. It holds after a restart.
+# - The popup menus of the Arabic interface have the right-to-left reading order (U+202B and
+#   U+202C around the name). The access keys, the shortcuts, Command search, the names of
+#   files and the menus of other languages stay as they are.
 # Ctrl, Shift and Alt go into the app through its key state, so no real key is pressed.
 # -ShotDir gets the pictures. Usage: pwsh tests/ui/rtl.ps1 [-Exe target\release\RENotepad.exe] [-ShotDir dir]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'), [string]$ShotDir = 'none')
@@ -20,6 +23,7 @@ public static class Rk {
   [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
   [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr m, int pos);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint id, StringBuilder s, int max, uint flags);
   [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint id, uint flags);
   // A message while the keys "held" are down in the key state of the app.
@@ -55,12 +59,16 @@ function Number-Width { $g = [W]::Rect($main, (Kids 'RENotepadGutter')[0]); $g[2
 function Hint { $r = Msg $main (0x8000 + 76) 0; if ($r) { [void][Lib.Atoms]::GlobalDeleteAtom([uint16]$r); 'gray text' } else { 'none' } }
 function Caret($h) { Msg $h 0x1512 } # EM_GETCARETINDEX
 function Shot($name) { if ($ShotDir -ne 'none') { $f = Join-Path $ShotDir "$name.png"; Snap $main $f; Crop-ToFrame $main $f } }
-function View-Menu {
-  $at = Button-At $main 12; [void][Q]::PostMessageW($main, 0x201, [IntPtr]1, $at)
+# Opens a menu of the menu bar: 10 File, 11 Edit, 12 View, 3 settings.
+function Open-Menu($button) {
+  $at = Button-At $main $button; [void][Q]::PostMessageW($main, 0x201, [IntPtr]1, $at)
   Wait-For { $script:pop = [Q]::Top($p.Id, '#32768', [NullString]::Value); $pop -ne [IntPtr]::Zero -and [Q]::IsWindowVisible($pop) } 3; Start-Sleep -Milliseconds 250
   [void][Q]::PostMessageW($main, 0x202, [IntPtr]::Zero, $at)
-  [Rk]::Items([Q]::SendMessageW($pop, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero))
+  $script:menu = [Q]::SendMessageW($pop, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
 }
+function View-Menu { Open-Menu 12; [Rk]::Items($menu) }
+# The items of a menu and of its submenus, but not of Recent files (its item is 7).
+function All-Items($m, $skip) { $t = [Rk]::Items($m); $t | Where-Object { $_ }; for ($i = 0; $i -lt $t.Count; $i++) { $x = [Rk]::GetSubMenu($m, $i); if ($x -ne [IntPtr]::Zero -and $i -ne $skip) { All-Items $x -1 } } }
 # The window with its open menu, at the place of the screen.
 function Shot-Menu($name) {
   if ($ShotDir -eq 'none') { return }
@@ -240,12 +248,33 @@ try {
   Fresh; Start-App (File 'font.txt' $long)
   Stop-App -Kill
 
+  # The popup menus of the Arabic interface.
+  Fresh; Start-App (File 'one two.txt' 'text') 1000 700
+  $latin = foreach ($b in 10, 11, 12, 3) { Open-Menu $b; All-Items $menu -1; Close-Menu }
+  Check 'English: no mark in a menu text' @($latin -match '[\u202A-\u202E]').Count 0
+  Cmd $main $Langs['ar']
+  $all = foreach ($b in 10, 11, 12, 3) { Open-Menu $b; All-Items $menu $(if ($b -eq 10) { 7 } else { -1 }); if ($b -eq 10) { $x = [Rk]::GetSubMenu($menu, 7); [void](Msg $main 0x117 $x.ToInt64()); $recent = [Rk]::Items($x) }; Close-Menu }
+  $names = @($all -match '[\u0600-\u06FF]')
+  Check 'Arabic: each menu text has the right-to-left order around its name, and the shortcut after it' "$(@($names -notmatch '^[+-]*\u202B[^\t\u202B\u202C]+\u202C(\t[ -~]+)?$') -join '; ') $($names.Count -gt 90)" ' True'
+  Check 'Arabic: a name with no Arabic letter has no mark' "$(@(@($all -notmatch '[\u0600-\u06FF]') -match '[\u202A-\u202E]').Count) $(@($all -match 'English|Helix').Count)" '0 2'
+  Check 'Arabic: the shortcuts are the same' (($all -match '\t' | ForEach-Object { ($_ -split '\t')[1] }) -join ' ') (($latin -match '\t' | ForEach-Object { ($_ -split '\t')[1] }) -join ' ')
+  Check 'Arabic: the name of a recent file has no mark, the command below it has' "$($recent[0] -replace '^&1  .*(one two.txt)$', '$1') $($recent[-1][0] -eq [char]0x202B)" 'one two.txt True'
+  Open-Menu 12; [void][Q]::PostMessageW($main, 0x102, [IntPtr][int][char]'w', [IntPtr]1); Quiet $main; Start-Sleep -Milliseconds 300
+  Check 'Arabic: the access key W of the View menu turns word wrap on' "$([Q]::Top($p.Id, '#32768', [NullString]::Value) -eq [IntPtr]::Zero) $(([Q]::GetWindowLongPtrW((Editor), -16).ToInt64() -band 0x100000) -eq 0)" 'True True' # no WS_HSCROLL
+  [void][Q]::PostMessageW($main, $WM_COMMAND, [IntPtr]168, [IntPtr]::Zero); $box = Wait-Top $p.Id 'RENotepadQuickOpen' ([NullString]::Value); Start-Sleep -Milliseconds 300; $list = [Q]::GetDlgItem($box, 202)
+  $rows = for ($i = 0; $i -lt (Msg $list 0x18B); $i++) { $sb = New-Object Text.StringBuilder 400; [void][Q]::SendMessageW($list, 0x189, [IntPtr]$i, $sb); $sb.ToString() }
+  Check 'Arabic: Command search lists the commands with no mark and no access letter' "$($rows.Count -gt 50) $(@($rows -match '[\u202A-\u202E&]').Count)" 'True 0'
+  [void][Q]::SendMessageW([Q]::GetDlgItem($box, 201), 0x0C, [IntPtr]::Zero, ('>' + -join [char[]](0x0627, 0x0644, 0x062A, 0x0641, 0x0627, 0x0641))); Start-Sleep -Milliseconds 300 # the first word of Word wrap
+  [void][Q]::PostMessageW([Q]::GetDlgItem($box, 201), 0x100, [IntPtr]0x0D, [IntPtr]1); Quiet $main; Start-Sleep -Milliseconds 500
+  Check 'Arabic: and runs the one that is typed: word wrap is off again' (([Q]::GetWindowLongPtrW((Editor), -16).ToInt64() -band 0x100000) -ne 0) $true
+  Stop-App -Kill
+
   if ($ShotDir -ne 'none') {
     $page = File 'arabic.txt' ("$ar$([char]13)$([char]10)" * 12)
     foreach ($lang in 'ar', 'en', 'zh-cn') {
       Fresh; if ($lang -eq 'ar') { Set-Setting fRtl 1 }
       Start-App $page 1000 760; Cmd $main $Langs[$lang]
-      if ($lang -eq 'ar') { Shot 'arabic-interface-dark'; [void](View-Menu); Shot-Menu 'arabic-view-menu-dark'; Close-Menu; Cmd $main 44; Shot 'arabic-interface-light' }
+      if ($lang -eq 'ar') { Shot 'arabic-interface-dark'; Open-Menu 10; Shot-Menu 'arabic-file-menu-dark'; Close-Menu; Open-Menu 12; Shot-Menu 'arabic-view-menu-dark'; Close-Menu; Cmd $main 44; Shot 'arabic-interface-light' }
       else { if ($lang -eq 'en') { Shot 'english-rtl-off' }; [void](View-Menu); Shot-Menu "view-menu-$lang"; Close-Menu }
       Stop-App -Kill
     }

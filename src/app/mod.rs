@@ -1104,7 +1104,7 @@ fn now_ms() -> u64 {
 fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
     unsafe {
         let add = |m: HMENU, id: u16, s: &str| {
-            let w = wide(s);
+            let w = i18n::menu_text(s);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
         };
         let sep = |m: HMENU| {
@@ -1121,7 +1121,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(file, IDM_OPEN_FOLDER, tr.file_open_folder);
         add(file, IDM_QUICK_OPEN, tr.file_quick_open);
         let recent = CreatePopupMenu();
-        let w = wide(tr.file_recent);
+        let w = i18n::menu_text(tr.file_recent);
         AppendMenuW(file, MF_POPUP, recent as usize, w.as_ptr());
         add(file, IDM_SAVE, tr.file_save);
         add(file, IDM_SAVE_AS, tr.file_save_as);
@@ -1170,7 +1170,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         sep(bm_menu);
         add(bm_menu, IDM_BOOKMARK_DELETE_LINES, tr.edit_bookmark_delete_lines);
         add(bm_menu, IDM_BOOKMARK_REMOVE_UNBOOKMARKED, tr.edit_bookmark_remove_unbookmarked);
-        let bmw = wide(tr.edit_bookmarks);
+        let bmw = i18n::menu_text(tr.edit_bookmarks);
         AppendMenuW(edit, MF_POPUP, bm_menu as usize, bmw.as_ptr());
         let line_ops = CreatePopupMenu();
         add(line_ops, IDM_LINE_REMOVE_EMPTY, tr.edit_line_remove_empty);
@@ -1181,7 +1181,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(line_ops, IDM_LINE_SORT_DESC, tr.edit_line_sort_desc);
         sep(line_ops);
         add(line_ops, IDM_LINE_TRIM_TRAILING, tr.edit_line_trim_trailing);
-        let low = wide(tr.edit_line_ops);
+        let low = i18n::menu_text(tr.edit_line_ops);
         AppendMenuW(edit, MF_POPUP, line_ops as usize, low.as_ptr());
         sep(edit);
         add(edit, IDM_FONT, tr.edit_font);
@@ -1191,7 +1191,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(zoom, IDM_ZOOM_IN, tr.view_zoom_in);
         add(zoom, IDM_ZOOM_OUT, tr.view_zoom_out);
         add(zoom, IDM_ZOOM_RESET, tr.view_zoom_reset);
-        let w = wide(tr.view_zoom);
+        let w = i18n::menu_text(tr.view_zoom);
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
         add(view, IDM_FIT_WINDOW, tr.view_fit_window);
         add(view, IDM_LAYERS_PANEL, tr.view_layers_panel);
@@ -1223,7 +1223,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         sep(split_menu);
         add(split_menu, IDM_SPLIT_ADD_PANE, tr.split_add_pane);
         add(split_menu, IDM_SPLIT_CLOSE_PANE, tr.split_close_pane);
-        let sw = wide(tr.btn_split_view);
+        let sw = i18n::menu_text(tr.btn_split_view);
         AppendMenuW(view, MF_POPUP, split_menu as usize, sw.as_ptr());
 
         let settings = CreatePopupMenu();
@@ -1232,7 +1232,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(backdrop_menu, IDM_BACKDROP_NONE, tr.settings_backdrop_none);
         add(backdrop_menu, IDM_BACKDROP_MICA, tr.settings_backdrop_mica);
         add(backdrop_menu, IDM_BACKDROP_ACRYLIC, tr.settings_backdrop_acrylic);
-        let bw = wide(tr.settings_backdrop);
+        let bw = i18n::menu_text(tr.settings_backdrop);
         AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
         add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
@@ -1240,7 +1240,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         for (id, (_, name)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
             add(lang_menu, id, name);
         }
-        let lw = wide(tr.settings_language);
+        let lw = i18n::menu_text(tr.settings_language);
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
@@ -1251,7 +1251,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
         add(toolbar_menu, IDM_TOOLBAR_FOLDER_PANE, tr.toolbar_btn_folder_pane);
         add(toolbar_menu, IDM_TOOLBAR_PREVIEW, tr.toolbar_btn_preview);
-        let tw = wide(tr.settings_toolbar_buttons);
+        let tw = i18n::menu_text(tr.settings_toolbar_buttons);
         AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
         add(settings, IDM_CHECK_UPDATES, tr.settings_check_updates);
@@ -1266,13 +1266,13 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         for (id, n) in [(IDM_TAB_WIDTH_2, 2), (IDM_TAB_WIDTH_4, 4), (IDM_TAB_WIDTH_8, 8)] {
             add(tab_menu, id, &format!("&{n}"));
         }
-        let tww = wide(tr.settings_tab_width);
+        let tww = i18n::menu_text(tr.settings_tab_width);
         AppendMenuW(settings, MF_POPUP, tab_menu as usize, tww.as_ptr());
         let modal_menu = CreatePopupMenu();
         add(modal_menu, IDM_MODAL_OFF, tr.settings_modal_off);
         add(modal_menu, IDM_MODAL_VIM, tr.settings_modal_vim);
         add(modal_menu, IDM_MODAL_HELIX, tr.settings_modal_helix);
-        let mw = wide(tr.settings_modal_mode);
+        let mw = i18n::menu_text(tr.settings_modal_mode);
         AppendMenuW(settings, MF_POPUP, modal_menu as usize, mw.as_ptr());
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
@@ -2332,7 +2332,7 @@ impl App {
 
         let menu = CreatePopupMenu();
         let add_item = |id: u32, label: &str, enabled: bool| {
-            let w = wide(label);
+            let w = i18n::menu_text(label);
             let flags = MF_STRING | if enabled { 0 } else { MF_GRAYED };
             AppendMenuW(menu, flags, id as usize, w.as_ptr());
         };
@@ -2455,7 +2455,7 @@ impl App {
             let m = CreatePopupMenu();
             let tr = i18n::tr();
             let add = |id: u16, s: &str, checked: bool, enabled: bool| {
-                let w = wide(s);
+                let w = i18n::menu_text(s);
                 let mut flags = MF_STRING;
                 if checked {
                     flags |= MF_CHECKED;
@@ -3123,7 +3123,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             let item = |id: u16, label: &str, checked: bool, enabled: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             };
@@ -3315,7 +3315,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             let add_item = |id: u16, label: &str, checked: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             };
@@ -3346,7 +3346,7 @@ impl App {
                 (IDM_ENC_ANSI, Encoding::Ansi),
             ];
             for (id, enc) in items {
-                let w = wide(enc.label());
+                let w = i18n::menu_text(enc.label());
                 let flags = MF_STRING | if cur == enc { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             }
@@ -5322,7 +5322,7 @@ impl App {
         let picked = unsafe {
             let m = CreatePopupMenu();
             let item = |id: i32, label: &str, enabled: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 AppendMenuW(m, MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }, id as usize, w.as_ptr());
             };
             item(CLOSE, tr.file_close_tab, true);
@@ -5401,7 +5401,7 @@ impl App {
             while DeleteMenu(m, 0, MF_BYPOSITION) != 0 {}
             let list = settings::recent();
             if list.is_empty() {
-                let w = wide(tr.file_no_recent);
+                let w = i18n::menu_text(tr.file_no_recent);
                 AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 return;
             }
@@ -5422,9 +5422,9 @@ impl App {
                 AppendMenuW(pin_sub, MF_STRING, (IDM_RECENT_PIN as usize) + i, w.as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            let pw = wide(tr.file_pin_recent_submenu);
+            let pw = i18n::menu_text(tr.file_pin_recent_submenu);
             AppendMenuW(m, MF_POPUP, pin_sub as usize, pw.as_ptr());
-            let w = wide(tr.file_clear_recent);
+            let w = i18n::menu_text(tr.file_clear_recent);
             AppendMenuW(m, MF_STRING, IDM_CLEAR_RECENT as usize, w.as_ptr());
         }
     }
@@ -5612,7 +5612,7 @@ impl App {
             en(IDM_PIN, self.doc().path.is_some());
             // One item: Pin, or Unpin when the active file is pinned.
             let tr = crate::i18n::tr();
-            let pin_label = wide(if self.active_pinned() { tr.file_unpin } else { tr.file_pin });
+            let pin_label = i18n::menu_text(if self.active_pinned() { tr.file_unpin } else { tr.file_pin });
             let mut mii: MENUITEMINFOW = std::mem::zeroed();
             mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
             mii.fMask = MIIM_STRING;

@@ -164,6 +164,21 @@ pub fn access_key(label: &str) -> Option<char> {
     None
 }
 
+/// A label for a popup menu. Windows reads a menu text from the left, so in Arabic a
+/// Latin word split the text into parts in the wrong order. The two marks around the name
+/// give it the right-to-left reading order. The shortcut after the tab stays, and a name
+/// with no Arabic letter, for example "Windows (CRLF)".
+pub fn menu_text(label: &str) -> Vec<u16> {
+    let (name, keys) = label.split_at(label.find('\t').unwrap_or(label.len()));
+    if current_lang() != Lang::Ar || !name.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
+        return crate::wide(label);
+    }
+    crate::wide(&format!("{}{name}{}{keys}", READING_MARKS[0], READING_MARKS[1]))
+}
+
+/// Start and end of the right-to-left reading order in a menu text.
+pub const READING_MARKS: [char; 2] = ['\u{202B}', '\u{202C}'];
+
 /// Return the compile-time string table for the currently active UI language.
 pub fn tr() -> &'static Strings {
     strings_for(current_lang())
@@ -947,6 +962,22 @@ mod tests {
                 assert!(!v.trim().is_empty() && !v.contains('\0'), "{lang:?} {k}: {v:?}");
             }
         }
+    }
+
+    #[test]
+    fn only_arabic_menu_texts_get_the_reading_order() {
+        let menu = |s: &str| String::from_utf16(&menu_text(s)).unwrap();
+        in_each_language(|lang| {
+            assert_eq!(menu("Windows (CRLF)\tCtrl+W"), "Windows (CRLF)\tCtrl+W\0", "{lang:?}");
+            let marked = menu(AR.view_split_markdown);
+            if lang == Lang::Ar {
+                let (name, keys) = AR.view_split_markdown.split_once('\t').unwrap();
+                assert_eq!(marked, format!("\u{202B}{name}\u{202C}\t{keys}\0"));
+                assert_eq!(menu(AR.view_zoom), format!("\u{202B}{}\u{202C}\0", AR.view_zoom));
+            } else {
+                assert_eq!(marked, format!("{}\0", AR.view_split_markdown), "{lang:?}");
+            }
+        });
     }
 
     /// The {names} of a text, sorted.
