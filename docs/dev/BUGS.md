@@ -58,8 +58,8 @@ code, so it has no property test here.
 
 | Version | Issue or commit | What went wrong | Rule | Test | UI script |
 |---|---|---|---|---|---|
-| next | bug 8 | Find next with `x*` stayed at the end of the text | F2 | prop_find_next_with_an_empty_match_moves_on | none |
-| next | bug 9 | Replace with `^b` also replaced in the middle of a line | F1 | prop_replace_changes_what_find_selects_and_nothing_else | none |
+| 0.30.0 | bug 8 | Find next with `x*` stayed at the end of the text | F2 | prop_find_next_with_an_empty_match_moves_on | none |
+| 0.30.0 | bug 9 | Replace with `^b` also replaced in the middle of a line | F1 | prop_replace_changes_what_find_selects_and_nothing_else | none |
 | 0.28.0 | 26294f2 | Edit menu, Find and Vim keys used the caret of the first pane | W1 | none | editing.ps1, split_view.ps1, vim_mode.ps1 |
 | 0.27.0 | 925a8cc | Tab and Org keys in the second pane used the first caret; undo gave a wrong text | W1, T3 | prop_undo_redo_algebraic_roundtrip (the history) | word_keys.ps1 |
 | 0.27.0 | #136 | Ctrl+Backspace typed U+007F | T1 | prop_word_delete_takes_whole_characters_and_at_most_one_break | word_keys.ps1 |
