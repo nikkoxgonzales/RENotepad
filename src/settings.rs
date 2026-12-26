@@ -454,11 +454,6 @@ impl Settings {
         s.charset = k.dword("lfCharSet").map_or(s.charset, |v| v as u8);
         s.wrap = flag("fWrap", s.wrap);
         s.rtl = flag("fRtl", s.rtl);
-        // RTL editing with no chosen font: an Arabic-capable face instead of
-        // Consolas (GDI would fall back for the Arabic letters anyway).
-        if s.rtl && k.string("lfFaceName").filter(|f| !f.is_empty()).is_none() {
-            s.face = "Segoe UI".into();
-        }
         s.status_bar = flag("StatusBar", s.status_bar);
         s.dark = flag("fDarkMode", s.dark);
         s.check_updates = flag("fCheckUpdates", s.check_updates);

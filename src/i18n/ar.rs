@@ -64,6 +64,7 @@ pub const AR: Strings = Strings {
     view_zoom_reset: "استعادة التكبير الافتراضي(&R)\tCtrl+0",
     view_status_bar: "شريط الحالة(&S)",
     view_word_wrap: "التفاف النص(&W)",
+    view_rtl: "النص من اليمين إلى اليسار(&G)",
     view_syntax: "تمييز الصيغة(&Y)",
     view_show_whitespace: "إظهار المسافات(&H)",
     view_show_arrows: "إظهار الأسهم(&R)",

@@ -62,6 +62,7 @@ pub const ZH_CN: Strings = Strings {
     view_zoom_reset: "恢复默认缩放(&R)\tCtrl+0",
     view_status_bar: "状态栏(&S)",
     view_word_wrap: "自动换行(&W)",
+    view_rtl: "从右到左文本(&G)",
     view_syntax: "语法高亮(&Y)",
     view_show_whitespace: "显示空白字符(&H)",
     view_show_arrows: "显示箭头(&A)",

@@ -191,6 +191,8 @@ const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
 const IDM_TOOLBAR_PREVIEW: u16 = 179;
 /// Edit › Find in files (Ctrl+Shift+F).
 const IDM_FIND_IN_FILES: u16 = 180;
+/// View › Right-to-left text.
+const IDM_RTL: u16 = 182;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -1195,6 +1197,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(view, IDM_LAYERS_PANEL, tr.view_layers_panel);
         add(view, IDM_STATUS_BAR, tr.view_status_bar);
         add(view, IDM_WRAP, tr.view_word_wrap);
+        add(view, IDM_RTL, tr.view_rtl);
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
         add(view, IDM_SHOW_ARROWS, tr.view_show_arrows);
@@ -5070,14 +5073,57 @@ impl App {
         }
     }
 
+    fn toggle_wrap(&mut self) {
+        self.settings.wrap = !self.settings.wrap;
+        self.remake_editors();
+    }
+
+    /// View › Right-to-left text: all open tabs at once. Unlike a wrap change the lines
+    /// stay the same, so each editor also keeps its place, its caret end and its line ending.
+    fn toggle_rtl(&mut self) {
+        let shown = |a: &App, i: usize| i == a.cur || a.view_split.panes().contains(&i);
+        let views: Vec<EditView> = (0..self.docs.len())
+            .map(|i| {
+                let d = &self.docs[i];
+                // A tab that the user did not open yet has only the place to scroll to.
+                EditView::of(d.edit, if shown(self, i) { None } else { d.saved_top_line })
+            })
+            .collect();
+        let visited: Vec<bool> = self.docs.iter().map(|d| d.saved_top_line.is_some()).collect();
+        let second = (!self.split_clone_edit.is_null()).then(|| (EditView::of(self.split_clone_edit, None), self.pane_edit() == self.split_clone_edit));
+        self.settings.rtl = !self.settings.rtl;
+        self.remake_editors();
+        for (i, v) in views.iter().enumerate() {
+            let e = self.docs[i].edit;
+            v.select(e);
+            if shown(self, i) {
+                v.scroll(e);
+            }
+            if visited[i] {
+                self.docs[i].saved_top_line = Some(v.top_line(e));
+            }
+        }
+        if let Some((v, focus)) = second.filter(|_| !self.split_clone_edit.is_null()) {
+            v.select(self.split_clone_edit);
+            v.scroll(self.split_clone_edit);
+            if focus {
+                unsafe { SetFocus(self.split_clone_edit) };
+            }
+        }
+        self.update_status();
+        self.update_brackets();
+        self.sync_gutter();
+        self.invalidate_chrome();
+    }
+
     /// The custom layers over the text (colors, marks, arrows, brackets, the gray hint)
     /// can paint. They measure each row from the left, so not over right-to-left text.
     pub(super) fn layers(&self) -> bool {
         !self.settings.rtl
     }
 
-    fn toggle_wrap(&mut self) {
-        self.settings.wrap = !self.settings.wrap;
+    /// New editors with the same text, for a style that a control takes only at its creation.
+    fn remake_editors(&mut self) {
         let mut olds = Vec::with_capacity(self.docs.len());
         for i in 0..self.docs.len() {
             let old = self.docs[i].edit;
@@ -5573,6 +5619,11 @@ impl App {
             mii.dwTypeData = pin_label.as_ptr() as *mut u16;
             SetMenuItemInfoW(menu, IDM_PIN as u32, 0, &mii);
             ck(IDM_WRAP, self.settings.wrap);
+            ck(IDM_RTL, self.settings.rtl);
+            // None of these shows over right-to-left text (`App::layers`).
+            for id in [IDM_SYNTAX, IDM_SHOW_WHITESPACE, IDM_SHOW_ARROWS, IDM_AUTO_COMPLETE] {
+                en(id, self.layers());
+            }
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
             ck(IDM_SHOW_ARROWS, self.settings.show_arrows);
@@ -5878,6 +5929,7 @@ impl App {
                 }
                 IDM_TIME_DATE => self.replace_sel(&text::timestamp(false)),
                 IDM_WRAP => self.toggle_wrap(),
+                IDM_RTL => self.toggle_rtl(),
                 IDM_SYNTAX => {
                     self.settings.syntax = !self.settings.syntax;
                     InvalidateRect(self.edit(), std::ptr::null(), 0);
@@ -7502,6 +7554,48 @@ fn nav_key_target(state: &MenuNav, vk: u16) -> Option<usize> {
         VK_LEFT if switching || !state.in_submenu => Some((at + n - 1) % n),
         VK_RIGHT if switching || !state.on_popup_item => Some((at + 1) % n),
         _ => None,
+    }
+}
+
+/// What a new editor of the same text takes over from the old one (`toggle_rtl`).
+struct EditView {
+    /// The first character of the first visible line: with word wrap on, the number of
+    /// that line can change with the width.
+    top: usize,
+    anchor: usize,
+    caret: usize,
+    eol: usize,
+}
+
+impl EditView {
+    fn of(e: HWND, top_line: Option<i32>) -> EditView {
+        unsafe {
+            let line = top_line.map_or_else(|| SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), |l| l as isize).max(0);
+            let (s, end) = dialogs::edit_sel(e);
+            let up = s != end && SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize == s;
+            let (anchor, caret) = if up { (end, s) } else { (s, end) };
+            EditView { top: SendMessageW(e, EM_LINEINDEX, line as usize, 0).max(0) as usize, anchor, caret, eol: SendMessageW(e, EM_GETENDOFLINE, 0, 0) as usize }
+        }
+    }
+
+    fn select(&self, e: HWND) {
+        unsafe {
+            SendMessageW(e, EM_SETENDOFLINE, self.eol, 0);
+            SendMessageW(e, EM_SETSEL, self.anchor, self.caret as isize);
+        }
+    }
+
+    fn top_line(&self, e: HWND) -> i32 {
+        unsafe { SendMessageW(e, EM_LINEFROMCHAR, self.top, 0) as i32 }
+    }
+
+    fn scroll(&self, e: HWND) {
+        unsafe {
+            let by = self.top_line(e) as isize - SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0);
+            if by != 0 {
+                SendMessageW(e, EM_LINESCROLL, 0, by);
+            }
+        }
     }
 }
 

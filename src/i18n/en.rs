@@ -62,6 +62,7 @@ pub const EN: Strings = Strings {
     view_zoom_reset: "&Restore default zoom\tCtrl+0",
     view_status_bar: "&Status bar",
     view_word_wrap: "&Word wrap",
+    view_rtl: "Ri&ght-to-left text",
     view_syntax: "S&yntax highlighting",
     view_show_whitespace: "Show w&hitespace",
     view_show_arrows: "Show a&rrows",

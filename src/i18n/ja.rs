@@ -62,6 +62,7 @@ pub const JA: Strings = Strings {
     view_zoom_reset: "既定の倍率に戻す(&R)\tCtrl+0",
     view_status_bar: "ステータス バー(&S)",
     view_word_wrap: "右端での折り返し(&W)",
+    view_rtl: "右から左へのテキスト(&G)",
     view_syntax: "構文の強調表示(&Y)",
     view_show_whitespace: "空白文字を表示(&H)",
     view_show_arrows: "矢印を表示(&R)",
