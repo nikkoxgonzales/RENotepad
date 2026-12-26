@@ -982,7 +982,7 @@ impl Explorer {
         let m = CreatePopupMenu();
         let tr = crate::i18n::tr();
             let add = |id: u16, s: &str| {
-                let w = wide(s);
+                let w = crate::i18n::menu_text(s);
                 AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
             };
             let sep = || {
@@ -994,13 +994,13 @@ impl Explorer {
                 let split_sub = CreatePopupMenu();
                 for (idx, cmd) in [CMD_SPLIT_PANE_1, CMD_SPLIT_PANE_2, CMD_SPLIT_PANE_3, CMD_SPLIT_PANE_4].into_iter().enumerate() {
                     let label = format!("{} {}", tr.tree_split_pane, idx + 1);
-                    let w = wide(&label);
+                    let w = crate::i18n::menu_text(&label);
                     AppendMenuW(split_sub, MF_STRING, cmd as usize, w.as_ptr());
                 }
                 AppendMenuW(split_sub, MF_SEPARATOR, 0, std::ptr::null());
-                let new_pane_w = wide(tr.tree_split_new_pane);
+                let new_pane_w = crate::i18n::menu_text(tr.tree_split_new_pane);
                 AppendMenuW(split_sub, MF_STRING, CMD_SPLIT_NEW_PANE as usize, new_pane_w.as_ptr());
-                let split_title_w = wide(tr.tree_display_in_split);
+                let split_title_w = crate::i18n::menu_text(tr.tree_display_in_split);
                 AppendMenuW(m, MF_POPUP, split_sub as usize, split_title_w.as_ptr());
                 add(CMD_NEW_WINDOW, tr.tree_open_new_window);
                 sep();

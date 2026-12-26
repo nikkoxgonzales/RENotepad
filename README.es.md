@@ -4,7 +4,7 @@
 
 **Un bloc de notas pequeño y rápido para Windows 10 y 11, para los archivos que abre todos los días.**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Deutsch](README.de.md) · **Español** · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Deutsch](README.de.md) · **Español** · [Português (Brasil)](README.pt-BR.md) · [العربية](README.ar.md)
 
 [![Última versión](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=versi%C3%B3n)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![Descargas totales](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=descargas)](https://github.com/nikkoxgonzales/RENotepad/releases)

@@ -4,7 +4,7 @@
 
 **适用于 Windows 10 与 11 的小巧快速的记事本，为您每天打开的文件而生。**
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [العربية](README.ar.md)
 
 [![最新版本](https://img.shields.io/github/v/release/nikkoxgonzales/RENotepad?style=flat&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/nikkoxgonzales/RENotepad/releases/latest)
 [![总下载量](https://img.shields.io/github/downloads/nikkoxgonzales/RENotepad/total?style=flat&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/nikkoxgonzales/RENotepad/releases)
@@ -77,7 +77,7 @@ irm https://raw.githubusercontent.com/nikkoxgonzales/RENotepad/main/install.ps1 
 | PDF、电子表格、Word 与 ZIP 查看器 | ✓ | | |
 | 图片查看器与编辑器 | ✓ | | |
 | Vim 与 Helix 按键 | ✓（按需开启） | | |
-| 界面语言 | English、简体中文、日本語、Deutsch、Español、Português (Brasil) | 多种 | 多种 |
+| 界面语言 | English、简体中文、日本語、Deutsch、Español、Português (Brasil)、العربية | 多种 | 多种 |
 | AI 写作工具 | 无 | | ✓（[需要账户](https://support.microsoft.com/en-us/windows/enhance-your-writing-with-ai-in-notepad-4088b954-c97b-46dc-813f-959be01746d5)） |
 | 更新 | 在应用内，或手动 | Windows | Microsoft Store |
 | 体积 | 单个可执行文件，约 6 MB | Windows 的一部分 | 商店应用 |

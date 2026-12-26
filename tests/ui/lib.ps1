@@ -117,7 +117,7 @@ public static class Quiet {
 # a timer of the app (autosave, a preview that follows the typing): sleep for those.
 function Quiet($h, $most = 3000) { [Quiet]::Wait($h, $most) }
 # Settings > Language: the menu command of each language.
-$Langs = [ordered]@{ 'en' = 78; 'zh-cn' = 79; 'ja' = 172; 'de' = 173; 'es' = 174; 'pt-br' = 175 }
+$Langs = [ordered]@{ 'en' = 78; 'zh-cn' = 79; 'ja' = 172; 'de' = 173; 'es' = 174; 'pt-br' = 175; 'ar' = 181 }
 $WM_COMMAND = 0x111
 $WM_CLOSE = 0x10
 

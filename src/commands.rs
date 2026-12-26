@@ -153,7 +153,7 @@ pub unsafe fn read_menu(menu: HMENU, skip: HMENU) -> Vec<MenuNode> {
         if !mii.hSubMenu.is_null() && mii.hSubMenu == skip {
             continue;
         }
-        let label = String::from_utf16_lossy(&buf[..(mii.cch as usize).min(buf.len())]);
+        let label = String::from_utf16_lossy(&buf[..(mii.cch as usize).min(buf.len())]).replace(crate::i18n::READING_MARKS, "");
         let children = if mii.hSubMenu.is_null() { Vec::new() } else { read_menu(mii.hSubMenu, skip) };
         out.push(MenuNode { label, id: mii.wID as u16, enabled: mii.fState & MFS_DISABLED == 0, children });
     }

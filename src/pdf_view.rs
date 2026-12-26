@@ -1067,7 +1067,7 @@ impl PdfState {
         let t = i18n::tr();
         let m = CreatePopupMenu();
         for (i, pt) in FONT_PTS.iter().enumerate() {
-            let label = wide(&t.pdf_font_pt.replace("{n}", &pt.to_string()));
+            let label = i18n::menu_text(&t.pdf_font_pt.replace("{n}", &pt.to_string()));
             let flags = MF_STRING | if i == self.font_idx { MF_CHECKED } else { MF_UNCHECKED };
             AppendMenuW(m, flags, i + 1, label.as_ptr());
         }

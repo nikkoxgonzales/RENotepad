@@ -62,6 +62,7 @@ pub const PT_BR: Strings = Strings {
     view_zoom_reset: "Restaurar zoom &padrão\tCtrl+0",
     view_status_bar: "&Barra de status",
     view_word_wrap: "&Quebra automática de linha",
+    view_rtl: "Texto da d&ireita para a esquerda",
     view_syntax: "&Realce de sintaxe",
     view_show_whitespace: "Mostrar &espaços em branco",
     view_show_arrows: "Mostrar &setas",

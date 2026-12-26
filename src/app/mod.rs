@@ -115,7 +115,7 @@ const IDM_OPACITY_80: u16 = 75;
 const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
 /// The items of i18n::CHOICES.
-const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175];
+const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175, 181];
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 const IDM_SPLIT_OFF: u16 = 82;
@@ -191,6 +191,8 @@ const IDM_TOOLBAR_FOLDER_PANE: u16 = 178;
 const IDM_TOOLBAR_PREVIEW: u16 = 179;
 /// Edit › Find in files (Ctrl+Shift+F).
 const IDM_FIND_IN_FILES: u16 = 180;
+/// View › Right-to-left text.
+const IDM_RTL: u16 = 182;
 /// File › Recent files: IDM_RECENT + index into settings::recent().
 const IDM_RECENT: u16 = 100;
 /// File › Recent files › Pin recent file to jump list: IDM_RECENT_PIN + index.
@@ -1102,7 +1104,7 @@ fn now_ms() -> u64 {
 fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
     unsafe {
         let add = |m: HMENU, id: u16, s: &str| {
-            let w = wide(s);
+            let w = i18n::menu_text(s);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
         };
         let sep = |m: HMENU| {
@@ -1119,7 +1121,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(file, IDM_OPEN_FOLDER, tr.file_open_folder);
         add(file, IDM_QUICK_OPEN, tr.file_quick_open);
         let recent = CreatePopupMenu();
-        let w = wide(tr.file_recent);
+        let w = i18n::menu_text(tr.file_recent);
         AppendMenuW(file, MF_POPUP, recent as usize, w.as_ptr());
         add(file, IDM_SAVE, tr.file_save);
         add(file, IDM_SAVE_AS, tr.file_save_as);
@@ -1168,7 +1170,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         sep(bm_menu);
         add(bm_menu, IDM_BOOKMARK_DELETE_LINES, tr.edit_bookmark_delete_lines);
         add(bm_menu, IDM_BOOKMARK_REMOVE_UNBOOKMARKED, tr.edit_bookmark_remove_unbookmarked);
-        let bmw = wide(tr.edit_bookmarks);
+        let bmw = i18n::menu_text(tr.edit_bookmarks);
         AppendMenuW(edit, MF_POPUP, bm_menu as usize, bmw.as_ptr());
         let line_ops = CreatePopupMenu();
         add(line_ops, IDM_LINE_REMOVE_EMPTY, tr.edit_line_remove_empty);
@@ -1179,7 +1181,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(line_ops, IDM_LINE_SORT_DESC, tr.edit_line_sort_desc);
         sep(line_ops);
         add(line_ops, IDM_LINE_TRIM_TRAILING, tr.edit_line_trim_trailing);
-        let low = wide(tr.edit_line_ops);
+        let low = i18n::menu_text(tr.edit_line_ops);
         AppendMenuW(edit, MF_POPUP, line_ops as usize, low.as_ptr());
         sep(edit);
         add(edit, IDM_FONT, tr.edit_font);
@@ -1189,12 +1191,13 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(zoom, IDM_ZOOM_IN, tr.view_zoom_in);
         add(zoom, IDM_ZOOM_OUT, tr.view_zoom_out);
         add(zoom, IDM_ZOOM_RESET, tr.view_zoom_reset);
-        let w = wide(tr.view_zoom);
+        let w = i18n::menu_text(tr.view_zoom);
         AppendMenuW(view, MF_POPUP, zoom as usize, w.as_ptr());
         add(view, IDM_FIT_WINDOW, tr.view_fit_window);
         add(view, IDM_LAYERS_PANEL, tr.view_layers_panel);
         add(view, IDM_STATUS_BAR, tr.view_status_bar);
         add(view, IDM_WRAP, tr.view_word_wrap);
+        add(view, IDM_RTL, tr.view_rtl);
         add(view, IDM_SYNTAX, tr.view_syntax);
         add(view, IDM_SHOW_WHITESPACE, tr.view_show_whitespace);
         add(view, IDM_SHOW_ARROWS, tr.view_show_arrows);
@@ -1220,7 +1223,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         sep(split_menu);
         add(split_menu, IDM_SPLIT_ADD_PANE, tr.split_add_pane);
         add(split_menu, IDM_SPLIT_CLOSE_PANE, tr.split_close_pane);
-        let sw = wide(tr.btn_split_view);
+        let sw = i18n::menu_text(tr.btn_split_view);
         AppendMenuW(view, MF_POPUP, split_menu as usize, sw.as_ptr());
 
         let settings = CreatePopupMenu();
@@ -1229,7 +1232,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(backdrop_menu, IDM_BACKDROP_NONE, tr.settings_backdrop_none);
         add(backdrop_menu, IDM_BACKDROP_MICA, tr.settings_backdrop_mica);
         add(backdrop_menu, IDM_BACKDROP_ACRYLIC, tr.settings_backdrop_acrylic);
-        let bw = wide(tr.settings_backdrop);
+        let bw = i18n::menu_text(tr.settings_backdrop);
         AppendMenuW(settings, MF_POPUP, backdrop_menu as usize, bw.as_ptr());
         add(settings, IDM_OPACITY_DIALOG, tr.settings_opacity);
         let lang_menu = CreatePopupMenu();
@@ -1237,7 +1240,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         for (id, (_, name)) in IDM_LANG.into_iter().zip(i18n::CHOICES) {
             add(lang_menu, id, name);
         }
-        let lw = wide(tr.settings_language);
+        let lw = i18n::menu_text(tr.settings_language);
         AppendMenuW(settings, MF_POPUP, lang_menu as usize, lw.as_ptr());
         let toolbar_menu = CreatePopupMenu();
         add(toolbar_menu, IDM_TOOLBAR_PIN, tr.toolbar_btn_pin);
@@ -1248,7 +1251,7 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         add(toolbar_menu, IDM_TOOLBAR_SPLIT, tr.toolbar_btn_split_view);
         add(toolbar_menu, IDM_TOOLBAR_FOLDER_PANE, tr.toolbar_btn_folder_pane);
         add(toolbar_menu, IDM_TOOLBAR_PREVIEW, tr.toolbar_btn_preview);
-        let tw = wide(tr.settings_toolbar_buttons);
+        let tw = i18n::menu_text(tr.settings_toolbar_buttons);
         AppendMenuW(settings, MF_POPUP, toolbar_menu as usize, tw.as_ptr());
         sep(settings);
         add(settings, IDM_CHECK_UPDATES, tr.settings_check_updates);
@@ -1263,13 +1266,13 @@ fn build_menus() -> ([HMENU; MENU_COUNT], HMENU) {
         for (id, n) in [(IDM_TAB_WIDTH_2, 2), (IDM_TAB_WIDTH_4, 4), (IDM_TAB_WIDTH_8, 8)] {
             add(tab_menu, id, &format!("&{n}"));
         }
-        let tww = wide(tr.settings_tab_width);
+        let tww = i18n::menu_text(tr.settings_tab_width);
         AppendMenuW(settings, MF_POPUP, tab_menu as usize, tww.as_ptr());
         let modal_menu = CreatePopupMenu();
         add(modal_menu, IDM_MODAL_OFF, tr.settings_modal_off);
         add(modal_menu, IDM_MODAL_VIM, tr.settings_modal_vim);
         add(modal_menu, IDM_MODAL_HELIX, tr.settings_modal_helix);
-        let mw = wide(tr.settings_modal_mode);
+        let mw = i18n::menu_text(tr.settings_modal_mode);
         AppendMenuW(settings, MF_POPUP, modal_menu as usize, mw.as_ptr());
         sep(settings);
         add(settings, IDM_IMPORT_PINS, tr.settings_import_pins);
@@ -1410,7 +1413,11 @@ impl App {
             // At the editor's size before the text goes in: at width 0 a wrapped
             // text breaks after each character, and 500 KB took 9 s to wrap.
             let (x, y, w, h) = self.edit_rect();
-            let edit = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
+            // Right-to-left editing. The control does not mirror itself: it turns this
+            // style into right-aligned text, right-to-left reading and a scrollbar at
+            // the left. Its client coordinates still start at the left.
+            let ex_style = if self.settings.rtl { WS_EX_LAYOUTRTL } else { 0 };
+            let edit = CreateWindowExW(ex_style, class.as_ptr(), std::ptr::null(), style, x, y, w, h, self.hwnd, EDIT_ID as HMENU, dialogs::hinstance(), std::ptr::null());
             SendMessageW(edit, EM_SETEXTENDEDSTYLE, ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE, (ES_EX_ALLOWEOL_ALL | ES_EX_CONVERT_EOL_ON_PASTE | ES_EX_ZOOMABLE) as isize);
             SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
             SendMessageW(edit, WM_SETFONT, self.font as usize, 0);
@@ -1494,7 +1501,10 @@ impl App {
             let p = theme::palette();
             let (bg, _) = theme::syntax_colors();
             theme::fill(mem, &rc, bg);
-            theme::fill(mem, &RECT { left: rc.right - 1, top: 0, right: rc.right, bottom: rc.bottom }, p.separator);
+            // The line is at the side of the text, the bookmarks at the other side.
+            let rtl = self.settings.rtl;
+            let line_x = if rtl { 0 } else { rc.right - 1 };
+            theme::fill(mem, &RECT { left: line_x, top: 0, right: line_x + 1, bottom: rc.bottom }, p.separator);
 
             if !e.is_null() {
                 let font = self.syntax_font(e);
@@ -1519,7 +1529,8 @@ impl App {
                     None
                 };
 
-                let right_pad = self.s(10) + 1;
+                let right_pad = if rtl { self.s(16) } else { self.s(10) + 1 };
+                let mark_x = if rtl { rc.right - self.s(4) - self.s(7) } else { self.s(4) };
                 let mut vis = first_vis;
                 while vis < total_vis {
                     let y = view.top + (vis - first_vis) as i32 * line_h;
@@ -1533,7 +1544,7 @@ impl App {
                     let file_line = SendMessageW(e, EM_FILELINEFROMCHAR, ch as usize, 0).max(0) as usize;
                     if prev_file_line != Some(file_line) && y + line_h > 0 {
                         if self.doc().bookmarks.contains(file_line) {
-                            gutter::paint_bookmark_marker(mem, self.s(4), y, line_h, self.dpi, theme::is_dark());
+                            gutter::paint_bookmark_marker(mem, mark_x, y, line_h, self.dpi, theme::is_dark());
                         }
                         let mut label_buf = [0u16; 20];
                         let label_w = fmt_u32_u16(file_line + 1, &mut label_buf);
@@ -1667,10 +1678,12 @@ impl App {
             let gut_vis = !self.gutter.hwnd.is_null() && (GetWindowLongW(self.gutter.hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0);
             if gw > 0 {
                 let gp = if self.view_split.is_multi() { self.view_split.active_pane().min(chromes.len().saturating_sub(1)) } else { 0 };
-                let (gx, gy, gh) = match chromes.get(gp) {
-                    Some(c) => (c.content.left, c.content.top, c.content.height()),
-                    None => (left, top, height),
+                let (gx, gy, gwid, gh) = match chromes.get(gp) {
+                    Some(c) => (c.content.left, c.content.top, c.content.width(), c.content.height()),
+                    None => (left, top, (rc.right - left).max(0), height),
                 };
+                // Right-to-left: the numbers sit at the edge the text starts from.
+                let gx = if self.settings.rtl { gx + (gwid - gw).max(0) } else { gx };
                 defer(self.gutter.hwnd, gx, gy, gw, gh, flags | SWP_NOCOPYBITS | if gut_vis { 0 } else { SWP_SHOWWINDOW });
             } else if gut_vis {
                 ShowWindow(self.gutter.hwnd, SW_HIDE);
@@ -1693,7 +1706,9 @@ impl App {
                         }
                         if !h.is_null() {
                             let (ex, ew) = if pane_idx == active_pane && gw > 0 {
-                                (pr.left + gw, (pr.width() - gw).max(0))
+                                // The gutter takes the left edge, or the right edge in RTL.
+                                let x = if self.settings.rtl { pr.left } else { pr.left + gw };
+                                (x, (pr.width() - gw).max(0))
                             } else {
                                 (pr.left, pr.width())
                             };
@@ -1785,6 +1800,8 @@ impl App {
             let sh = if self.settings.status_bar { self.status.height() } else { 0 };
             let height = (rc.bottom - sh - top).max(0);
             let area_left = self.editor_left();
+            // RTL: the gutter sits on the right, so the editor keeps the left edge.
+            let (gut_l, gut_r) = if self.settings.rtl { (0, self.gutter.width) } else { (self.gutter.width, 0) };
             if let Some(mg) = self.multi_split_geo() {
                 let ap = if self.view_split.is_multi() {
                     self.view_split.active_pane().min(mg.panes.len().saturating_sub(1))
@@ -1792,19 +1809,23 @@ impl App {
                     0
                 };
                 let pr = self.pane_chromes().get(ap).map_or(mg.panes[ap], |c| c.content);
-                let left = pr.left + self.gutter.width;
+                let left = pr.left + gut_l;
                 let (_, h) = self.bars;
                 let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-                return (left, pr.top, (pr.right - left).max(0), pr.height() + extra_h);
+                return (left, pr.top, (pr.right - left - gut_r).max(0), pr.height() + extra_h);
             }
             let split_geo = self.view_split.compute_layout(area_left, (rc.right - area_left).max(0), self.s(SPLIT_W), self.s(split::MIN_PANE_PX));
-            let left = area_left + self.gutter.width;
+            let left = area_left + gut_l;
             let pane_right = split_geo.map_or(rc.right, |g| g.left.0 + g.left.1);
             // An unneeded scrollbar is pushed past the window edge / under the status bar.
             let (v, h) = self.bars;
-            let extra_w = if v || split_geo.is_some() { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
+            // RTL has the vertical bar at the left. Beside the folder pane there is no
+            // window edge to push it past: there it stays, and shows disabled.
+            let no_edge = split_geo.is_some() || (self.settings.rtl && area_left > 0);
+            let extra_w = if v || no_edge { 0 } else { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
             let extra_h = if h || self.settings.wrap { 0 } else { GetSystemMetricsForDpi(SM_CYHSCROLL, self.dpi) };
-            (left, top, (pane_right - left).max(0) + extra_w, height + extra_h)
+            let left = if self.settings.rtl { left - extra_w } else { left };
+            (left, top, (pane_right - area_left - self.gutter.width).max(0) + extra_w, height + extra_h)
         }
     }
 
@@ -2311,7 +2332,7 @@ impl App {
 
         let menu = CreatePopupMenu();
         let add_item = |id: u32, label: &str, enabled: bool| {
-            let w = wide(label);
+            let w = i18n::menu_text(label);
             let flags = MF_STRING | if enabled { 0 } else { MF_GRAYED };
             AppendMenuW(menu, flags, id as usize, w.as_ptr());
         };
@@ -2434,7 +2455,7 @@ impl App {
             let m = CreatePopupMenu();
             let tr = i18n::tr();
             let add = |id: u16, s: &str, checked: bool, enabled: bool| {
-                let w = wide(s);
+                let w = i18n::menu_text(s);
                 let mut flags = MF_STRING;
                 if checked {
                     flags |= MF_CHECKED;
@@ -2707,7 +2728,7 @@ impl App {
         };
         // Settings › Toolbar buttons hides a button; its menu command still works.
         self.chrome.line_numbers = (self.settings.show_line_numbers_btn && !self.overlay_active()).then_some(self.settings.line_numbers);
-        self.chrome.auto_complete = (self.settings.show_auto_complete_btn && !self.overlay_active()).then_some(self.settings.auto_complete);
+        self.chrome.auto_complete = (self.settings.show_auto_complete_btn && self.layers() && !self.overlay_active()).then_some(self.settings.auto_complete);
         self.chrome.command_search = self.settings.show_command_search_btn;
         self.chrome.word_wrap = (self.settings.show_word_wrap_btn && !self.overlay_active()).then_some(self.settings.wrap);
         self.chrome.split_active = self.view_split.is_open();
@@ -3102,7 +3123,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             let item = |id: u16, label: &str, checked: bool, enabled: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             };
@@ -3294,7 +3315,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             let add_item = |id: u16, label: &str, checked: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             };
@@ -3325,7 +3346,7 @@ impl App {
                 (IDM_ENC_ANSI, Encoding::Ansi),
             ];
             for (id, enc) in items {
-                let w = wide(enc.label());
+                let w = i18n::menu_text(enc.label());
                 let flags = MF_STRING | if cur == enc { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(m, flags, id as usize, w.as_ptr());
             }
@@ -5054,6 +5075,55 @@ impl App {
 
     fn toggle_wrap(&mut self) {
         self.settings.wrap = !self.settings.wrap;
+        self.remake_editors();
+    }
+
+    /// View › Right-to-left text: all open tabs at once. Unlike a wrap change the lines
+    /// stay the same, so each editor also keeps its place, its caret end and its line ending.
+    fn toggle_rtl(&mut self) {
+        let shown = |a: &App, i: usize| i == a.cur || a.view_split.panes().contains(&i);
+        let views: Vec<EditView> = (0..self.docs.len())
+            .map(|i| {
+                let d = &self.docs[i];
+                // A tab that the user did not open yet has only the place to scroll to.
+                EditView::of(d.edit, if shown(self, i) { None } else { d.saved_top_line })
+            })
+            .collect();
+        let visited: Vec<bool> = self.docs.iter().map(|d| d.saved_top_line.is_some()).collect();
+        let second = (!self.split_clone_edit.is_null()).then(|| (EditView::of(self.split_clone_edit, None), self.pane_edit() == self.split_clone_edit));
+        self.settings.rtl = !self.settings.rtl;
+        self.remake_editors();
+        for (i, v) in views.iter().enumerate() {
+            let e = self.docs[i].edit;
+            v.select(e);
+            if shown(self, i) {
+                v.scroll(e);
+            }
+            if visited[i] {
+                self.docs[i].saved_top_line = Some(v.top_line(e));
+            }
+        }
+        if let Some((v, focus)) = second.filter(|_| !self.split_clone_edit.is_null()) {
+            v.select(self.split_clone_edit);
+            v.scroll(self.split_clone_edit);
+            if focus {
+                unsafe { SetFocus(self.split_clone_edit) };
+            }
+        }
+        self.update_status();
+        self.update_brackets();
+        self.sync_gutter();
+        self.invalidate_chrome();
+    }
+
+    /// The custom layers over the text (colors, marks, arrows, brackets, the gray hint)
+    /// can paint. They measure each row from the left, so not over right-to-left text.
+    pub(super) fn layers(&self) -> bool {
+        !self.settings.rtl
+    }
+
+    /// New editors with the same text, for a style that a control takes only at its creation.
+    fn remake_editors(&mut self) {
         let mut olds = Vec::with_capacity(self.docs.len());
         for i in 0..self.docs.len() {
             let old = self.docs[i].edit;
@@ -5252,7 +5322,7 @@ impl App {
         let picked = unsafe {
             let m = CreatePopupMenu();
             let item = |id: i32, label: &str, enabled: bool| {
-                let w = wide(label);
+                let w = i18n::menu_text(label);
                 AppendMenuW(m, MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }, id as usize, w.as_ptr());
             };
             item(CLOSE, tr.file_close_tab, true);
@@ -5331,7 +5401,7 @@ impl App {
             while DeleteMenu(m, 0, MF_BYPOSITION) != 0 {}
             let list = settings::recent();
             if list.is_empty() {
-                let w = wide(tr.file_no_recent);
+                let w = i18n::menu_text(tr.file_no_recent);
                 AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 return;
             }
@@ -5352,9 +5422,9 @@ impl App {
                 AppendMenuW(pin_sub, MF_STRING, (IDM_RECENT_PIN as usize) + i, w.as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            let pw = wide(tr.file_pin_recent_submenu);
+            let pw = i18n::menu_text(tr.file_pin_recent_submenu);
             AppendMenuW(m, MF_POPUP, pin_sub as usize, pw.as_ptr());
-            let w = wide(tr.file_clear_recent);
+            let w = i18n::menu_text(tr.file_clear_recent);
             AppendMenuW(m, MF_STRING, IDM_CLEAR_RECENT as usize, w.as_ptr());
         }
     }
@@ -5542,13 +5612,18 @@ impl App {
             en(IDM_PIN, self.doc().path.is_some());
             // One item: Pin, or Unpin when the active file is pinned.
             let tr = crate::i18n::tr();
-            let pin_label = wide(if self.active_pinned() { tr.file_unpin } else { tr.file_pin });
+            let pin_label = i18n::menu_text(if self.active_pinned() { tr.file_unpin } else { tr.file_pin });
             let mut mii: MENUITEMINFOW = std::mem::zeroed();
             mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
             mii.fMask = MIIM_STRING;
             mii.dwTypeData = pin_label.as_ptr() as *mut u16;
             SetMenuItemInfoW(menu, IDM_PIN as u32, 0, &mii);
             ck(IDM_WRAP, self.settings.wrap);
+            ck(IDM_RTL, self.settings.rtl);
+            // None of these shows over right-to-left text (`App::layers`).
+            for id in [IDM_SYNTAX, IDM_SHOW_WHITESPACE, IDM_SHOW_ARROWS, IDM_AUTO_COMPLETE] {
+                en(id, self.layers());
+            }
             ck(IDM_SYNTAX, self.settings.syntax);
             ck(IDM_SHOW_WHITESPACE, self.settings.show_whitespace);
             ck(IDM_SHOW_ARROWS, self.settings.show_arrows);
@@ -5854,6 +5929,7 @@ impl App {
                 }
                 IDM_TIME_DATE => self.replace_sel(&text::timestamp(false)),
                 IDM_WRAP => self.toggle_wrap(),
+                IDM_RTL => self.toggle_rtl(),
                 IDM_SYNTAX => {
                     self.settings.syntax = !self.settings.syntax;
                     InvalidateRect(self.edit(), std::ptr::null(), 0);
@@ -7478,6 +7554,48 @@ fn nav_key_target(state: &MenuNav, vk: u16) -> Option<usize> {
         VK_LEFT if switching || !state.in_submenu => Some((at + n - 1) % n),
         VK_RIGHT if switching || !state.on_popup_item => Some((at + 1) % n),
         _ => None,
+    }
+}
+
+/// What a new editor of the same text takes over from the old one (`toggle_rtl`).
+struct EditView {
+    /// The first character of the first visible line: with word wrap on, the number of
+    /// that line can change with the width.
+    top: usize,
+    anchor: usize,
+    caret: usize,
+    eol: usize,
+}
+
+impl EditView {
+    fn of(e: HWND, top_line: Option<i32>) -> EditView {
+        unsafe {
+            let line = top_line.map_or_else(|| SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0), |l| l as isize).max(0);
+            let (s, end) = dialogs::edit_sel(e);
+            let up = s != end && SendMessageW(e, EM_GETCARETINDEX, 0, 0) as usize == s;
+            let (anchor, caret) = if up { (end, s) } else { (s, end) };
+            EditView { top: SendMessageW(e, EM_LINEINDEX, line as usize, 0).max(0) as usize, anchor, caret, eol: SendMessageW(e, EM_GETENDOFLINE, 0, 0) as usize }
+        }
+    }
+
+    fn select(&self, e: HWND) {
+        unsafe {
+            SendMessageW(e, EM_SETENDOFLINE, self.eol, 0);
+            SendMessageW(e, EM_SETSEL, self.anchor, self.caret as isize);
+        }
+    }
+
+    fn top_line(&self, e: HWND) -> i32 {
+        unsafe { SendMessageW(e, EM_LINEFROMCHAR, self.top, 0) as i32 }
+    }
+
+    fn scroll(&self, e: HWND) {
+        unsafe {
+            let by = self.top_line(e) as isize - SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0);
+            if by != 0 {
+                SendMessageW(e, EM_LINESCROLL, 0, by);
+            }
+        }
     }
 }
 

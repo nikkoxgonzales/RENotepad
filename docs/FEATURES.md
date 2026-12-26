@@ -41,7 +41,7 @@ The full list for version 0.30.0. *Settings* is the gear at the right of the men
   - If another program changed the file since your last session, Save asks before your draft replaces it: load the file again, keep yours, or cancel.
   - With this setting off, closing the window asks about each tab with unsaved changes.
 - **Smooth scrolling:** *Settings › Smooth scrolling* moves the editor and the preview one step for each frame of your display. It is off by default. Small touchpad movements scroll in proportion with it on or off.
-- **Language:** English, Simplified Chinese, Japanese, German, Spanish and Brazilian Portuguese, for menus, dialogs, the status bar and messages. *Settings › Language* follows Windows or sets one.
+- **Language:** English, Simplified Chinese, Japanese, German, Spanish, Brazilian Portuguese and Arabic, for menus, dialogs, the status bar and messages. *Settings › Language* follows Windows or sets one.
 - **Status bar:** line and column, characters (and how many are selected), indentation, zoom, line endings and encoding. Click the indentation, the line endings or the encoding to change it. An image, a PDF or a table shows its own details there, for example the page or the size.
 
 ## Split view
@@ -53,7 +53,8 @@ The full list for version 0.30.0. *Settings* is the gear at the right of the men
 
 ## Editing
 
-- **Undo and redo** in many steps, kept when you turn word wrap on or off.
+- **Undo and redo** in many steps, kept when you turn word wrap or right-to-left text on or off.
+- **Right-to-left text:** *View › Right-to-left text* starts each line at the right edge, for Arabic, Hebrew and Persian, in all tabs. The line numbers are at the right too. It is off by default, and your text does not change. While it is on, syntax colors, whitespace marks, arrows, the marks of matches and brackets, and auto-complete do not show.
 - **Find and Replace** in three modes: normal, extended (`\n`, `\r`, `\t`, `\0`, `\x..`) and regular expression. While you type, the dialog shows the place and the number of the matches, for example "3 of 12", and the editor marks each match that shows on the screen. Both can match case, find whole words only, count the matches and search only the selection. The direction *All* goes down and then on from the top; *Up* and *Down* stop at the end of the file or wrap around. When the text is not in the file, the dialog says so in its own line, with no message box. The dialogs move out of the way of a match, open where you last dragged them, and remember what you searched for, the last 10 texts and the choices, also after a restart. To search all files of a folder, see [Find in files](#find-in-files).
 - **Same words:** select a whole word, and the other places on the screen that have it are marked. While *Find* or *Replace* is open, the matches of the search are marked instead.
 - **Brackets:** the pair of `()`, `[]` or `{}` at the caret is marked.

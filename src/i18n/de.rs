@@ -62,6 +62,7 @@ pub const DE: Strings = Strings {
     view_zoom_reset: "&Standardzoom wiederherstellen\tStrg+0",
     view_status_bar: "&Statusleiste",
     view_word_wrap: "Zeilen&umbruch",
+    view_rtl: "Text von re&chts nach links",
     view_syntax: "Syntax &hervorheben",
     view_show_whitespace: "&Leerraum anzeigen",
     view_show_arrows: "&Pfeile anzeigen",

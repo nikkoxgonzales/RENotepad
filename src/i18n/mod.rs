@@ -2,6 +2,7 @@
 //! Zero external dependencies, zero heap allocations on lookup.
 //! docs/TRANSLATING.md tells how to change a text or add a language.
 
+mod ar;
 mod de;
 mod en;
 mod es;
@@ -9,6 +10,7 @@ mod ja;
 mod pt_br;
 mod zh_cn;
 
+pub use ar::AR;
 pub use de::DE;
 pub use en::EN;
 pub use es::ES;
@@ -30,17 +32,19 @@ pub enum LangPref {
     De = 4,
     Es = 5,
     PtBr = 6,
+    Ar = 7,
 }
 
 /// The languages of Settings > Language, each in its own name. The access keys
 /// differ from each other and from the A of settings_lang_auto.
-pub const CHOICES: [(LangPref, &str); 6] = [
+pub const CHOICES: [(LangPref, &str); 7] = [
     (LangPref::En, "&English"),
     (LangPref::ZhCn, "简体中文(&C)"),
     (LangPref::Ja, "日本語(&J)"),
     (LangPref::De, "&Deutsch"),
     (LangPref::Es, "E&spañol"),
     (LangPref::PtBr, "&Português (Brasil)"),
+    (LangPref::Ar, "العربية(&L)"),
 ];
 
 impl LangPref {
@@ -62,10 +66,11 @@ pub enum Lang {
     De,
     Es,
     PtBr,
+    Ar,
 }
 
 /// Each language, at the index of its number.
-pub const ALL: [Lang; 6] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr];
+pub const ALL: [Lang; 7] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr, Lang::Ar];
 
 static ACTIVE_LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
@@ -78,10 +83,13 @@ pub fn resolve_lang_from_langid(pref: LangPref, langid: u16) -> Lang {
         LangPref::De => Lang::De,
         LangPref::Es => Lang::Es,
         LangPref::PtBr => Lang::PtBr,
+        LangPref::Ar => Lang::Ar,
         LangPref::Auto => {
             let primary = langid & 0x03FF;
             let sub = (langid >> 10) & 0x3F;
             match primary {
+                // Arabic: any sublanguage (Egypt, Saudi Arabia, the Gulf...).
+                0x01 => Lang::Ar,
                 // SUBLANG_CHINESE_SIMPLIFIED (0x02) or SINGAPORE (0x04)
                 0x04 if sub == 0x02 || sub == 0x04 => Lang::ZhCn,
                 0x11 => Lang::Ja,
@@ -138,6 +146,7 @@ pub fn strings_for(lang: Lang) -> &'static Strings {
         Lang::De => &DE,
         Lang::Es => &ES,
         Lang::PtBr => &PT_BR,
+        Lang::Ar => &AR,
     }
 }
 
@@ -154,6 +163,21 @@ pub fn access_key(label: &str) -> Option<char> {
     }
     None
 }
+
+/// A label for a popup menu. Windows reads a menu text from the left, so in Arabic a
+/// Latin word split the text into parts in the wrong order. The two marks around the name
+/// give it the right-to-left reading order. The shortcut after the tab stays, and a name
+/// with no Arabic letter, for example "Windows (CRLF)".
+pub fn menu_text(label: &str) -> Vec<u16> {
+    let (name, keys) = label.split_at(label.find('\t').unwrap_or(label.len()));
+    if current_lang() != Lang::Ar || !name.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
+        return crate::wide(label);
+    }
+    crate::wide(&format!("{}{name}{}{keys}", READING_MARKS[0], READING_MARKS[1]))
+}
+
+/// Start and end of the right-to-left reading order in a menu text.
+pub const READING_MARKS: [char; 2] = ['\u{202B}', '\u{202C}'];
 
 /// Return the compile-time string table for the currently active UI language.
 pub fn tr() -> &'static Strings {
@@ -261,6 +285,7 @@ strings! {
     view_zoom_reset,
     view_status_bar,
     view_word_wrap,
+    view_rtl,
     view_syntax,
     view_show_whitespace,
     view_show_arrows,
@@ -939,6 +964,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_arabic_menu_texts_get_the_reading_order() {
+        let menu = |s: &str| String::from_utf16(&menu_text(s)).unwrap();
+        in_each_language(|lang| {
+            assert_eq!(menu("Windows (CRLF)\tCtrl+W"), "Windows (CRLF)\tCtrl+W\0", "{lang:?}");
+            let marked = menu(AR.view_split_markdown);
+            if lang == Lang::Ar {
+                let (name, keys) = AR.view_split_markdown.split_once('\t').unwrap();
+                assert_eq!(marked, format!("\u{202B}{name}\u{202C}\t{keys}\0"));
+                assert_eq!(menu(AR.view_zoom), format!("\u{202B}{}\u{202C}\0", AR.view_zoom));
+            } else {
+                assert_eq!(marked, format!("{}\0", AR.view_split_markdown), "{lang:?}");
+            }
+        });
+    }
+
     /// The {names} of a text, sorted.
     fn placeholders(s: &str) -> Vec<&str> {
         let mut out: Vec<&str> = s.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).collect();
@@ -987,6 +1028,7 @@ mod tests {
                 "view_zoom", "settings_backdrop_mica", "split_bsp", "status_ln", "status_col", "mode_vim_normal", "mode_vim_visual", "mode_helix_normal", "mode_helix_insert", "mode_helix_select", "dlg_ok",
                 "find_mode_normal", "explorer_link_suffix", "img_resize_pixels", "img_resize_horizontal", "img_resize_vertical", "assoc_col_status", "filter_bmp",
             ],
+            Lang::Ar => &["key_plus", "key_minus", "split_bsp"],
         });
         ok
     }
@@ -1030,7 +1072,7 @@ mod tests {
             check(lang, "edit", &[("edit_undo", s.edit_undo), ("edit_redo", s.edit_redo), ("edit_cut", s.edit_cut), ("edit_copy", s.edit_copy), ("edit_paste", s.edit_paste), ("edit_delete", s.edit_delete), ("edit_find", s.edit_find), ("edit_find_in_files", s.edit_find_in_files), ("edit_find_next", s.edit_find_next), ("edit_find_prev", s.edit_find_prev), ("edit_replace", s.edit_replace), ("edit_goto", s.edit_goto), ("edit_select_all", s.edit_select_all), ("edit_time_date", s.edit_time_date), ("edit_duplicate", s.edit_duplicate), ("edit_format_json", s.edit_format_json), ("edit_bookmarks", s.edit_bookmarks), ("edit_line_ops", s.edit_line_ops), ("edit_font", s.edit_font), ("edit_paste_layer", s.edit_paste_layer), ("edit_clear_canvas", s.edit_clear_canvas)]);
             check(lang, "bookmarks", &[("edit_bookmark_toggle", s.edit_bookmark_toggle), ("edit_bookmark_next", s.edit_bookmark_next), ("edit_bookmark_prev", s.edit_bookmark_prev), ("edit_bookmark_clear", s.edit_bookmark_clear), ("edit_bookmark_delete_lines", s.edit_bookmark_delete_lines), ("edit_bookmark_remove_unbookmarked", s.edit_bookmark_remove_unbookmarked)]);
             check(lang, "line-ops", &[("edit_line_remove_empty", s.edit_line_remove_empty), ("edit_line_remove_blank", s.edit_line_remove_blank), ("edit_line_remove_dupes", s.edit_line_remove_dupes), ("edit_line_sort_asc", s.edit_line_sort_asc), ("edit_line_sort_desc", s.edit_line_sort_desc), ("edit_line_trim_trailing", s.edit_line_trim_trailing)]);
-            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_show_arrows", s.view_show_arrows), ("view_auto_complete", s.view_auto_complete), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
+            check(lang, "view", &[("view_zoom", s.view_zoom), ("view_status_bar", s.view_status_bar), ("view_word_wrap", s.view_word_wrap), ("view_rtl", s.view_rtl), ("view_syntax", s.view_syntax), ("view_show_whitespace", s.view_show_whitespace), ("view_show_arrows", s.view_show_arrows), ("view_auto_complete", s.view_auto_complete), ("view_follow_tail", s.view_follow_tail), ("view_line_numbers", s.view_line_numbers), ("view_outline", s.view_outline), ("view_command_search", s.view_command_search), ("view_folder_pane", s.view_folder_pane), ("view_reveal_file", s.view_reveal_file), ("view_markdown_preview", s.view_markdown_preview), ("view_split_markdown", s.view_split_markdown), ("view_split_tabs", s.view_split_tabs), ("btn_split_view", s.btn_split_view), ("view_fit_window", s.view_fit_window), ("view_layers_panel", s.view_layers_panel)]);
             check(lang, "zoom", &[("view_zoom_in", s.view_zoom_in), ("view_zoom_out", s.view_zoom_out), ("view_zoom_reset", s.view_zoom_reset)]);
             check(lang, "settings", &[("settings_dark_mode", s.settings_dark_mode), ("settings_backdrop", s.settings_backdrop), ("settings_opacity", s.settings_opacity), ("settings_language", s.settings_language), ("settings_check_updates", s.settings_check_updates), ("settings_auto_updates", s.settings_auto_updates), ("settings_format_json", s.settings_format_json), ("settings_open_in_existing", s.settings_open_in_existing), ("settings_autosave", s.settings_autosave), ("settings_smooth_scroll", s.settings_smooth_scroll), ("settings_trim_on_save", s.settings_trim_on_save), ("settings_tab_width", s.settings_tab_width), ("settings_toolbar_buttons", s.settings_toolbar_buttons), ("settings_modal_mode", s.settings_modal_mode), ("settings_import_pins", s.settings_import_pins), ("settings_file_assoc", s.settings_file_assoc), ("settings_about", s.settings_about)]);
             check(lang, "backdrop", &[("settings_backdrop_none", s.settings_backdrop_none), ("settings_backdrop_mica", s.settings_backdrop_mica), ("settings_backdrop_acrylic", s.settings_backdrop_acrylic)]);

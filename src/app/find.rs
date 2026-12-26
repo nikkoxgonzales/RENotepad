@@ -440,7 +440,8 @@ impl App {
             let (x, y) = at(s)?;
             // The end of the text has no place: a wide letter behind the last one.
             let (right, last) = at(e).or_else(|| at(e.max(1) - 1).map(|p| (p.0 + 2 * tm.tmAveCharWidth, p.1)))?;
-            let (left, right) = if last == y { (x, right) } else { (view.left, view.right) };
+            // Right-to-left text ends at the left of its start.
+            let (left, right) = if last == y { (x.min(right), x.max(right)) } else { (view.left, view.right) };
             let mut r = RECT {
                 left: left.max(view.left) - room,
                 top: y.max(view.top) - room,

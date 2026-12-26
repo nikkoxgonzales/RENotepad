@@ -251,6 +251,7 @@ impl App {
     /// Editor `e`, the one of the tab or the second pane of its file, has matches to mark.
     pub(super) fn marks_on(&self, e: HWND) -> bool {
         !self.marks.hits.is_empty()
+            && self.layers()
             && !e.is_null()
             && (e == self.edit() || e == self.split_clone_edit)
             && self.composing != e

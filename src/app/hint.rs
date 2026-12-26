@@ -146,7 +146,7 @@ impl App {
     /// The letter `ch` was typed in `e`: the tab's editor or the second pane of the
     /// same tab. Show, keep or drop the gray text.
     pub(super) fn hint_typed(&mut self, e: HWND, ch: u16) {
-        if !self.settings.auto_complete || SUPPRESS.with(|f| f.get()) || self.docs.is_empty() || (e != self.edit() && e != self.split_clone_edit) {
+        if !self.settings.auto_complete || !self.layers() || SUPPRESS.with(|f| f.get()) || self.docs.is_empty() || (e != self.edit() && e != self.split_clone_edit) {
             return;
         }
         let old = state(|s| s.hint.take());
@@ -225,7 +225,7 @@ impl App {
         unsafe { KillTimer(self.hwnd, HINT_RETRY_TIMER) };
         let Some((e, at, len)) = state(|s| s.waiting.take()) else { return };
         let here = !self.docs.is_empty() && (e == self.edit() || e == self.split_clone_edit);
-        if here && self.settings.auto_complete && self.typing_mode() && !self.view_only() && self.composing != e && dialogs::edit_sel(e) == (at, at) && unsafe { GetWindowTextLengthW(e) }.max(0) as usize == len && self.hint_lang(self.doc()) == Lang::Prose {
+        if here && self.settings.auto_complete && self.layers() && self.typing_mode() && !self.view_only() && self.composing != e && dialogs::edit_sel(e) == (at, at) && unsafe { GetWindowTextLengthW(e) }.max(0) as usize == len && self.hint_lang(self.doc()) == Lang::Prose {
             self.hint_ask_prose(e, at, len);
         }
     }

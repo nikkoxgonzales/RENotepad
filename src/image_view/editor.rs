@@ -986,7 +986,7 @@ unsafe fn set_tool(hwnd: HWND, st: &mut State, tool: Tool) {
 unsafe fn popup(hwnd: HWND, at: RECT, items: &[(u32, String, bool, bool)]) -> u32 {
     let m = CreatePopupMenu();
     for (id, text, checked, enabled) in items {
-        let w = wide(text);
+        let w = i18n::menu_text(text);
         let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 } | if *enabled { 0 } else { MF_GRAYED };
         AppendMenuW(m, flags, *id as usize, w.as_ptr());
     }
