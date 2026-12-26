@@ -1,4 +1,4 @@
-# The six languages in the menus, Settings, the status bar and the dialogs, light and
+# The seven languages in the menus, Settings, the status bar and the dialogs, light and
 # dark: each menu has the items of the English one with its own words, no two items of
 # one menu share an access key, the key names stay, no text is empty or has a "{" left,
 # each menu fits on the screen, and each dialog opens in the language and the theme.

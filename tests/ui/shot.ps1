@@ -29,7 +29,7 @@ param(
   [scriptblock]$Setup, # runs before the capture
   [switch]$Preview, # show the Markdown preview of -File (a .md file)
   [switch]$Pane, # show the folder pane on the folder of -File
-  [string]$Lang, # UI language before capture: en, zh-cn, ja, de, es or pt-br
+  [string]$Lang, # UI language before capture: en, zh-cn, ja, de, es, pt-br or ar
   [switch]$Split, # open side-by-side split view (Columns) before capture
   [ValidateSet(0, 2, 4, 8)][int]$TabWidth = 0 # Settings > Tab width before capture
 )
