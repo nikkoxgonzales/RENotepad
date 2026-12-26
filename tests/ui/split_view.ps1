@@ -1,4 +1,7 @@
 # Flexible multi-pane split view & editable Markdown live split, focus-free.
+# Section 2b: each command and key for a text works in the live split as in a tab with no
+# preview, and none of them changes a text behind the full-page preview. Its Cut and Paste run
+# on another window station (station.ps1): the clipboard of the user stays.
 # Usage: pwsh tests/ui/split_view.ps1 [-Exe target\release\RENotepad.exe]
 param([string]$Exe = (Join-Path $PSScriptRoot '..\..\target\debug\RENotepad.exe'))
 . "$PSScriptRoot\lib.ps1"
@@ -74,7 +77,50 @@ function PreviewText($h) {
   $sb.ToString()
 }
 
+# A message while the keys "held" are down in the key state of the app: no real key is pressed.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Lk {
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr m, uint id, uint flags);
+  public static void Send(IntPtr h, uint m, int w, int l, params int[] held) {
+    uint me = GetCurrentThreadId(), app = GetWindowThreadProcessId(h, IntPtr.Zero);
+    if (!AttachThreadInput(me, app, true)) throw new Exception("AttachThreadInput");
+    try { var keys = new byte[256]; foreach (int k in held) keys[k] = 0x80; SetKeyboardState(keys); SendMessageW(h, m, (IntPtr)w, (IntPtr)l); }
+    finally { SetKeyboardState(new byte[256]); AttachThreadInput(me, app, false); }
+  }
+}
+'@
+function Set-Sel($h, $s, $t = $s) { [void][Q]::SendMessageW($h, 0xB1, [IntPtr]$s, [IntPtr]$t) }
+function Set-Text($h, $s) { Set-Sel $h 0 -1; [void][Q]::SendMessageW($h, 0xC2, [IntPtr]1, $s.Replace('\r', "$([char]13)").Replace('\n', "$([char]10)")) }
+function State($h) { "$((Text $h).Replace("$([char]13)", '\r').Replace("$([char]10)", '\n').Replace("$([char]9)", '\t'))|$(Sel $h)" }
+function Start-Live {
+  $script:p = Start-Process $Exe -ArgumentList "$([char]34)$Md$([char]34)" -WindowStyle Hidden -PassThru
+  $script:main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value); Quiet $main; Show-Ghost $main 1080 680
+  Cmd $main $IDM_LANG_EN; Cmd $main $IDM_SPLIT_MARKDOWN
+  $script:ed = [Q]::VisibleEdit($main)
+}
+# The Edit and View items for a text, in the menu now: "-" before a greyed one.
+function Text-Items {
+  $r = foreach ($k in 'e', 'v') {
+    [void][Q]::PostMessageW($main, 0x112, [IntPtr]0xF100, [IntPtr][int][char]$k) # SC_KEYMENU
+    for ($i = 0; $i -lt 60; $i++) { $pop = [Q]::Top($p.Id, '#32768', [NullString]::Value); if ($pop -ne [IntPtr]::Zero -and [Q]::IsWindowVisible($pop)) { break }; Start-Sleep -Milliseconds 50 }
+    Start-Sleep -Milliseconds 200
+    $m = [Q]::SendMessageW($pop, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
+    foreach ($id in $(if ($k -eq 'e') { 16, 28, 17, 20, 21, 22, 23, 24, 25, 27, 29, 30 + 130..135 + 140..145 } else { , 96 })) { "$(if ([Lk]::GetMenuState($m, $id, 0) -band 3) { '-' })$id" }
+    [void][Q]::PostMessageW($main, 0x100, [IntPtr]0x1B, [IntPtr]::Zero); [void][Q]::PostMessageW($main, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero)
+    for ($i = 0; $i -lt 60; $i++) { $x = [Q]::Top($p.Id, '#32768', [NullString]::Value); if ($x -eq [IntPtr]::Zero -or -not [Q]::IsWindowVisible($x)) { break }; Start-Sleep -Milliseconds 50 }
+    Start-Sleep -Milliseconds 100
+  }
+  $r -join ' '
+}
+
 $Dir = Join-Path $env:TEMP 'renotepad-split-view'
+if ($env:RENOTEPAD_STATION) { $Dir += '-clip' }
 $Shots = Join-Path $env:TEMP 'renotepad-split-view-shots'
 New-Item -ItemType Directory -Force $Dir | Out-Null
 New-Item -ItemType Directory -Force $Shots | Out-Null
@@ -108,6 +154,17 @@ $IDM_SPLIT_CLOSE_PANE = 89
 
 $p = $null
 try {
+  if ($env:RENOTEPAD_STATION) { # the clipboard part of section 2b, started by station.ps1
+    Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::Clear()
+    Start-Live; Set-Text $ed 'one two three'
+    Set-Sel $ed 4 8; Cmd $main 17
+    Check 'live split: Cut takes the selection' "$(State $ed) $([Windows.Forms.Clipboard]::GetText())." 'one three|4-4 two .'
+    Set-Sel $ed 0; Cmd $main 19
+    Check 'live split: Paste puts it at the caret' (State $ed) 'two one three|4-4'
+    Cmd $main $IDM_SPLIT_OFF; Cmd $main 54; Set-Sel $ed 0 3; Cmd $main 17; Cmd $main 19; Cmd $main 20
+    Check 'full preview: Cut, Paste and Delete do nothing' "$(Text $ed) $([Windows.Forms.Clipboard]::GetText())." 'two one three two .'
+    Stop-Process -Id $p.Id -Force; exit [int]$script:failed
+  }
   # 1 & 2. Markdown Preview/Edit button + Editable Markdown Live Split
   $p = Start-Process $Exe -ArgumentList "`"$Md`"" -WindowStyle Hidden -PassThru
   $main = Wait-Top $p.Id 'RENotepad' ([NullString]::Value)
@@ -151,6 +208,99 @@ try {
 
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 250
+
+  # 2b. Commands and keys beside the live preview.
+  Start-Live
+  # name, text, selection, command, what is left
+  $steps = @(
+    @('Delete', 'one two', 0, 4, 20, 'two|0-0'),
+    @('Duplicate', 'one\r\ntwo', 1, 1, 29, 'one\r\none\r\ntwo|6-6'),
+    @('Format JSON', '{"a":1}', 0, 0, 30, '{\r\n  "a": 1\r\n}|0-0'),
+    @('Remove empty lines', 'b\r\n\r\na', 0, 0, 130, 'b\r\na|*'),
+    @('Remove blank lines', 'b\r\n  \r\na', 0, 0, 131, 'b\r\na|*'),
+    @('Remove duplicate lines', 'b\r\nb\r\na', 0, 0, 132, 'b\r\na|*'),
+    @('Sort lines up', 'b\r\nc\r\na', 0, 0, 133, 'a\r\nb\r\nc|*'),
+    @('Sort lines down', 'b\r\nc\r\na', 0, 0, 134, 'c\r\nb\r\na|*'),
+    @('Trim the ends of lines', 'b  \r\na ', 0, 0, 135, 'b\r\na|*'))
+  foreach ($x in $steps) {
+    Set-Text $ed $x[1]; Set-Sel $ed $x[2] $x[3]; Cmd $main $x[4]
+    $got = State $ed; if ($x[5].EndsWith('*')) { $got = $got -replace '\d+-\d+$', '*' }
+    Check "live split: $($x[0])" $got $x[5]
+  }
+  Set-Text $ed 'one'; Set-Sel $ed 3; foreach ($c in ' two'.ToCharArray()) { [Lk]::Send($ed, 0x102, [int]$c, 1) }
+  Cmd $main 16; Check 'live split: Undo takes the typed word back' (Text $ed) 'one '
+  Cmd $main 28; Check 'live split: Redo brings it back' (Text $ed) 'one two'
+  [void][Q]::SendMessageW($ed, 0x304, [IntPtr]::Zero, [IntPtr]::Zero); Quiet $main # WM_UNDO, from the menu of the editor
+  Check 'live split: Undo of the right-click menu' (Text $ed) 'one '
+  Set-Text $ed 'x'; Set-Sel $ed 1; Cmd $main 27; Check 'live split: Time/Date' ((Text $ed) -match '^x\d+:\d\d') $true
+  Set-Text $ed '# LIVE_DUP_7'; Set-Sel $ed 0; Cmd $main 29; Start-Sleep -Milliseconds 600
+  Check 'live split: the preview shows what a command did' ([regex]::Matches((PreviewText ([Z.SplitHelp]::VisibleByClass($main, 'RICHEDIT50W')[0])), 'LIVE_DUP_7').Count) 2
+
+  # Find, Replace, Go to and Outline.
+  Set-Text $ed 'cat dog\r\ncat dog\r\n# Head'; Set-Sel $ed 0
+  [void][Q]::PostMessageW($main, $WM_COMMAND, [IntPtr]24, [IntPtr]::Zero); $dlg = [IntPtr]::Zero
+  for ($i = 0; $i -lt 40 -and $dlg -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 50; $dlg = [Q]::Top($p.Id, '#32770', [NullString]::Value) }
+  Check 'live split: Replace opens' ($dlg -ne [IntPtr]::Zero) $true
+  if ($dlg -ne [IntPtr]::Zero) {
+    foreach ($x in @(1152, 'dog'), @(1153, 'cow')) { $h = [Q]::GetDlgItem($dlg, $x[0]); [void][Q]::SendMessageW($h, 0x0C, [IntPtr]::Zero, $x[1]); [void][Q]::SendMessageW($dlg, $WM_COMMAND, [IntPtr]($x[0] -bor (5 -shl 16)), $h) } # CBN_EDITCHANGE
+    $line = ''; for ($i = 0; $i -lt 40 -and $line -notmatch '\d'; $i++) { Start-Sleep -Milliseconds 100; $line = Title ([Q]::GetDlgItem($dlg, 1063)) }
+    Check "live split: the dialog counts the matches ($line)" ($line -match '2') $true
+    [void][Q]::SendMessageW([Q]::GetDlgItem($dlg, 1), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Quiet $main
+    Check 'live split: Find next in the dialog' (Sel $ed) '4-7'
+    [void][Q]::SendMessageW([Q]::GetDlgItem($dlg, 1025), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Quiet $main
+    Check 'live split: Replace all' ((State $ed) -replace '\|.*') 'cat cow\r\ncat cow\r\n# Head'
+    $h = [Q]::GetDlgItem($dlg, 1152); [void][Q]::SendMessageW($h, 0x0C, [IntPtr]::Zero, 'cat'); [void][Q]::SendMessageW($dlg, $WM_COMMAND, [IntPtr](1152 -bor (5 -shl 16)), $h)
+    [void][Q]::PostMessageW($dlg, $WM_COMMAND, [IntPtr]2, [IntPtr]::Zero); Quiet $main
+    Set-Sel $ed 0; Cmd $main 22; $a = Sel $ed; Cmd $main 22; $b = Sel $ed; Cmd $main 23
+    Check 'live split: Find next and Find previous' "$a $b $(Sel $ed)" '0-3 9-12 0-3'
+  }
+  [void][Q]::PostMessageW($main, $WM_COMMAND, [IntPtr]25, [IntPtr]::Zero); $go = [IntPtr]::Zero
+  for ($i = 0; $i -lt 40 -and $go -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 50; $go = [Q]::Top($p.Id, 'RENotepadDialog', 'Go to line') }
+  if ($go -ne [IntPtr]::Zero) { [void][Q]::SendMessageW([Q]::GetDlgItem($go, 258), 0x0C, [IntPtr]::Zero, '3'); Cmd $go 1; Quiet $main }
+  Check 'live split: Go to line 3' (Sel $ed) '18-18'
+  [void][Q]::PostMessageW($main, $WM_COMMAND, [IntPtr]96, [IntPtr]::Zero); $o = [IntPtr]::Zero
+  for ($i = 0; $i -lt 40 -and $o -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 50; $o = [Q]::Top($p.Id, 'RENotepadOutline', [NullString]::Value) }
+  Check 'live split: Outline opens' ($o -ne [IntPtr]::Zero) $true
+  if ($o -ne [IntPtr]::Zero) { [void][Q]::PostMessageW($o, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero); Quiet $main }
+
+  # Bookmarks, on lines 2 and 4 of 5.
+  $five = 'l1\r\nl2\r\nl3\r\nl4\r\nl5'
+  Set-Text $ed $five
+  Set-Sel $ed 4; [Lk]::Send($ed, 0x100, 0x71, 1, 0x11); Quiet $main # Ctrl+F2
+  Set-Sel $ed 12; Cmd $main 140
+  Set-Sel $ed 0; [Lk]::Send($ed, 0x100, 0x71, 1); Quiet $main; $a = Sel $ed # F2
+  Cmd $main 141; $b = Sel $ed; Cmd $main 142
+  Check 'live split: a bookmark by Ctrl+F2 and by the menu, F2, next and previous' "$a $b $(Sel $ed)" '4-4 12-12 4-4'
+  Cmd $main 144; Check 'live split: Delete bookmarked lines' ((State $ed) -replace '\|.*') 'l1\r\nl3\r\nl5'
+  Cmd $main 16; Cmd $main 145; Check 'live split: Undo, then Remove unbookmarked lines' ((State $ed) -replace '\|.*' -replace '(\\r\\n)+$') 'l2\r\nl4'
+  Set-Text $ed $five; Cmd $main 143; Set-Sel $ed 4; Cmd $main 140; Cmd $main 143; Set-Sel $ed 0; Cmd $main 141
+  Check 'live split: Clear bookmarks' (Sel $ed) '0-0'
+
+  # The keys that the editor handles itself.
+  Set-Text $ed 'one two\r\nthree four'; Set-Sel $ed 7; [Lk]::Send($ed, 0x100, 8, 1, 0x11); [Lk]::Send($ed, 0x102, 0x7F, 1, 0x11)
+  Check 'live split: Ctrl+Backspace' (State $ed) 'one \r\nthree four|4-4'
+  Set-Sel $ed 6; [Lk]::Send($ed, 0x100, 0x2E, 1, 0x11); Check 'live split: Ctrl+Delete' (State $ed) 'one \r\nfour|6-6'
+  [Lk]::Send($ed, 0x104, 0x26, 0x20000001, 0x12); Check 'live split: Alt+Up' (State $ed) 'four\r\none |0-0'
+  [Lk]::Send($ed, 0x104, 0x28, 0x20000001, 0x12); Check 'live split: Alt+Down' (State $ed) 'one \r\nfour|6-6'
+  Set-Sel $ed 0 10; [Lk]::Send($ed, 0x102, 9, 1); Check 'live split: Tab indents the selected lines' ((State $ed) -replace '\|.*') '  one \r\n  four' # 2 spaces: from Format JSON above
+  Cmd $main 94; Set-Text $ed 'abc'; Set-Sel $ed 0; [Lk]::Send($ed, 0x102, [int][char]'x', 1); Check 'live split: Vim x deletes a character' (Text $ed) 'bc'; Cmd $main 93
+
+  # The menu: greyed as in a tab with no preview, and all of it behind the full-page preview.
+  Set-Text $ed 'one two'; Set-Sel $ed 0 3; Cmd $main 140; Set-Sel $ed 0 3; $live = Text-Items
+  $gut = [Z.SplitHelp]::VisibleByClass($main, 'RENotepadGutter')[0]
+  $f = Join-Path $Dir 'gutter.png'; Snap $gut $f; $b = [Drawing.Bitmap]::new($f); $seen = @{}; for ($y = 0; $y -lt 40; $y++) { for ($x = 0; $x -lt $b.Width; $x++) { $seen[$b.GetPixel($x, $y).ToArgb()] = 1 } }; $b.Dispose()
+  Check "live split: the line numbers and the bookmark show ($($seen.Count) colors)" ($seen.Count -gt 6) $true
+  Snap $main (Join-Path $Shots 'split-md-live-bookmark.png')
+  Cmd $main $IDM_SPLIT_OFF; Set-Sel $ed 0 3; $alone = Text-Items
+  Check 'live split: the menu greys the same items as with no preview' $live $alone
+  Check 'and those with something to do are not grey' (@($alone -split ' ' -match '^-').Count) 1 # Redo
+  Cmd $main 54; $full = Text-Items
+  Check 'full preview: each of them is grey' (@($full -split ' ' -notmatch '^-').Count) 0
+  $t = Text $ed; foreach ($id in 16, 28, 20, 21, 22, 23, 24, 25, 27, 29, 30 + 130..135 + 140..145 + 96) { Cmd $main $id }
+  Check 'full preview: no command changes the text or opens a box' "$((Text $ed) -ceq $t) $(@('#32770', 'RENotepadDialog', 'RENotepadOutline' | Where-Object { [Q]::Top($p.Id, $_, [NullString]::Value) -ne [IntPtr]::Zero }).Count)" 'True 0'
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250
+  & "$PSScriptRoot\station.ps1" $PSCommandPath -Exe (Resolve-Path $Exe).Path
+  if ($LASTEXITCODE) { $script:failed = $true }
 
   # 3. All 5 Nanobot Split Layouts + vertical & horizontal splitter dragging
   $p = Start-Process $Exe -ArgumentList "`"$F1`" `"$F2`" `"$F3`" `"$F4`"" -WindowStyle Hidden -PassThru
