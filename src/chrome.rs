@@ -16,6 +16,10 @@ fn menu_labels() -> [&'static str; 3] {
     let s = crate::i18n::tr();
     [s.menu_file, s.menu_edit, s.menu_view]
 }
+/// In Arabic, "(F)" of a menu label goes to the left of the word, where it ends.
+fn menu_reading() -> u32 {
+    if crate::i18n::current_lang() == crate::i18n::Lang::Ar { DT_RTLREADING } else { 0 }
+}
 
 // Geometry at 96 DPI, measured from Windows 11 Notepad.
 const STRIP_H: i32 = 42;
@@ -913,7 +917,7 @@ impl Chrome {
                         theme::circle(mem, cx, cy, 3.0 * scale, p.accent, bg);
                     }
                 } else {
-                    let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | if self.show_accel { 0 } else { DT_HIDEPREFIX };
+                    let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | menu_reading() | if self.show_accel { 0 } else { DT_HIDEPREFIX };
                     text(mem, self.menu_font, menu_labels()[i], r, p.text, flags);
                 }
             }
@@ -1122,7 +1126,7 @@ impl Chrome {
                     glass.circle_alpha(cx, cy, 3.0 * scale, p.accent, 255);
                 }
             } else {
-                let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | if self.show_accel { 0 } else { DT_HIDEPREFIX };
+                let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | menu_reading() | if self.show_accel { 0 } else { DT_HIDEPREFIX };
                 glass_text(glass, self.menu_font, menu_labels()[i], r, p.text, flags);
             }
         }
