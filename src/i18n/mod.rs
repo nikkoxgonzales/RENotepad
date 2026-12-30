@@ -6,6 +6,7 @@ mod ar;
 mod de;
 mod en;
 mod es;
+mod id;
 mod ja;
 mod pt_br;
 mod zh_cn;
@@ -14,6 +15,7 @@ pub use ar::AR;
 pub use de::DE;
 pub use en::EN;
 pub use es::ES;
+pub use id::ID;
 pub use ja::JA;
 pub use pt_br::PT_BR;
 pub use zh_cn::ZH_CN;
@@ -33,6 +35,7 @@ pub enum LangPref {
     Es = 5,
     PtBr = 6,
     Ar = 7,
+    Id = 8,
 }
 
 /// The languages of Settings > Language, each in its own name. The access keys
@@ -45,6 +48,7 @@ pub const CHOICES: [(LangPref, &str); 7] = [
     (LangPref::Es, "E&spañol"),
     (LangPref::PtBr, "&Português (Brasil)"),
     (LangPref::Ar, "العربية(&L)"),
+    (LangPref::Id, "&Bahasa Indonesia"),
 ];
 
 impl LangPref {
@@ -67,10 +71,11 @@ pub enum Lang {
     Es,
     PtBr,
     Ar,
+    Id,
 }
 
 /// Each language, at the index of its number.
-pub const ALL: [Lang; 7] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr, Lang::Ar];
+pub const ALL: [Lang; 8] = [Lang::En, Lang::ZhCn, Lang::Ja, Lang::De, Lang::Es, Lang::PtBr, Lang::Ar, Lang::Id];
 
 static ACTIVE_LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
@@ -84,6 +89,7 @@ pub fn resolve_lang_from_langid(pref: LangPref, langid: u16) -> Lang {
         LangPref::Es => Lang::Es,
         LangPref::PtBr => Lang::PtBr,
         LangPref::Ar => Lang::Ar,
+        LangPref::Id => Lang::Id,
         LangPref::Auto => {
             let primary = langid & 0x03FF;
             let sub = (langid >> 10) & 0x3F;
@@ -97,6 +103,8 @@ pub fn resolve_lang_from_langid(pref: LangPref, langid: u16) -> Lang {
                 0x0A => Lang::Es,
                 // Portugal too: there is one Portuguese.
                 0x16 => Lang::PtBr,
+                // Indonesian (Bahasa Indonesia)
+                0x21 => Lang::Id,
                 _ => Lang::En,
             }
         }
@@ -147,6 +155,7 @@ pub fn strings_for(lang: Lang) -> &'static Strings {
         Lang::Es => &ES,
         Lang::PtBr => &PT_BR,
         Lang::Ar => &AR,
+        Lang::Id => &ID,
     }
 }
 
@@ -1029,6 +1038,7 @@ mod tests {
                 "find_mode_normal", "explorer_link_suffix", "img_resize_pixels", "img_resize_horizontal", "img_resize_vertical", "assoc_col_status", "filter_bmp",
             ],
             Lang::Ar => &["key_plus", "key_minus", "split_bsp"],
+            Lang::Id => &[],
         });
         ok
     }
