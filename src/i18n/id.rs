@@ -2,7 +2,7 @@
 
 use super::Strings;
 
-pub const EN: Strings = Strings {
+pub const ID: Strings = Strings {
     menu_file: "&Berkas",
     menu_edit: "&Edit",
     menu_view: "&Tampilan",
