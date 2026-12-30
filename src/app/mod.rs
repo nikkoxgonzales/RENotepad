@@ -115,7 +115,7 @@ const IDM_OPACITY_80: u16 = 75;
 const IDM_OPACITY_70: u16 = 76;
 const IDM_LANG_AUTO: u16 = 77;
 /// The items of i18n::CHOICES.
-const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175, 181];
+const IDM_LANG: [u16; i18n::CHOICES.len()] = [78, 79, 172, 173, 174, 175, 181, 190];
 const IDM_SPLIT_MARKDOWN: u16 = 80;
 const IDM_SPLIT_TABS: u16 = 81;
 const IDM_SPLIT_OFF: u16 = 82;
